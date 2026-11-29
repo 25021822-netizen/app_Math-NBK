@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { Exam, Question, CheatLog, StudentExamSubmission, canStudentViewExamScore } from '../../types/math';
 import { gradePart2TrueFalse, validatePart3ShortAnswerFormat, isAnswerEquivalent } from '../../lib/scoringEngine';
 import { MathView } from '../MathView';
@@ -94,8 +94,11 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
   const [isPaletteExpandedMobile, setIsPaletteExpandedMobile] = useState<boolean>(true);
   // Highlight tạm thời câu hỏi vừa nhảy tới
   const [highlightedQuestionId, setHighlightedQuestionId] = useState<string | null>(null);
-  // Hiệu ứng pháo hoa chúc mừng khi học sinh hoàn thành nộp bài thi
+  // Hiệu ứng pháo hoa chúc mừng khi hoàn thành nộp bài thi
   const [showCelebrationConfetti, setShowCelebrationConfetti] = useState<boolean>(false);
+  const handleCelebrationComplete = useCallback(() => {
+    setShowCelebrationConfetti(false);
+  }, []);
 
   // Trạng thái chế độ toàn màn hình
   const [isFullscreen, setIsFullscreen] = useState<boolean>(() => {
@@ -511,12 +514,15 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
     }
 
     setIsSubmitted(true);
-    if (!disqualifyReason && !isTeacherPreview) {
+    if (!disqualifyReason) {
       setShowCelebrationConfetti(true);
     }
     localStorage.removeItem(`math_draft_${studentId}_${exam.id}`);
     localStorage.removeItem(`math_flags_${studentId}_${exam.id}`);
     exitFullscreen();
+    try {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } catch {}
   };
 
   handleSubmitExamRef.current = handleSubmitExam;
@@ -757,10 +763,10 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
         </div>
       )}
 
-      {/* Hiệu ứng pháo hoa chúc mừng khi học sinh hoàn thành bài thi */}
+      {/* Hiệu ứng pháo hoa chúc mừng khi hoàn thành bài thi */}
       <ConfettiCelebration
         active={showCelebrationConfetti}
-        onComplete={() => setShowCelebrationConfetti(false)}
+        onComplete={handleCelebrationComplete}
       />
 
       {/* Score Report (When Submitted) */}
