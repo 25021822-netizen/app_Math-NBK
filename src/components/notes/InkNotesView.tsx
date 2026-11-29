@@ -1188,12 +1188,13 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
   const handleScaleSelectedImages = (factor: number) => {
     if (selectedIds.length === 0) return;
     const selSet = new Set(selectedIds);
+    const maxPageHeight = activePage.height || PAGE_HEIGHT;
     handleCommitElementsForPage(
       activePageIndex,
       activePage.elements.map((el) => {
         if (!selSet.has(el.id) || el.kind !== 'image') return el;
         const nextW = Math.max(80, Math.min(PAGE_WIDTH - 40, Math.round(el.width * factor)));
-        const nextH = Math.max(60, Math.min(PAGE_HEIGHT - 40, Math.round(el.height * factor)));
+        const nextH = Math.max(60, Math.min(maxPageHeight - 40, Math.round(el.height * factor)));
         return { ...el, width: nextW, height: nextH };
       })
     );

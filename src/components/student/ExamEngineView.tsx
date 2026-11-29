@@ -275,17 +275,16 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
     if (isSubmitted || isDisqualified || isMaxAttemptsReached || !isExamTimeActive) return;
 
     const interval = setInterval(() => {
-      setTimeLeft((prev) => {
-        if (prev <= 1) {
-          timeLeftRef.current = 0;
-          clearInterval(interval);
-          handleSubmitExamRef.current('Hết giờ làm bài!');
-          return 0;
-        }
-        const next = prev - 1;
-        timeLeftRef.current = next;
-        return next;
-      });
+      if (timeLeftRef.current <= 1) {
+        timeLeftRef.current = 0;
+        clearInterval(interval);
+        setTimeLeft(0);
+        handleSubmitExamRef.current('Hết giờ làm bài!');
+        return;
+      }
+      const next = timeLeftRef.current - 1;
+      timeLeftRef.current = next;
+      setTimeLeft(next);
     }, 1000);
 
     return () => clearInterval(interval);

@@ -1144,7 +1144,7 @@ app.get('/api/db/state', (_req, res) => {
 
 // 2. Đăng ký tài khoản mới (gửi yêu cầu đến Admin, hỗ trợ trường ID tự đặt)
 app.post('/api/db/register', (req, res) => {
-  const { user } = req.body;
+  const { user } = req.body || {};
   if (!user || !user.email) {
     return res.status(400).json({ success: false, error: 'Thiếu thông tin người dùng!' });
   }
@@ -1210,7 +1210,7 @@ app.post('/api/db/register', (req, res) => {
 
 // 3. Admin phê duyệt kích hoạt tài khoản
 app.post('/api/db/user/approve', (req, res) => {
-  const { userId } = req.body;
+  const { userId } = req.body || {};
   let found = false;
   serverDb.users = serverDb.users.map((u) => {
     if (u.id === userId) {
@@ -1315,7 +1315,7 @@ app.post('/api/db/admin/settings', (req, res) => {
 
 // 4. Admin từ chối phê duyệt
 app.post('/api/db/user/reject', (req, res) => {
-  const { userId, reason } = req.body;
+  const { userId, reason } = req.body || {};
   let found = false;
   serverDb.users = serverDb.users.map((u) => {
     if (u.id === userId) {
@@ -1335,7 +1335,7 @@ app.post('/api/db/user/reject', (req, res) => {
 
 // 5. Admin xóa tài khoản
 app.post('/api/db/user/delete', (req, res) => {
-  const { userId } = req.body;
+  const { userId } = req.body || {};
   const initialLength = serverDb.users.length;
   serverDb.users = serverDb.users.filter((u) => u.id !== userId);
 
@@ -1349,7 +1349,7 @@ app.post('/api/db/user/delete', (req, res) => {
 
 // 6. Cập nhật hồ sơ tài khoản (đổi mật khẩu, nâng gói, cập nhật thông tin)
 app.post('/api/db/user/update', (req, res) => {
-  const { user } = req.body;
+  const { user } = req.body || {};
   if (!user || !user.id) {
     return res.status(400).json({ success: false, error: 'Thiếu dữ liệu user!' });
   }
@@ -1363,7 +1363,7 @@ app.post('/api/db/user/update', (req, res) => {
 
 // 7. Đồng bộ danh sách lớp học
 app.post('/api/db/classrooms', (req, res) => {
-  serverDb.classrooms = req.body.classrooms || [];
+  serverDb.classrooms = (req.body || {}).classrooms || [];
   serverDb.version = (serverDb.version || 1) + 1;
   saveDatabase(serverDb);
   res.json({ success: true, version: serverDb.version });
@@ -1371,7 +1371,7 @@ app.post('/api/db/classrooms', (req, res) => {
 
 // 7b. Giải tán / Xóa nhóm lớp (Xóa lớp học, bài học của lớp và toàn bộ tin nhắn nhóm)
 app.post('/api/db/classroom/delete', (req, res) => {
-  const { classId } = req.body;
+  const { classId } = req.body || {};
   if (classId) {
     serverDb.classrooms = (serverDb.classrooms || []).filter((cls: any) => cls.id !== classId);
     serverDb.classroomLessons = (serverDb.classroomLessons || []).filter((l: any) => l.classId !== classId);
@@ -1386,7 +1386,7 @@ app.post('/api/db/classroom/delete', (req, res) => {
 
 // 8. Lưu kết quả nộp bài thi của học sinh
 app.post('/api/db/submissions', (req, res) => {
-  const { submission } = req.body;
+  const { submission } = req.body || {};
   if (submission) {
     serverDb.submissions = [submission, ...serverDb.submissions.filter((s) => s.id !== submission.id)];
     serverDb.deletedSubmissionIds = (serverDb.deletedSubmissionIds || []).filter((id) => id !== submission.id);
@@ -1425,7 +1425,7 @@ app.post('/api/db/submissions/delete', (req, res) => {
 
 // 9. Lưu nhật ký vi phạm quy chế thi
 app.post('/api/db/cheat-logs', (req, res) => {
-  const { log } = req.body;
+  const { log } = req.body || {};
   if (log && log.id) {
     serverDb.cheatLogs = [log, ...(serverDb.cheatLogs || []).filter((c: any) => c.id !== log.id)];
     serverDb.deletedCheatLogIds = (serverDb.deletedCheatLogIds || []).filter((id) => id !== log.id);
@@ -1477,7 +1477,7 @@ app.post('/api/db/cheat-logs/clear', (_req, res) => {
 
 // 10. Lưu toàn bộ chuyên đề bài học
 app.post('/api/db/lessons', (req, res) => {
-  serverDb.classroomLessons = req.body.lessons || [];
+  serverDb.classroomLessons = (req.body || {}).lessons || [];
   serverDb.version = (serverDb.version || 1) + 1;
   saveDatabase(serverDb);
   res.json({ success: true, version: serverDb.version });
@@ -1485,7 +1485,7 @@ app.post('/api/db/lessons', (req, res) => {
 
 // 10b. Lưu 1 bài học (Thêm mới hoặc Cập nhật)
 app.post('/api/db/lesson/save', (req, res) => {
-  const { lesson } = req.body;
+  const { lesson } = req.body || {};
   if (lesson && lesson.id) {
     const existingIdx = (serverDb.classroomLessons || []).findIndex((l: any) => l.id === lesson.id);
     if (existingIdx >= 0) {
@@ -1501,7 +1501,7 @@ app.post('/api/db/lesson/save', (req, res) => {
 
 // 10c. Xóa 1 bài học khỏi lớp và toàn bộ dữ liệu liên quan
 app.post('/api/db/lesson/delete', (req, res) => {
-  const { lessonId } = req.body;
+  const { lessonId } = req.body || {};
   if (lessonId) {
     serverDb.classroomLessons = (serverDb.classroomLessons || []).filter((l: any) => l.id !== lessonId);
     serverDb.version = (serverDb.version || 1) + 1;
@@ -1512,7 +1512,7 @@ app.post('/api/db/lesson/delete', (req, res) => {
 
 // 10d. Lưu danh sách toàn bộ đề thi
 app.post('/api/db/exams', (req, res) => {
-  const incoming = Array.isArray(req.body.exams) ? req.body.exams : [];
+  const incoming = Array.isArray((req.body || {}).exams) ? req.body.exams : [];
   const incomingIds = new Set(incoming.map((e: any) => e?.id).filter(Boolean));
   serverDb.exams = incoming;
   serverDb.deletedExamIds = (serverDb.deletedExamIds || []).filter((id) => !incomingIds.has(id));
@@ -1523,7 +1523,7 @@ app.post('/api/db/exams', (req, res) => {
 
 // 10e. Lưu 1 đề thi mới / cập nhật đề thi (Giáo viên xuất bản đề thi)
 app.post('/api/db/exam/save', (req, res) => {
-  const { exam } = req.body;
+  const { exam } = req.body || {};
   if (exam && exam.id) {
     const existingIdx = (serverDb.exams || []).findIndex((e: any) => e.id === exam.id);
     if (existingIdx >= 0) {
@@ -1540,7 +1540,7 @@ app.post('/api/db/exam/save', (req, res) => {
 
 // 10f. Xóa 1 đề thi và TOÀN BỘ dữ liệu liên quan (Bài nộp, Bảng điểm, Cheat Logs, Giao đề trong các lớp)
 app.post('/api/db/exam/delete', (req, res) => {
-  const { examId } = req.body;
+  const { examId } = req.body || {};
   if (examId) {
     // 1. Xóa đề thi và lưu dấu vết đã xóa để đồng bộ xóa sạch trên mọi máy
     serverDb.exams = (serverDb.exams || []).filter((e: any) => e.id !== examId);
@@ -1593,7 +1593,7 @@ app.post('/api/db/exams/purge-all', (_req, res) => {
 
 // 11. Lưu tin nhắn chat lớp học (Thêm mới hoặc cập nhật phản ứng)
 app.post('/api/db/messages', (req, res) => {
-  const { classId, message } = req.body;
+  const { classId, message } = req.body || {};
   if (classId && message) {
     if (!serverDb.classroomMessages[classId]) {
       serverDb.classroomMessages[classId] = [];
@@ -1626,7 +1626,7 @@ app.get('/api/db/messages', (req, res) => {
 
 // 11b. Thả biểu cảm Emoji tin nhắn chat
 app.post('/api/db/message/reaction', (req, res) => {
-  const { classId, messageId, emoji, userId } = req.body;
+  const { classId, messageId, emoji, userId } = req.body || {};
   if (classId && messageId && emoji && userId && serverDb.classroomMessages[classId]) {
     serverDb.classroomMessages[classId] = serverDb.classroomMessages[classId].map((msg: any) => {
       if (msg.id === messageId) {
@@ -1663,7 +1663,7 @@ app.post('/api/db/message/reaction', (req, res) => {
 
 // 11c. Xóa tin nhắn chat trong nhóm lớp
 app.post('/api/db/message/delete', (req, res) => {
-  const { classId, messageId } = req.body;
+  const { classId, messageId } = req.body || {};
   if (classId && messageId && serverDb.classroomMessages[classId]) {
     serverDb.classroomMessages[classId] = serverDb.classroomMessages[classId].filter((m: any) => m.id !== messageId);
     serverDb.version = (serverDb.version || 1) + 1;
@@ -1693,7 +1693,7 @@ const sortServerBroadcasts = (arr: any[]) =>
   });
 
 app.post('/api/db/broadcasts/send', (req, res) => {
-  const { broadcast } = req.body;
+  const { broadcast } = req.body || {};
   if (!broadcast || !broadcast.id || !broadcast.title || !broadcast.content) {
     return res.status(400).json({ success: false, error: 'Thiếu thông tin thông báo!' });
   }
@@ -1734,7 +1734,7 @@ app.post('/api/db/broadcasts/send', (req, res) => {
 });
 
 app.post('/api/db/broadcasts/pin', (req, res) => {
-  const { broadcastId, isPinned } = req.body;
+  const { broadcastId, isPinned } = req.body || {};
   if (!broadcastId || typeof isPinned !== 'boolean') {
     return res.status(400).json({ success: false, error: 'Thiếu broadcastId hoặc trạng thái ghim!' });
   }
@@ -1762,7 +1762,7 @@ app.post('/api/db/broadcasts/pin', (req, res) => {
 });
 
 app.post('/api/db/broadcasts/dismiss', (req, res) => {
-  const { broadcastId, userId } = req.body;
+  const { broadcastId, userId } = req.body || {};
   const normUserId = typeof userId === 'string' ? userId.trim().toLowerCase() : '';
   if (!broadcastId || !normUserId) {
     return res.status(400).json({ success: false, error: 'Thiếu broadcastId hoặc userId!' });
@@ -1789,7 +1789,7 @@ app.post('/api/db/broadcasts/dismiss', (req, res) => {
 });
 
 app.post('/api/db/broadcasts/delete', (req, res) => {
-  const { broadcastId } = req.body;
+  const { broadcastId } = req.body || {};
   if (!broadcastId) {
     return res.status(400).json({ success: false, error: 'Thiếu broadcastId!' });
   }
@@ -1813,7 +1813,7 @@ app.post('/api/db/reset-clean', (_req, res) => {
 // 13. Tải lên file tài liệu PDF bài học / luyện tập (Lưu file nhị phân chuẩn vào data/uploads)
 app.post('/api/upload/file', (req, res) => {
   try {
-    const { fileName, fileData } = req.body;
+    const { fileName, fileData } = req.body || {};
     if (!fileName || !fileData) {
       return res.status(400).json({ success: false, error: 'Thiếu thông tin tên file hoặc nội dung file!' });
     }

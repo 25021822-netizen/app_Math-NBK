@@ -14,8 +14,10 @@ import {
   Trophy,
   Sparkles,
   Fish,
+  Footprints,
 } from 'lucide-react';
 import { LuckyFishingStage, FishingStudentEntry } from './LuckyFishingStage';
+import { LuckyStudentRaceStage, RaceStudentEntry } from './LuckyStudentRaceStage';
 
 interface ClassroomLuckyWheelModalProps {
   isOpen: boolean;
@@ -26,7 +28,7 @@ interface ClassroomLuckyWheelModalProps {
   userRole: string;
 }
 
-type LuckyGameMode = 'wheel' | 'duck_race' | 'fishing';
+type LuckyGameMode = 'wheel' | 'duck_race' | 'fishing' | 'student_race';
 
 interface SpinRecord {
   id: string;
@@ -180,7 +182,9 @@ export const ClassroomLuckyWheelModal: React.FC<ClassroomLuckyWheelModalProps> =
         const parsed = JSON.parse(raw) as Partial<StoredLuckyState>;
         return {
           gameMode:
-            parsed.gameMode === 'duck_race' || parsed.gameMode === 'fishing'
+            parsed.gameMode === 'duck_race' ||
+            parsed.gameMode === 'fishing' ||
+            parsed.gameMode === 'student_race'
               ? parsed.gameMode
               : 'wheel',
           excludedStudentIds: Array.isArray(parsed.excludedStudentIds) ? parsed.excludedStudentIds : [],
@@ -221,12 +225,16 @@ export const ClassroomLuckyWheelModal: React.FC<ClassroomLuckyWheelModalProps> =
   const [isFishing, setIsFishing] = useState(false);
   const [fishingCastNonce, setFishingCastNonce] = useState(0);
 
+  // Student race state
+  const [isStudentRacing, setIsStudentRacing] = useState(false);
+  const [studentRaceNonce, setStudentRaceNonce] = useState(0);
+
   const spinTimeoutRef = useRef<number | null>(null);
   const tickIntervalRef = useRef<number | null>(null);
   const raceRafRef = useRef<number | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
 
-  const isBusy = isSpinning || isRacing || isFishing;
+  const isBusy = isSpinning || isRacing || isFishing || isStudentRacing;
 
   // Sync state when switching classroom
   useEffect(() => {
@@ -240,6 +248,7 @@ export const ClassroomLuckyWheelModal: React.FC<ClassroomLuckyWheelModalProps> =
     setIsSpinning(false);
     setIsRacing(false);
     setIsFishing(false);
+    setIsStudentRacing(false);
     setRacePodium([]);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [classId]);
@@ -424,6 +433,57 @@ export const ClassroomLuckyWheelModal: React.FC<ClassroomLuckyWheelModalProps> =
     if (removeAfterWin) {
       setExcludedStudentIds((prev) =>
         prev.includes(caught.id) ? prev : [...prev, caught.id]
+      );
+    }
+  };
+
+  const playWhistleSound = () => {
+    if (!soundEnabled || typeof window === 'undefined') return;
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return;
+      if (!audioCtxRef.current) audioCtxRef.current = new AudioCtx();
+      const ctx = audioCtxRef.current;
+      if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(1750, ctx.currentTime);
+      osc.frequency.exponentialRampToValueAtTime(2150, ctx.currentTime + 0.14);
+      gain.gain.setValueAtTime(0.065, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.2);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.21);
+    } catch {
+      // ignore audio context errors
+    }
+  };
+
+  const handleRequestStudentRace = () => {
+    if (isBusy || activeStudents.length === 0) return;
+    setWinner(null);
+    setStudentRaceNonce((n) => n + 1);
+  };
+
+  const handleStudentRaceComplete = (firstRunner: RaceStudentEntry) => {
+    setWinner({ id: firstRunner.id, label: firstRunner.label, game: 'student_race' });
+    playWinSound();
+    setHistory((prev) => [
+      {
+        id: `run_${Date.now()}`,
+        label: firstRunner.label,
+        game: 'student_race',
+        spunAt: new Date().toISOString(),
+      },
+      ...prev.slice(0, 14),
+    ]);
+    if (removeAfterWin) {
+      setExcludedStudentIds((prev) =>
+        prev.includes(firstRunner.id) ? prev : [...prev, firstRunner.id]
       );
     }
   };
@@ -636,7 +696,9 @@ export const ClassroomLuckyWheelModal: React.FC<ClassroomLuckyWheelModalProps> =
                   ? 'Vòng quay may mắn'
                   : gameMode === 'duck_race'
                   ? 'Đua vịt gọi tên'
-                  : 'Câu cá gọi tên'}{' '}
+                  : gameMode === 'fishing'
+                  ? 'Câu cá gọi tên'
+                  : 'Học sinh chạy đua'}{' '}
                 · {activeStudents.length}/{enrolledStudents.length} học sinh tham gia
               </p>
             </div>
@@ -666,8 +728,8 @@ export const ClassroomLuckyWheelModal: React.FC<ClassroomLuckyWheelModalProps> =
         <div className="p-5 sm:p-6 overflow-y-auto grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Left: Game Stage */}
           <div className="lg:col-span-7 flex flex-col items-center space-y-4">
-            {/* Game Mode Switcher: Vòng quay, Đua vịt & Câu cá */}
-            <div className="inline-flex items-center p-1 rounded-xl bg-slate-100 border border-slate-200 text-xs font-bold">
+            {/* Game Mode Switcher: Vòng quay, Đua vịt, Câu cá & Chạy đua */}
+            <div className="inline-flex flex-wrap justify-center items-center gap-0.5 p-1 rounded-xl bg-slate-100 border border-slate-200 text-xs font-bold">
               <button
                 type="button"
                 disabled={isBusy}
@@ -676,7 +738,7 @@ export const ClassroomLuckyWheelModal: React.FC<ClassroomLuckyWheelModalProps> =
                   setWinner(null);
                   setRacePodium([]);
                 }}
-                className={`px-3.5 py-1.5 rounded-lg inline-flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
+                className={`px-3 py-1.5 rounded-lg inline-flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
                   gameMode === 'wheel'
                     ? 'bg-white text-blue-700 shadow-2xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -693,7 +755,7 @@ export const ClassroomLuckyWheelModal: React.FC<ClassroomLuckyWheelModalProps> =
                   setWinner(null);
                   setRacePodium([]);
                 }}
-                className={`px-3.5 py-1.5 rounded-lg inline-flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
+                className={`px-3 py-1.5 rounded-lg inline-flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
                   gameMode === 'duck_race'
                     ? 'bg-white text-amber-700 shadow-2xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -710,7 +772,7 @@ export const ClassroomLuckyWheelModal: React.FC<ClassroomLuckyWheelModalProps> =
                   setWinner(null);
                   setRacePodium([]);
                 }}
-                className={`px-3.5 py-1.5 rounded-lg inline-flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
+                className={`px-3 py-1.5 rounded-lg inline-flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
                   gameMode === 'fishing'
                     ? 'bg-white text-sky-700 shadow-2xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -718,6 +780,23 @@ export const ClassroomLuckyWheelModal: React.FC<ClassroomLuckyWheelModalProps> =
               >
                 <Fish size={14} />
                 <span>Câu Cá</span>
+              </button>
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => {
+                  setGameMode('student_race');
+                  setWinner(null);
+                  setRacePodium([]);
+                }}
+                className={`px-3 py-1.5 rounded-lg inline-flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
+                  gameMode === 'student_race'
+                    ? 'bg-white text-emerald-700 shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Footprints size={14} />
+                <span>Chạy Đua</span>
               </button>
             </div>
 
@@ -960,7 +1039,7 @@ export const ClassroomLuckyWheelModal: React.FC<ClassroomLuckyWheelModalProps> =
                   </button>
                 )}
               </div>
-            ) : (
+            ) : gameMode === 'fishing' ? (
               /* FISHING POND STAGE */
               <LuckyFishingStage
                 students={activeStudents}
@@ -973,9 +1052,22 @@ export const ClassroomLuckyWheelModal: React.FC<ClassroomLuckyWheelModalProps> =
                 onBiteSound={() => playTickSound(880)}
                 onCatchComplete={handleFishingCatchComplete}
               />
+            ) : (
+              /* STUDENT FOOTRACE STAGE */
+              <LuckyStudentRaceStage
+                students={activeStudents}
+                isBusy={isBusy}
+                hasWinner={Boolean(winner)}
+                raceNonce={studentRaceNonce}
+                onRequestRace={handleRequestStudentRace}
+                onRacingStateChange={setIsStudentRacing}
+                onStartWhistleSound={playWhistleSound}
+                onSprintStepSound={() => playTickSound(320)}
+                onRaceComplete={handleStudentRaceComplete}
+              />
             )}
 
-            {/* Winner Banner (Shared for Wheel, Duck Race & Fishing) */}
+            {/* Winner Banner (Shared for Wheel, Duck Race, Fishing & Student Race) */}
             {winner && (
               <div className="w-full p-4 rounded-2xl bg-amber-50 border border-amber-300 flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-in fade-in zoom-in-95">
                 <div className="flex items-center gap-3 min-w-0">
@@ -988,6 +1080,8 @@ export const ClassroomLuckyWheelModal: React.FC<ClassroomLuckyWheelModalProps> =
                         ? 'Vịt Về Đích Đầu Tiên'
                         : winner.game === 'fishing'
                         ? 'Cá Cắn Câu'
+                        : winner.game === 'student_race'
+                        ? 'Vận Động Viên Về Đích Đầu Tiên'
                         : 'Người Được Chọn'}
                     </span>
                     <span className="text-base font-extrabold text-slate-900 block truncate">
@@ -1002,7 +1096,9 @@ export const ClassroomLuckyWheelModal: React.FC<ClassroomLuckyWheelModalProps> =
                       ? handleSpin
                       : gameMode === 'duck_race'
                       ? handleStartDuckRace
-                      : handleRequestFishingCast
+                      : gameMode === 'fishing'
+                      ? handleRequestFishingCast
+                      : handleRequestStudentRace
                   }
                   disabled={activeStudents.length === 0}
                   className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-45 text-white font-bold text-xs whitespace-nowrap shrink-0 cursor-pointer"
@@ -1011,7 +1107,9 @@ export const ClassroomLuckyWheelModal: React.FC<ClassroomLuckyWheelModalProps> =
                     ? 'Quay tiếp'
                     : gameMode === 'duck_race'
                     ? 'Đua ván mới'
-                    : 'Thả câu tiếp'}
+                    : gameMode === 'fishing'
+                    ? 'Thả câu tiếp'
+                    : 'Chạy ván mới'}
                 </button>
               </div>
             )}
@@ -1058,7 +1156,7 @@ export const ClassroomLuckyWheelModal: React.FC<ClassroomLuckyWheelModalProps> =
                   <p className="font-semibold text-slate-700">Lớp chưa có học sinh nào.</p>
                   <p className="text-[11px]">
                     {userRole === 'teacher'
-                      ? 'Hãy thêm học sinh vào nhóm lớp để sử dụng Vòng quay, Đua vịt và Câu cá.'
+                      ? 'Hãy thêm học sinh vào nhóm lớp để sử dụng Vòng quay, Đua vịt, Câu cá và Chạy đua.'
                       : 'Khi lớp có thành viên tham gia, danh sách sẽ hiển thị tại đây.'}
                   </p>
                 </div>
@@ -1127,6 +1225,8 @@ export const ClassroomLuckyWheelModal: React.FC<ClassroomLuckyWheelModalProps> =
                               ? 'bg-amber-100 text-amber-800'
                               : rec.game === 'fishing'
                               ? 'bg-sky-100 text-sky-800'
+                              : rec.game === 'student_race'
+                              ? 'bg-emerald-100 text-emerald-800'
                               : 'bg-blue-50 text-blue-700'
                           }`}
                         >
@@ -1134,6 +1234,8 @@ export const ClassroomLuckyWheelModal: React.FC<ClassroomLuckyWheelModalProps> =
                             ? 'Đua vịt'
                             : rec.game === 'fishing'
                             ? 'Câu cá'
+                            : rec.game === 'student_race'
+                            ? 'Chạy đua'
                             : 'Vòng quay'}
                         </span>
                       </div>

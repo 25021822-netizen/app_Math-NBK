@@ -58,6 +58,8 @@ export const setNotificationSoundEnabled = (enabled: boolean): void => {
   } catch {}
 };
 
+let sharedAudioCtx: AudioContext | null = null;
+
 // Phát âm thanh báo hiệu bằng Web Audio API (không cần tải file ngoài)
 export const playNotificationChime = (
   type: 'published' | 'graded' | 'chat' | 'error' | 'general' = 'general'
@@ -69,7 +71,13 @@ export const playNotificationChime = (
   try {
     const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
     if (!AudioContextClass) return;
-    const ctx = new AudioContextClass();
+    if (!sharedAudioCtx || sharedAudioCtx.state === 'closed') {
+      sharedAudioCtx = new AudioContextClass();
+    }
+    const ctx = sharedAudioCtx;
+    if (ctx.state === 'suspended') {
+      ctx.resume().catch(() => {});
+    }
 
     if (type === 'chat') {
       // Âm thanh chuông báo tin nhắn chat & tag tên @mention (2 nốt trong trẻo E5 -> A5)
@@ -203,8 +211,8 @@ export const triggerPushNotification = async (
       if ('Notification' in window && Notification.permission === 'granted') {
         new Notification(title, {
           body: options.message,
-          icon: 'https://api.dicebear.com/7.x/bottts/svg?seed=MathNBK',
-          badge: 'https://api.dicebear.com/7.x/bottts/svg?seed=MathNBK',
+          icon: '/icon.svg',
+          badge: '/icon.svg',
           tag: newNotification.id,
         });
       }

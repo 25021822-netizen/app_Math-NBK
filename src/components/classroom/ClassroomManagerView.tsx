@@ -979,19 +979,17 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
     });
   };
 
+  // Mở xem trước PDF bằng trình xem PDF tích hợp (tránh window.open bị chặn trong iFrame)
   const handlePreviewPdf = async (fileName: string, fileData?: string, fileUrl?: string) => {
     setPdfPreviewError(null);
     const openOrEmbed = (targetUrl: string, isBlob: boolean) => {
-      const opened = window.open(targetUrl, '_blank', 'noopener,noreferrer');
-      if (!opened) {
-        setPdfPreviewModal({
-          fileName: fileName || 'Tai_Lieu.pdf',
-          url: targetUrl,
-          isBlob,
-          fileData,
-          fileUrl,
-        });
-      }
+      setPdfPreviewModal({
+        fileName: fileName || 'Tai_Lieu.pdf',
+        url: targetUrl,
+        isBlob,
+        fileData,
+        fileUrl,
+      });
     };
     try {
       if (fileUrl) {

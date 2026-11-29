@@ -1196,53 +1196,11 @@ export const GradebookPdfReportModal: React.FC<GradebookPdfReportModalProps> = (
     }
   };
 
-  // Mở cửa sổ in hệ thống (Print to PDF) với cơ chế dự phòng iframe ẩn khi popup bị chặn (trong iFrame)
+  // In báo cáo qua iframe ẩn tích hợp (tránh window.open bị chặn trong iFrame và không phụ thuộc CDN ngoài)
   const handlePrintSystem = () => {
     const reportElement = reportPrintRef.current;
     if (!reportElement) return;
 
-    const baseHeadCss = `
-      <title>Báo Cáo Điểm Số - Toán Học LIKI</title>
-      <meta charset="utf-8" />
-      <script src="https://cdn.tailwindcss.com"></script>
-      <style>
-        @page {
-          size: ${orientation === 'landscape' ? 'A4 landscape' : 'A4 portrait'};
-          margin: 12mm;
-        }
-        body {
-          font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
-          color: #0f172a;
-          background: #ffffff;
-          -webkit-print-color-adjust: exact;
-          print-color-adjust: exact;
-        }
-      </style>
-    `;
-
-    const printWindow = window.open('', '_blank');
-    if (printWindow) {
-      const popupHtml = `
-        <!DOCTYPE html>
-        <html>
-          <head>${baseHeadCss}</head>
-          <body class="p-4">
-            ${reportElement.innerHTML}
-            <script>
-              window.onload = function() {
-                window.print();
-                setTimeout(function() { window.close(); }, 500);
-              };
-            </script>
-          </body>
-        </html>
-      `;
-      printWindow.document.write(popupHtml);
-      printWindow.document.close();
-      return;
-    }
-
-    // Fallback in ngay qua iframe ẩn nếu trình duyệt/iFrame chặn window.open
     try {
       const existingFrame = document.getElementById('liki-hidden-print-frame');
       if (existingFrame && existingFrame.parentNode) {
