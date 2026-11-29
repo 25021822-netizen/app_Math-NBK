@@ -263,6 +263,7 @@ export default function App() {
   const [currentTab, setCurrentTab] = useState<string>(
     initialSession.isAuth && initialSession.user.role === 'admin' ? 'admin_dashboard' : 'classroom'
   );
+  const [classroomResetNonce, setClassroomResetNonce] = useState<number>(0);
   const [userRole, setUserRole] = useState<UserRole>(
     initialSession.isAuth ? initialSession.user.role : 'student'
   );
@@ -2106,6 +2107,7 @@ export default function App() {
             onDeleteLesson={handleDeleteLesson}
             onDisbandClassroom={handleDisbandClassroom}
             externalClassJump={externalClassJump}
+            resetGridNonce={classroomResetNonce}
             adminBroadcasts={visibleBroadcastsForUser}
             onDismissBroadcast={handleDismissBroadcastForUser}
           />
@@ -2218,6 +2220,7 @@ export default function App() {
             onDeleteLesson={handleDeleteLesson}
             onDisbandClassroom={handleDisbandClassroom}
             externalClassJump={externalClassJump}
+            resetGridNonce={classroomResetNonce}
             adminBroadcasts={visibleBroadcastsForUser}
             onDismissBroadcast={handleDismissBroadcastForUser}
           />
@@ -2282,6 +2285,7 @@ export default function App() {
             onDeleteLesson={handleDeleteLesson}
             onDisbandClassroom={handleDisbandClassroom}
             externalClassJump={externalClassJump}
+            resetGridNonce={classroomResetNonce}
             adminBroadcasts={visibleBroadcastsForUser}
             onDismissBroadcast={handleDismissBroadcastForUser}
           />
@@ -2321,7 +2325,12 @@ export default function App() {
       {!isExamMode && (
         <Navbar
           currentTab={currentTab}
-          onSelectTab={setCurrentTab}
+          onSelectTab={(tab) => {
+            if (tab === 'classroom') {
+              setClassroomResetNonce((n) => n + 1);
+            }
+            setCurrentTab(tab);
+          }}
           userRole={userRole}
           xp={userProfile.xp}
           userName={userProfile.name}

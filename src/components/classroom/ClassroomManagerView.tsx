@@ -92,6 +92,7 @@ import {
   EyeOff,
   Megaphone,
   Pin,
+  ArrowLeft,
 } from 'lucide-react';
 
 interface ClassroomManagerViewProps {
@@ -125,6 +126,7 @@ interface ClassroomManagerViewProps {
     lessonId?: string;
     nonce: number;
   } | null;
+  resetGridNonce?: number;
   adminBroadcasts?: AdminBroadcastMessage[];
   onDismissBroadcast?: (broadcastId: string) => void;
 }
@@ -155,6 +157,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
   onDeleteChatMessage,
   onDisbandClassroom,
   externalClassJump,
+  resetGridNonce,
   adminBroadcasts = [],
   onDismissBroadcast,
 }) => {
@@ -211,21 +214,8 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
     );
   };
 
-  // Khởi tạo selectedClassId: ưu tiên lớp mà người dùng thực sự là thành viên / được phép nhìn thấy
-  const [selectedClassId, setSelectedClassId] = useState<string>(() => {
-    if (userRole === 'student') {
-      const myClasses = visibleClassrooms.filter((cls) => isMemberOfClass(cls));
-      return myClasses[0]?.id || '';
-    }
-    if (userRole === 'teacher') {
-      const lowerCurId = (currentUserId || '').toLowerCase().trim();
-      const myClasses = visibleClassrooms.filter(
-        (cls) => lowerCurId && (cls.teacherId || '').toLowerCase().trim() === lowerCurId
-      );
-      return myClasses[0]?.id || '';
-    }
-    return visibleClassrooms[0]?.id || '';
-  });
+  // Khởi tạo selectedClassId trống để khi vào Nhóm Lớp chỉ hiển thị các ô tên nhóm lớp; ấn vào từng ô mới xem chi tiết lớp
+  const [selectedClassId, setSelectedClassId] = useState<string>('');
   const [activeRightTab, setActiveRightTab] = useState<'curriculum' | 'chat' | 'students' | 'approvals'>('curriculum');
   const [approvalActionSuccess, setApprovalActionSuccess] = useState<string | null>(null);
   const [localLessons, setLocalLessons] = useState<ClassroomLesson[]>(classroomLessons || []);
@@ -247,41 +237,33 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
   } | null>(null);
   const [showLuckyWheelModal, setShowLuckyWheelModal] = useState<boolean>(false);
 
-  // Tự động chọn lớp đầu tiên thuộc quyền truy cập của người dùng (trong danh sách được phép nhìn thấy)
+  // Chỉ reset selectedClassId nếu lớp đang mở bị xóa hoặc không còn quyền xem (không tự động mở sẵn lớp đầu tiên)
   useEffect(() => {
-    if (visibleClassrooms.length > 0) {
-      if (userRole === 'student') {
-        const enrolled = visibleClassrooms.filter((cls) => isMemberOfClass(cls));
-        if (enrolled.length > 0) {
-          if (!selectedClassId || !visibleClassrooms.some((c) => c.id === selectedClassId)) {
-            setSelectedClassId(enrolled[0].id);
-          }
-        } else {
-          if (!selectedClassId || !visibleClassrooms.some((c) => c.id === selectedClassId)) {
-            setSelectedClassId('');
-          }
-        }
-      } else if (userRole === 'teacher') {
-        const lowerCurId = (currentUserId || '').toLowerCase().trim();
-        const myClasses = visibleClassrooms.filter(
-          (cls) => lowerCurId && (cls.teacherId || '').toLowerCase().trim() === lowerCurId
-        );
-        if (myClasses.length > 0) {
-          if (!selectedClassId || !myClasses.some((c) => c.id === selectedClassId)) {
-            setSelectedClassId(myClasses[0].id);
-          }
-        } else if (selectedClassId) {
-          setSelectedClassId('');
-        }
-      } else {
-        if (!selectedClassId || !visibleClassrooms.some((c) => c.id === selectedClassId)) {
-          setSelectedClassId(visibleClassrooms[0].id);
-        }
-      }
-    } else if (selectedClassId) {
+    if (!selectedClassId) return;
+    if (visibleClassrooms.length === 0) {
+      setSelectedClassId('');
+      return;
+    }
+    if (userRole === 'teacher') {
+      const lowerCurId = (currentUserId || '').toLowerCase().trim();
+      const isOwned = visibleClassrooms.some(
+        (cls) => cls.id === selectedClassId && lowerCurId && (cls.teacherId || '').toLowerCase().trim() === lowerCurId
+      );
+      if (!isOwned) setSelectedClassId('');
+    } else if (!visibleClassrooms.some((c) => c.id === selectedClassId)) {
       setSelectedClassId('');
     }
   }, [visibleClassrooms, selectedClassId, currentUserId, userRole]);
+
+  // Quay lại danh sách các ô nhóm lớp khi bấm lại mục Nhóm Lớp trên thanh điều hướng
+  const lastResetGridNonceRef = useRef<number | undefined>(resetGridNonce);
+  useEffect(() => {
+    if (resetGridNonce !== undefined && resetGridNonce !== lastResetGridNonceRef.current) {
+      lastResetGridNonceRef.current = resetGridNonce;
+      setSelectedClassId('');
+      setSelectedLessonDetail(null);
+    }
+  }, [resetGridNonce]);
 
   // Đồng bộ Real-Time danh sách bài học chuyên đề từ máy khác qua Firestore
   useEffect(() => {
@@ -2088,260 +2070,299 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
   };
 
   return (
-    <div className="w-full max-w-5xl mx-auto px-4 py-8 space-y-8">
-      {/* Top Banner */}
-      <div className="bg-white p-6 sm:p-8 rounded-3xl border border-slate-200 shadow-xs flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
-        <div>
-          <span className="text-xs font-bold uppercase tracking-wider text-blue-600 block">
-            {userRole === 'teacher' ? 'Cổng Quản Trị Nhóm Lớp Giáo Viên' : 'Không Gian Lớp Học Của Tôi'}
-          </span>
-          <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 mt-1">
-            {userRole === 'teacher' ? 'Quản Lý Nhóm Lớp & Học Sinh' : 'Nhóm Lớp & Bài Tập Giao Về'}
-          </h1>
-        </div>
+    <div className="w-full max-w-5xl mx-auto px-4 py-8 space-y-6">
+      {!currentClass ? (
+        <>
+          {/* Top Banner (Chỉ hiển thị ở màn hình danh sách các ô nhóm lớp) */}
+          <div className="bg-white p-6 sm:p-8 rounded-3xl border border-slate-200 shadow-xs flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+            <div>
+              <span className="text-xs font-bold uppercase tracking-wider text-blue-600 block">
+                {userRole === 'teacher' ? 'Cổng Quản Trị Nhóm Lớp Giáo Viên' : 'Không Gian Lớp Học Của Tôi'}
+              </span>
+              <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 mt-1">
+                {userRole === 'teacher' ? 'Danh Sách Nhóm Lớp' : 'Các Nhóm Lớp Học'}
+              </h1>
+              <p className="text-xs text-slate-500 mt-1">
+                Chọn một ô nhóm lớp bên dưới để xem chi tiết thông tin, bài học, đề thi và thảo luận.
+              </p>
+            </div>
 
-        {/* Action button based on role + Vòng quay Lucky của lớp đang chọn */}
-        <div className="flex flex-wrap items-center gap-2.5">
-          {currentClass && isCurrentClassMember && (
+            <div className="flex flex-wrap items-center gap-2.5">
+              {userRole === 'teacher' ? (
+                <button
+                  onClick={() => setShowCreateClassModal(true)}
+                  className="px-5 py-2.5 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs shadow-xs flex items-center gap-2 transition-all cursor-pointer"
+                >
+                  <Plus size={16} />
+                  <span>Tạo Lớp Học Mới</span>
+                </button>
+              ) : (
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={joinCodeInput}
+                    onChange={(e) => setJoinCodeInput(e.target.value)}
+                    placeholder="Nhập mã lớp (VD: NBK-12A1)"
+                    className="h-10 px-3 rounded-xl border border-slate-300 text-xs font-mono font-bold uppercase focus:border-blue-600 focus:outline-none"
+                  />
+                  <button
+                    onClick={handleJoinClassByCode}
+                    className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs whitespace-nowrap shadow-xs cursor-pointer"
+                  >
+                    Vào Lớp
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Join notification message */}
+          {joinMessage && (
+            <div
+              className={`p-4 rounded-2xl border text-xs font-bold flex items-center gap-2 animate-in fade-in duration-200 ${
+                joinMessage.type === 'success'
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  : 'bg-rose-50 border-rose-200 text-rose-800'
+              }`}
+            >
+              {joinMessage.type === 'success' ? <CheckCircle2 size={16} /> : <AlertTriangle size={16} />}
+              <span>{joinMessage.text}</span>
+            </div>
+          )}
+
+          {/* Thông báo tin nhắn chung từ Admin */}
+          {adminBroadcasts.length > 0 && (
+            <div className="bg-white rounded-3xl border border-slate-200 shadow-xs p-5 space-y-3">
+              <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-8 h-8 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0">
+                    <Megaphone size={16} />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-extrabold text-slate-900">
+                      Thông Báo Từ Ban Quản Trị ({adminBroadcasts.length})
+                    </h3>
+                    <p className="text-[11px] text-slate-500">
+                      Tin nhắn thông báo từ Ban Quản Trị · Các tin được ghim cố định không thể tự xóa
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="space-y-2.5">
+                {sortAdminBroadcasts(adminBroadcasts).map((msg) => {
+                  const category = resolveBroadcastCategory(msg);
+                  const catMeta = BROADCAST_CATEGORY_META[category];
+                  const isPinned = Boolean(msg.isPinned);
+                  const audienceLabel = getBroadcastAudienceLabel(msg.targetAudience);
+                  return (
+                    <div
+                      key={msg.id}
+                      className={`p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-start justify-between gap-3 transition-all ${
+                        catMeta.cardBg
+                      } ${catMeta.cardBorder} ${isPinned ? 'ring-1 ring-amber-400/70' : ''}`}
+                    >
+                      <div className="space-y-1.5 flex-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span
+                            className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase ${catMeta.badgeClass}`}
+                          >
+                            {catMeta.label}
+                          </span>
+                          {isPinned && (
+                            <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-black inline-flex items-center gap-1">
+                              <Pin size={10} />
+                              <span>Đã ghim</span>
+                            </span>
+                          )}
+                          <span className="font-extrabold text-sm text-slate-900">{msg.title}</span>
+                          <span className="text-[11px] font-semibold text-slate-600">
+                            · {audienceLabel}
+                          </span>
+                          <span className="text-[11px] text-slate-500 font-mono tabular-nums">
+                            {new Date(msg.createdAt).toLocaleString('vi-VN')}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-700 whitespace-pre-wrap leading-relaxed">
+                          {renderTextWithLinks(msg.content, 'text-blue-600 underline font-semibold hover:text-blue-800')}
+                        </p>
+                      </div>
+
+                      {isPinned ? (
+                        <span
+                          title="Thông báo đã được Admin ghim cố định, người dùng không thể tự xóa"
+                          className="px-3 py-1.5 rounded-xl bg-amber-50 text-amber-900 border border-amber-200 font-bold text-[11px] inline-flex items-center gap-1.5 shrink-0 self-end sm:self-start whitespace-nowrap"
+                        >
+                          <Lock size={12} />
+                          <span>Tin ghim cố định</span>
+                        </span>
+                      ) : (
+                        onDismissBroadcast && (
+                          <button
+                            type="button"
+                            onClick={() => onDismissBroadcast(msg.id)}
+                            title="Xóa vĩnh viễn thông báo này khỏi tài khoản của bạn"
+                            className="px-3 py-1.5 rounded-xl bg-white hover:bg-rose-50 text-slate-600 hover:text-rose-600 border border-slate-200 hover:border-rose-200 font-bold text-[11px] flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer self-end sm:self-start whitespace-nowrap"
+                          >
+                            <Trash2 size={13} />
+                            <span>Xóa thông báo</span>
+                          </button>
+                        )
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Grid các ô tên nhóm lớp */}
+          {visibleClassrooms.length > 0 && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 animate-in fade-in duration-150">
+              {visibleClassrooms.map((cls) => {
+                const isMember = isMemberOfClass(cls);
+                const isPending = isPendingApprovalInClass(cls);
+                const isPrivate = cls.visibility === 'private';
+                const examCount = Array.from(
+                  new Set([
+                    ...(cls.assignedExamIds || []),
+                    ...examsList
+                      .filter((e) => e.targetClassIds && e.targetClassIds.includes(cls.id))
+                      .map((e) => e.id),
+                  ])
+                ).filter((examId) => examsList.some((e) => e.id === examId)).length;
+
+                return (
+                  <button
+                    key={cls.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedClassId(cls.id);
+                      setActiveRightTab('curriculum');
+                      setSelectedLessonDetail(null);
+                    }}
+                    className="group bg-white hover:bg-blue-50/40 rounded-3xl border border-slate-200 hover:border-blue-400 p-5 text-left shadow-xs hover:shadow-md transition-all flex flex-col justify-between gap-4 cursor-pointer"
+                  >
+                    <div className="space-y-3 w-full">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-[10px] font-black px-2.5 py-0.5 rounded-lg uppercase bg-blue-50 text-blue-700 border border-blue-100">
+                            Khối {cls.grade}
+                          </span>
+                          <span className="text-[11px] font-mono font-bold text-slate-500">
+                            #{cls.code}
+                          </span>
+                          <span
+                            className={`text-[10px] font-bold px-2 py-0.5 rounded-full inline-flex items-center gap-1 ${
+                              isPrivate
+                                ? 'bg-indigo-50 text-indigo-700 border border-indigo-200'
+                                : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                            }`}
+                          >
+                            {isPrivate ? <EyeOff size={10} /> : <Globe size={10} />}
+                            <span>{isPrivate ? 'Cá nhân' : 'Công khai'}</span>
+                          </span>
+                        </div>
+
+                        {userRole === 'student' && (
+                          <span
+                            className={`text-[10px] font-bold px-2 py-0.5 rounded-full inline-flex items-center gap-1 ${
+                              isMember
+                                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                : isPending
+                                ? 'bg-amber-50 text-amber-700 border border-amber-200'
+                                : 'bg-slate-100 text-slate-600 border border-slate-200'
+                            }`}
+                          >
+                            {isMember ? (
+                              <>
+                                <Unlock size={10} /> Đã vào
+                              </>
+                            ) : isPending ? (
+                              <>
+                                <Clock size={10} /> Chờ duyệt
+                              </>
+                            ) : (
+                              <>
+                                <Lock size={10} /> Khóa
+                              </>
+                            )}
+                          </span>
+                        )}
+                      </div>
+
+                      <div>
+                        <h3 className="text-lg font-extrabold text-slate-900 group-hover:text-blue-700 transition-colors leading-snug">
+                          {cls.name}
+                        </h3>
+                        <p className="text-[11px] text-slate-500 mt-1 truncate">
+                          GV: <span className="font-semibold text-slate-700">{cls.teacherName}</span>
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="pt-3 border-t border-slate-100 w-full flex items-center justify-between text-xs">
+                      <span className="font-semibold text-slate-600 tabular-nums">
+                        {cls.studentIds.length} học sinh · {examCount} đề thi
+                      </span>
+                      <span className="inline-flex items-center gap-1 font-bold text-blue-600 group-hover:translate-x-0.5 transition-transform">
+                        <span>Mở lớp</span>
+                        <ChevronRight size={14} />
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </>
+      ) : (
+        /* Thanh điều hướng quay lại danh sách các ô nhóm lớp + Tiêu đề lớp đang xem */
+        <div className="bg-white px-5 py-4 rounded-3xl border border-slate-200 shadow-xs flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedClassId('');
+                setSelectedLessonDetail(null);
+              }}
+              className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
+            >
+              <ArrowLeft size={15} />
+              <span>Danh sách nhóm lớp</span>
+            </button>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h2 className="text-base sm:text-lg font-extrabold text-slate-900 truncate">
+                  {currentClass.name}
+                </h2>
+                <span className="px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 text-[10px] font-black uppercase">
+                  Khối {currentClass.grade}
+                </span>
+                <span className="text-[11px] font-mono font-bold text-slate-400">
+                  #{currentClass.code}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {isCurrentClassMember && (
             <button
               type="button"
               onClick={() => setShowLuckyWheelModal(true)}
               title={`Vòng quay Lucky — ${currentClass.name}`}
               aria-label={`Mở vòng quay Lucky lớp ${currentClass.name}`}
-              className="h-10 px-3.5 rounded-full border border-amber-300 bg-amber-50/80 hover:bg-amber-100 text-slate-900 font-extrabold text-xs shadow-2xs inline-flex items-center gap-2 transition-all cursor-pointer group shrink-0 whitespace-nowrap"
+              className="h-9 px-3.5 rounded-full border border-amber-300 bg-amber-50/80 hover:bg-amber-100 text-slate-900 font-extrabold text-xs shadow-2xs inline-flex items-center gap-2 transition-all cursor-pointer group shrink-0 whitespace-nowrap"
             >
               <ClassroomLuckyWheelLogo
-                size={22}
+                size={20}
                 className="group-hover:rotate-45 transition-transform duration-500 shrink-0"
               />
               <span className="tracking-tight">Lucky</span>
             </button>
           )}
-
-          {userRole === 'teacher' ? (
-            <button
-              onClick={() => setShowCreateClassModal(true)}
-              className="px-5 py-2.5 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs shadow-xs flex items-center gap-2 transition-all"
-            >
-              <Plus size={16} />
-              <span>Tạo Lớp Học Mới</span>
-            </button>
-          ) : (
-            <div className="flex items-center gap-2">
-              <input
-                type="text"
-                value={joinCodeInput}
-                onChange={(e) => setJoinCodeInput(e.target.value)}
-                placeholder="Nhập mã lớp (VD: NBK-12A1)"
-                className="h-10 px-3 rounded-xl border border-slate-300 text-xs font-mono font-bold uppercase focus:border-blue-600 focus:outline-none"
-              />
-              <button
-                onClick={handleJoinClassByCode}
-                className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs whitespace-nowrap shadow-xs"
-              >
-                Vào Lớp
-              </button>
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* Join notification message */}
-      {joinMessage && (
-        <div
-          className={`p-4 rounded-2xl border text-xs font-bold flex items-center gap-2 animate-in fade-in duration-200 ${
-            joinMessage.type === 'success'
-              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-              : 'bg-rose-50 border-rose-200 text-rose-800'
-          }`}
-        >
-          {joinMessage.type === 'success' ? <CheckCircle2 size={16} /> : <AlertTriangle size={16} />}
-          <span>{joinMessage.text}</span>
         </div>
       )}
-
-      {/* Thông báo tin nhắn chung từ Admin (Hiển thị trực tiếp ở Nhóm Lớp, chia màu theo loại, ghim không thể tự xóa) */}
-      {adminBroadcasts.length > 0 && (
-        <div className="bg-white rounded-3xl border border-slate-200 shadow-xs p-5 space-y-3">
-          <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100">
-            <div className="flex items-center gap-2.5">
-              <div className="w-8 h-8 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0">
-                <Megaphone size={16} />
-              </div>
-              <div>
-                <h3 className="text-sm font-extrabold text-slate-900">
-                  Thông Báo Từ Ban Quản Trị ({adminBroadcasts.length})
-                </h3>
-                <p className="text-[11px] text-slate-500">
-                  Tin nhắn thông báo từ Ban Quản Trị · Các tin được ghim cố định không thể tự xóa
-                </p>
-              </div>
-            </div>
-          </div>
-
-          <div className="space-y-2.5">
-            {sortAdminBroadcasts(adminBroadcasts).map((msg) => {
-              const category = resolveBroadcastCategory(msg);
-              const catMeta = BROADCAST_CATEGORY_META[category];
-              const isPinned = Boolean(msg.isPinned);
-              const audienceLabel = getBroadcastAudienceLabel(msg.targetAudience);
-              return (
-                <div
-                  key={msg.id}
-                  className={`p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-start justify-between gap-3 transition-all ${
-                    catMeta.cardBg
-                  } ${catMeta.cardBorder} ${isPinned ? 'ring-1 ring-amber-400/70' : ''}`}
-                >
-                  <div className="space-y-1.5 flex-1 min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span
-                        className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase ${catMeta.badgeClass}`}
-                      >
-                        {catMeta.label}
-                      </span>
-                      {isPinned && (
-                        <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-black inline-flex items-center gap-1">
-                          <Pin size={10} />
-                          <span>Đã ghim</span>
-                        </span>
-                      )}
-                      <span className="font-extrabold text-sm text-slate-900">{msg.title}</span>
-                      <span className="text-[11px] font-semibold text-slate-600">
-                        · {audienceLabel}
-                      </span>
-                      <span className="text-[11px] text-slate-500 font-mono tabular-nums">
-                        {new Date(msg.createdAt).toLocaleString('vi-VN')}
-                      </span>
-                    </div>
-                    <p className="text-xs text-slate-700 whitespace-pre-wrap leading-relaxed">
-                      {renderTextWithLinks(msg.content, 'text-blue-600 underline font-semibold hover:text-blue-800')}
-                    </p>
-                  </div>
-
-                  {isPinned ? (
-                    <span
-                      title="Thông báo đã được Admin ghim cố định, người dùng không thể tự xóa"
-                      className="px-3 py-1.5 rounded-xl bg-amber-50 text-amber-900 border border-amber-200 font-bold text-[11px] inline-flex items-center gap-1.5 shrink-0 self-end sm:self-start whitespace-nowrap"
-                    >
-                      <Lock size={12} />
-                      <span>Tin ghim cố định</span>
-                    </span>
-                  ) : (
-                    onDismissBroadcast && (
-                      <button
-                        type="button"
-                        onClick={() => onDismissBroadcast(msg.id)}
-                        title="Xóa vĩnh viễn thông báo này khỏi tài khoản của bạn"
-                        className="px-3 py-1.5 rounded-xl bg-white hover:bg-rose-50 text-slate-600 hover:text-rose-600 border border-slate-200 hover:border-rose-200 font-bold text-[11px] flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer self-end sm:self-start whitespace-nowrap"
-                      >
-                        <Trash2 size={13} />
-                        <span>Xóa thông báo</span>
-                      </button>
-                    )
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      {/* Classroom Selection Tabs */}
-      <div className="flex items-center gap-3 overflow-x-auto pb-2">
-        {visibleClassrooms.map((cls) => {
-          const isSelected = cls.id === currentClass?.id;
-          const isMember = isMemberOfClass(cls);
-          const isPending = isPendingApprovalInClass(cls);
-          const isPrivate = cls.visibility === 'private';
-          return (
-            <button
-              key={cls.id}
-              onClick={() => setSelectedClassId(cls.id)}
-              className={`px-5 py-3 rounded-2xl border text-left shrink-0 transition-all ${
-                isSelected
-                  ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
-                  : 'bg-white text-slate-800 border-slate-200 hover:border-slate-300'
-              }`}
-            >
-              <div className="flex items-center justify-between gap-3">
-                <div className="flex items-center gap-1.5">
-                  <span
-                    className={`text-[10px] font-black px-2 py-0.5 rounded-md uppercase ${
-                      isSelected ? 'bg-blue-800 text-blue-100' : 'bg-slate-100 text-slate-600'
-                    }`}
-                  >
-                    Khối {cls.grade}
-                  </span>
-                  <span className={`text-[11px] font-mono ${isSelected ? 'text-blue-200' : 'text-slate-400'}`}>
-                    #{cls.code}
-                  </span>
-                  <span
-                    className={`text-[10px] font-bold px-2 py-0.5 rounded-full inline-flex items-center gap-1 ${
-                      isPrivate
-                        ? isSelected
-                          ? 'bg-indigo-800 text-indigo-100'
-                          : 'bg-indigo-50 text-indigo-700 border border-indigo-200'
-                        : isSelected
-                        ? 'bg-sky-700/70 text-sky-100'
-                        : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                    }`}
-                  >
-                    {isPrivate ? <EyeOff size={10} /> : <Globe size={10} />}
-                    <span>{isPrivate ? 'Cá nhân' : 'Công khai'}</span>
-                  </span>
-                </div>
-
-                {userRole === 'student' && (
-                  <span
-                    className={`text-[10px] font-bold px-2 py-0.5 rounded-full inline-flex items-center gap-1 ${
-                      isMember
-                        ? isSelected
-                          ? 'bg-emerald-500/30 text-emerald-100'
-                          : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                        : isPending
-                        ? isSelected
-                          ? 'bg-amber-500/30 text-amber-100'
-                          : 'bg-amber-50 text-amber-700 border border-amber-200'
-                        : isSelected
-                        ? 'bg-slate-800/40 text-slate-200'
-                        : 'bg-slate-100 text-slate-500'
-                    }`}
-                  >
-                    {isMember ? (
-                      <>
-                        <Unlock size={10} /> Đã vào
-                      </>
-                    ) : isPending ? (
-                      <>
-                        <Clock size={10} /> Chờ duyệt
-                      </>
-                    ) : (
-                      <>
-                        <Lock size={10} /> Khóa
-                      </>
-                    )}
-                  </span>
-                )}
-              </div>
-              <h4 className="font-bold text-sm mt-1">{cls.name}</h4>
-              <span className={`text-[11px] mt-0.5 block ${isSelected ? 'text-blue-100' : 'text-slate-500'}`}>
-                {cls.studentIds.length} học sinh ·{' '}
-                {
-                  Array.from(
-                    new Set([
-                      ...(cls.assignedExamIds || []),
-                      ...examsList
-                        .filter((e) => e.targetClassIds && e.targetClassIds.includes(cls.id))
-                        .map((e) => e.id),
-                    ])
-                  ).filter((examId) => examsList.some((e) => e.id === examId)).length
-                }{' '}
-                đề thi
-              </span>
-            </button>
-          );
-        })}
-      </div>
 
       {/* Selected Classroom Details (Chỉ hiển thị khi đã là thành viên chính thức của nhóm lớp) */}
       {currentClass && isCurrentClassMember && (
@@ -3913,8 +3934,8 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
         </div>
       )}
 
-      {/* Màn hình khi chưa có lớp nào / chưa chọn lớp */}
-      {!currentClass && (
+      {/* Màn hình khi chưa có nhóm lớp nào */}
+      {!currentClass && visibleClassrooms.length === 0 && (
         userRole === 'teacher' || userRole === 'admin' ? (
           <div className="bg-white rounded-3xl border border-slate-200 p-8 sm:p-12 shadow-sm text-center max-w-2xl mx-auto space-y-6 animate-in fade-in">
             <div className="w-20 h-20 mx-auto rounded-3xl bg-blue-50 border border-blue-200 flex items-center justify-center text-blue-600 shadow-xs">
