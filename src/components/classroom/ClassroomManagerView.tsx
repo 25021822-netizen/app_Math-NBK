@@ -20,6 +20,7 @@ import { DeleteConfirmationModal } from '../common/DeleteConfirmationModal';
 import { ClassroomLuckyWheelModal, ClassroomLuckyWheelLogo } from './ClassroomLuckyWheelModal';
 import { isNotificationsEnabled, setNotificationsEnabled } from '../../utils/notificationService';
 import { normalizeSafeHref, renderTextWithLinks } from '../../lib/linkify';
+import { compareTitlesNatural, compareVietnamesePersonNames, type NameSortMode } from '../../utils/sortUtils';
 import {
   Users,
   UserPlus,
@@ -93,6 +94,7 @@ import {
   Megaphone,
   Pin,
   ArrowLeft,
+  ArrowUpDown,
 } from 'lucide-react';
 
 interface ClassroomManagerViewProps {
@@ -222,6 +224,8 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
   const [showAddLessonModal, setShowAddLessonModal] = useState<boolean>(false);
   const [selectedLessonDetail, setSelectedLessonDetail] = useState<ClassroomLesson | null>(null);
   const [lessonActionSuccess, setLessonActionSuccess] = useState<string | null>(null);
+  const [lessonSortMode, setLessonSortMode] = useState<NameSortMode>('default');
+  const [studentSortMode, setStudentSortMode] = useState<NameSortMode>('default');
 
   // Modal xác nhận xóa bài học (kèm cảnh báo dữ liệu liên quan bị xóa)
   const [lessonToDelete, setLessonToDelete] = useState<ClassroomLesson | null>(null);
@@ -568,6 +572,21 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
     return Object.keys(groupedLessons);
   }, [groupedLessons]);
 
+  // Áp dụng sắp xếp chương học và bài học theo tên khi người dùng chọn
+  const sortedGroupedLessonEntries = useMemo(() => {
+    const entries = Object.entries(groupedLessons);
+    if (lessonSortMode === 'default') {
+      return entries;
+    }
+    const order = lessonSortMode === 'name_asc' ? 'asc' : 'desc';
+    return entries
+      .map(([chapterTitle, lessons]) => [
+        chapterTitle,
+        [...lessons].sort((a, b) => compareTitlesNatural(a.title, b.title, order)),
+      ] as [string, ClassroomLesson[]])
+      .sort(([chapA], [chapB]) => compareTitlesNatural(chapA, chapB, order));
+  }, [groupedLessons, lessonSortMode]);
+
   const openAddLessonModal = (presetChapter?: string) => {
     if (presetChapter) {
       setChapterInputMode('existing');
@@ -621,6 +640,15 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
       };
     });
   }, [currentClass, isCurrentClassMember, allUsers]);
+
+  // Danh sách học sinh trong lớp đã sắp xếp theo tên (nếu người dùng chọn)
+  const sortedEnrolledStudents = useMemo(() => {
+    if (studentSortMode === 'default') return enrolledStudents;
+    const order = studentSortMode === 'name_asc' ? 'asc' : 'desc';
+    return [...enrolledStudents].sort((a, b) =>
+      compareVietnamesePersonNames(a.name, b.name, order)
+    );
+  }, [enrolledStudents, studentSortMode]);
 
   // Danh sách học sinh chờ giáo viên phê duyệt vào lớp (chỉ giáo viên và admin mới xem)
   const pendingStudents: UserProfile[] = useMemo(() => {
@@ -677,14 +705,18 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
     ];
   }, [currentClass, isCurrentClassMember, classTeacherUser, enrolledStudents]);
 
-  // Danh sách học sinh chưa có trong lớp để giáo viên thêm vào
-  const availableStudentsToAdd = registeredStudents.filter(
-    (st) =>
-      !currentClass?.studentIds.includes(st.id) &&
-      (st.name.toLowerCase().includes(searchStudentTerm.toLowerCase()) ||
-        st.email.toLowerCase().includes(searchStudentTerm.toLowerCase()) ||
-        st.id.toLowerCase().includes(searchStudentTerm.toLowerCase()))
-  );
+  // Danh sách học sinh chưa có trong lớp để giáo viên thêm vào (luôn sắp xếp theo tên tiếng Việt)
+  const availableStudentsToAdd = registeredStudents
+    .filter(
+      (st) =>
+        !currentClass?.studentIds.includes(st.id) &&
+        (st.name.toLowerCase().includes(searchStudentTerm.toLowerCase()) ||
+          st.email.toLowerCase().includes(searchStudentTerm.toLowerCase()) ||
+          st.id.toLowerCase().includes(searchStudentTerm.toLowerCase()))
+    )
+    .sort((a, b) =>
+      compareVietnamesePersonNames(a.name, b.name, studentSortMode === 'name_desc' ? 'desc' : 'asc')
+    );
 
   // 1. Tạo lớp học mới (Giáo viên)
   const handleCreateClass = () => {
@@ -2786,6 +2818,45 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                   </div>
 
                   <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                    <div className="inline-flex items-center rounded-xl border border-blue-200 bg-white p-0.5 text-[11px] font-bold shadow-2xs">
+                      <span className="px-2 text-slate-400 inline-flex items-center gap-1">
+                        <ArrowUpDown size={12} />
+                        <span className="hidden md:inline">Sắp xếp:</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setLessonSortMode('default')}
+                        className={`px-2 py-1 rounded-lg transition-colors cursor-pointer ${
+                          lessonSortMode === 'default'
+                            ? 'bg-blue-600 text-white'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Mặc định
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setLessonSortMode('name_asc')}
+                        className={`px-2 py-1 rounded-lg transition-colors cursor-pointer ${
+                          lessonSortMode === 'name_asc'
+                            ? 'bg-blue-600 text-white'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Tên A→Z
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setLessonSortMode('name_desc')}
+                        className={`px-2 py-1 rounded-lg transition-colors cursor-pointer ${
+                          lessonSortMode === 'name_desc'
+                            ? 'bg-blue-600 text-white'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Tên Z→A
+                      </button>
+                    </div>
                     <button
                       type="button"
                       onClick={handleManualRefreshLessons}
@@ -2824,13 +2895,13 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                   </div>
                 ) : (
                   <div className="space-y-3.5 overflow-y-auto max-h-[500px] pr-1">
-                    {Object.entries(groupedLessons).map(([chapterTitle, lessons], chIdx) => {
+                    {sortedGroupedLessonEntries.map(([chapterTitle, lessons], chIdx) => {
                       const isExpanded = expandedChapters.includes(chapterTitle);
                       const completedCount = lessons.filter((l) => l.completedStudentIds?.includes(currentUserId)).length;
 
                       return (
                         <div
-                          key={chIdx}
+                          key={chapterTitle}
                           className="rounded-2xl border border-slate-200 bg-white overflow-hidden shadow-2xs transition-all hover:border-blue-200"
                         >
                           {/* Tiêu đề chương học - Nhấp để mở rộng / thu gọn các bài học */}
@@ -3623,11 +3694,53 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                       Danh Sách Học Sinh ({enrolledStudents.length} học sinh)
                     </h3>
                   </div>
+
+                  {enrolledStudents.length > 1 && (
+                    <div className="inline-flex items-center rounded-xl border border-slate-200 bg-slate-50 p-0.5 text-[11px] font-bold">
+                      <span className="px-2 text-slate-400 inline-flex items-center gap-1">
+                        <ArrowUpDown size={12} />
+                        <span className="hidden sm:inline">Sắp xếp tên:</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setStudentSortMode('default')}
+                        className={`px-2 py-1 rounded-lg transition-colors cursor-pointer ${
+                          studentSortMode === 'default'
+                            ? 'bg-white text-slate-900 shadow-2xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Mặc định
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setStudentSortMode('name_asc')}
+                        className={`px-2 py-1 rounded-lg transition-colors cursor-pointer ${
+                          studentSortMode === 'name_asc'
+                            ? 'bg-blue-600 text-white shadow-2xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Tên A→Z
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setStudentSortMode('name_desc')}
+                        className={`px-2 py-1 rounded-lg transition-colors cursor-pointer ${
+                          studentSortMode === 'name_desc'
+                            ? 'bg-blue-600 text-white shadow-2xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Tên Z→A
+                      </button>
+                    </div>
+                  )}
                 </div>
 
-                {enrolledStudents.length > 0 ? (
+                {sortedEnrolledStudents.length > 0 ? (
                   <div className="space-y-2.5">
-                    {enrolledStudents.map((st, idx) => {
+                    {sortedEnrolledStudents.map((st, idx) => {
                       const isMe = st.id === currentUserId;
                       const isFriend = friendIds.includes(st.id);
 

@@ -13,6 +13,7 @@ import {
   isAnswerEquivalent,
   type ScoreRankKey,
 } from '../../lib/scoringEngine';
+import { compareVietnamesePersonNames } from '../../utils/sortUtils';
 import {
   Award,
   Users,
@@ -34,6 +35,7 @@ import {
   ExternalLink,
   XCircle,
   MinusCircle,
+  User,
 } from 'lucide-react';
 
 const GradebookPdfReportModal = lazy(() =>
@@ -123,7 +125,7 @@ export const TeacherGradebookView: React.FC<TeacherGradebookViewProps> = ({
   const [selectedClassId, setSelectedClassId] = useState<string>('all');
   const [selectedExamId, setSelectedExamId] = useState<string>('all');
   const [searchStudentTerm, setSearchStudentTerm] = useState<string>('');
-  const [sortField, setSortField] = useState<'score' | 'time' | 'date'>('score');
+  const [sortField, setSortField] = useState<'score' | 'time' | 'date' | 'name'>('score');
   const [sortOrder, setSortOrder] = useState<'desc' | 'asc'>('desc');
   const [scoreRangeFilter, setScoreRangeFilter] = useState<'all' | ScoreRankKey>('all');
   const [activeSection, setActiveSection] = useState<'table' | 'distribution' | 'questions'>('table');
@@ -189,6 +191,9 @@ export const TeacherGradebookView: React.FC<TeacherGradebookViewProps> = ({
         return true;
       })
       .sort((a, b) => {
+        if (sortField === 'name') {
+          return compareVietnamesePersonNames(a.studentName, b.studentName, sortOrder);
+        }
         if (sortField === 'score') {
           const ratioA = a.score / (getSubmissionScalePoints(a, examsList) || 10);
           const ratioB = b.score / (getSubmissionScalePoints(b, examsList) || 10);
@@ -417,12 +422,12 @@ export const TeacherGradebookView: React.FC<TeacherGradebookViewProps> = ({
     }
   };
 
-  const toggleSort = (field: 'score' | 'time' | 'date') => {
+  const toggleSort = (field: 'score' | 'time' | 'date' | 'name') => {
     if (sortField === field) {
       setSortOrder((prev) => (prev === 'desc' ? 'asc' : 'desc'));
     } else {
       setSortField(field);
-      setSortOrder('desc');
+      setSortOrder(field === 'name' ? 'asc' : 'desc');
     }
   };
 
@@ -761,6 +766,16 @@ export const TeacherGradebookView: React.FC<TeacherGradebookViewProps> = ({
             )}
 
             <div className="inline-flex items-center rounded-lg border border-slate-200 bg-white p-0.5 text-[11px] font-semibold">
+              <button
+                type="button"
+                onClick={() => toggleSort('name')}
+                className={`px-2.5 py-1 rounded-md inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                  sortField === 'name' ? 'bg-blue-50 text-blue-700 font-bold' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <User size={12} />
+                <span>Tên {sortField === 'name' ? (sortOrder === 'asc' ? 'A→Z' : 'Z→A') : ''}</span>
+              </button>
               <button
                 type="button"
                 onClick={() => toggleSort('score')}

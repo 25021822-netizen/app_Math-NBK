@@ -22,8 +22,10 @@ import {
   ToggleLeft,
   ToggleRight,
   UserCheck,
+  ArrowUpDown,
 } from 'lucide-react';
 import { copyTextSafe } from '../../utils/clipboard';
+import { compareVietnamesePersonNames, type NameSortMode } from '../../utils/sortUtils';
 
 interface AdminDashboardViewProps {
   cheatLogs: CheatLog[];
@@ -153,6 +155,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   // Search & Filter state in User Management
   const [userRoleFilter, setUserRoleFilter] = useState<'all' | 'teacher' | 'student'>('all');
   const [userSearchTerm, setUserSearchTerm] = useState('');
+  const [userSortMode, setUserSortMode] = useState<NameSortMode>('default');
 
   // State cấp tài khoản mới & mật khẩu (chỉ Admin mới có quyền)
   const [showCreateUserModal, setShowCreateUserModal] = useState<boolean>(false);
@@ -348,17 +351,22 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     }, 2000);
   };
 
-  // Lọc danh sách người dùng hiển thị
-  const filteredUsers = usersList.filter((u) => {
-    const matchesRole = userRoleFilter === 'all' || u.role === userRoleFilter;
-    const q = userSearchTerm.trim().toLowerCase();
-    const matchesSearch =
-      !q ||
-      (u.name || '').toLowerCase().includes(q) ||
-      (u.email || '').toLowerCase().includes(q) ||
-      (u.id || '').toLowerCase().includes(q);
-    return matchesRole && matchesSearch;
-  });
+  // Lọc và sắp xếp danh sách người dùng hiển thị
+  const filteredUsers = useMemo(() => {
+    const filtered = usersList.filter((u) => {
+      const matchesRole = userRoleFilter === 'all' || u.role === userRoleFilter;
+      const q = userSearchTerm.trim().toLowerCase();
+      const matchesSearch =
+        !q ||
+        (u.name || '').toLowerCase().includes(q) ||
+        (u.email || '').toLowerCase().includes(q) ||
+        (u.id || '').toLowerCase().includes(q);
+      return matchesRole && matchesSearch;
+    });
+    if (userSortMode === 'default') return filtered;
+    const order = userSortMode === 'name_asc' ? 'asc' : 'desc';
+    return [...filtered].sort((a, b) => compareVietnamesePersonNames(a.name, b.name, order));
+  }, [usersList, userRoleFilter, userSearchTerm, userSortMode]);
 
   const teacherCount = useMemo(() => usersList.filter((u) => u.role === 'teacher').length, [usersList]);
   const studentCount = useMemo(() => usersList.filter((u) => u.role === 'student').length, [usersList]);
@@ -553,15 +561,57 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                 </button>
               </div>
 
-              <div className="relative">
-                <Search size={14} className="absolute left-3 top-2.5 text-slate-400" />
-                <input
-                  type="text"
-                  value={userSearchTerm}
-                  onChange={(e) => setUserSearchTerm(e.target.value)}
-                  placeholder="Tìm theo tên, email, ID..."
-                  className="h-9 pl-8 pr-3 rounded-xl border border-slate-300 text-xs focus:border-blue-600 focus:outline-none w-full sm:w-56"
-                />
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex items-center rounded-xl border border-slate-200 bg-slate-50 p-0.5 text-[11px] font-bold">
+                  <span className="px-2 text-slate-400 inline-flex items-center gap-1">
+                    <ArrowUpDown size={12} />
+                    <span className="hidden md:inline">Sắp xếp:</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setUserSortMode('default')}
+                    className={`px-2 py-1 rounded-lg transition-colors cursor-pointer ${
+                      userSortMode === 'default'
+                        ? 'bg-white text-slate-900 shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Mặc định
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setUserSortMode('name_asc')}
+                    className={`px-2 py-1 rounded-lg transition-colors cursor-pointer ${
+                      userSortMode === 'name_asc'
+                        ? 'bg-blue-600 text-white shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Tên A→Z
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setUserSortMode('name_desc')}
+                    className={`px-2 py-1 rounded-lg transition-colors cursor-pointer ${
+                      userSortMode === 'name_desc'
+                        ? 'bg-blue-600 text-white shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Tên Z→A
+                  </button>
+                </div>
+
+                <div className="relative">
+                  <Search size={14} className="absolute left-3 top-2.5 text-slate-400" />
+                  <input
+                    type="text"
+                    value={userSearchTerm}
+                    onChange={(e) => setUserSearchTerm(e.target.value)}
+                    placeholder="Tìm theo tên, email, ID..."
+                    className="h-9 pl-8 pr-3 rounded-xl border border-slate-300 text-xs focus:border-blue-600 focus:outline-none w-full sm:w-56"
+                  />
+                </div>
               </div>
             </div>
 
