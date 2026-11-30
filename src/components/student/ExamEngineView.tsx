@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { Exam, Question, CheatLog, StudentExamSubmission, canStudentViewExamScore } from '../../types/math';
-import { gradePart2TrueFalse, validatePart3ShortAnswerFormat, isAnswerEquivalent } from '../../lib/scoringEngine';
+import { gradeExamSubmissionAnswers, validatePart3ShortAnswerFormat, isAnswerEquivalent } from '../../lib/scoringEngine';
 import { MathView } from '../MathView';
 import { ExamImage } from '../common/ExamImage';
 import { ConfettiCelebration } from '../common/ConfettiCelebration';
@@ -420,70 +420,18 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
     const latestInfractionCount = infractionCountRef.current;
     const latestTimeLeft = timeLeftRef.current;
 
-    let part1Score = 0;
-    let part2Score = 0;
-    let part3Score = 0;
-
-    let part1Max = 0;
-    let part2Max = 0;
-    let part3Max = 0;
-
-    const details: Record<string, any> = {};
-
-    exam.questions.forEach((q) => {
-      if (q.part === 'part_1_mcq') {
-        const qPoints = q.points || 0.25;
-        part1Max += qPoints;
-        const studentAns = latestAnswers[q.id];
-        const isCorrect = studentAns === q.correctAnswer;
-        const earned = isCorrect ? qPoints : 0;
-        part1Score += earned;
-        details[q.id] = { isCorrect, earned, maxPoints: qPoints, studentAns, correctAnswer: q.correctAnswer };
-      } else if (q.part === 'part_2_true_false') {
-        const qPoints = q.points || 1.0;
-        part2Max += qPoints;
-        const studentTF = {
-          a: latestAnswers[`${q.id}_a`],
-          b: latestAnswers[`${q.id}_b`],
-          c: latestAnswers[`${q.id}_c`],
-          d: latestAnswers[`${q.id}_d`],
-        };
-        const correctTF = {
-          a: q.items.find((i) => i.subKey === 'a')?.isCorrect || false,
-          b: q.items.find((i) => i.subKey === 'b')?.isCorrect || false,
-          c: q.items.find((i) => i.subKey === 'c')?.isCorrect || false,
-          d: q.items.find((i) => i.subKey === 'd')?.isCorrect || false,
-        };
-        const rawResult = gradePart2TrueFalse(studentTF, correctTF);
-        // Tỷ lệ điểm theo cấu hình q.points của giáo viên
-        const scaledEarned = Number(((rawResult.earnedPoints / 1.0) * qPoints).toFixed(2));
-        part2Score += scaledEarned;
-        details[q.id] = { ...rawResult, earned: scaledEarned, maxPoints: qPoints, studentTF, correctTF };
-      } else if (q.part === 'part_3_short_answer') {
-        const qPoints = q.points || 0.5;
-        part3Max += qPoints;
-        const rawAns = latestAnswers[q.id] || '';
-        const validation = validatePart3ShortAnswerFormat(rawAns);
-        const isCorrect = validation.isValidFormat && isAnswerEquivalent(validation.sanitized, q.correctAnswer);
-        const earned = isCorrect ? qPoints : 0;
-        part3Score += earned;
-        details[q.id] = { isCorrect, earned, maxPoints: qPoints, studentAns: rawAns, correctAnswer: q.correctAnswer };
-      }
-    });
-
-    const totalCalculated = Number((part1Score + part2Score + part3Score).toFixed(2));
-    const examTotalPoints = Number((part1Max + part2Max + part3Max).toFixed(2)) || exam.totalPoints || 10;
+    const graded = gradeExamSubmissionAnswers(exam, latestAnswers);
 
     setScoreReport({
-      totalScore: totalCalculated,
-      examTotalPoints,
-      part1Score: Number(part1Score.toFixed(2)),
-      part1Max: Number(part1Max.toFixed(2)),
-      part2Score: Number(part2Score.toFixed(2)),
-      part2Max: Number(part2Max.toFixed(2)),
-      part3Score: Number(part3Score.toFixed(2)),
-      part3Max: Number(part3Max.toFixed(2)),
-      details,
+      totalScore: graded.totalScore,
+      examTotalPoints: graded.examTotalPoints,
+      part1Score: graded.part1Score,
+      part1Max: graded.part1Max,
+      part2Score: graded.part2Score,
+      part2Max: graded.part2Max,
+      part3Score: graded.part3Score,
+      part3Max: graded.part3Max,
+      details: graded.details,
       disqualifyReason,
     });
 
@@ -499,11 +447,11 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
         studentEmail: studentProfile?.email || 'student@thpt-nbk.edu.vn',
         classId: defaultClassId,
         submittedAt: new Date().toISOString(),
-        score: totalCalculated,
+        score: graded.totalScore,
         partScores: {
-          part1: Number(part1Score.toFixed(2)),
-          part2: Number(part2Score.toFixed(2)),
-          part3: Number(part3Score.toFixed(2)),
+          part1: graded.part1Score,
+          part2: graded.part2Score,
+          part3: graded.part3Score,
         },
         answers: latestAnswers,
         infractionCount: latestInfractionCount,

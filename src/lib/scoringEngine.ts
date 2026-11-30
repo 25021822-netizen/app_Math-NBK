@@ -176,6 +176,140 @@ export function isAnswerEquivalent(
   return false;
 }
 
+export interface GradedExamResult {
+  totalScore: number;
+  examTotalPoints: number;
+  part1Score: number;
+  part1Max: number;
+  part2Score: number;
+  part2Max: number;
+  part3Score: number;
+  part3Max: number;
+  details: Record<string, any>;
+}
+
+/**
+ * Chấm điểm toàn bộ bài làm của học sinh dựa trên cấu hình câu hỏi & đáp án hiện tại của đề thi
+ */
+export function gradeExamSubmissionAnswers(
+  exam: Exam,
+  answers: Record<string, any> | undefined | null
+): GradedExamResult {
+  const safeAnswers = answers || {};
+  let part1Score = 0;
+  let part2Score = 0;
+  let part3Score = 0;
+
+  let part1Max = 0;
+  let part2Max = 0;
+  let part3Max = 0;
+
+  const details: Record<string, any> = {};
+
+  (exam.questions || []).forEach((q) => {
+    if (q.part === 'part_1_mcq') {
+      const qPoints = typeof q.points === 'number' && !Number.isNaN(q.points) ? q.points : 0.25;
+      part1Max += qPoints;
+      const rawAns = safeAnswers[q.id];
+      const studentAns = rawAns !== undefined && rawAns !== null ? String(rawAns).trim().toUpperCase() : '';
+      const expectedAns = String(q.correctAnswer || '').trim().toUpperCase();
+      const isCorrect = Boolean(studentAns) && studentAns === expectedAns;
+      const earned = isCorrect ? qPoints : 0;
+      part1Score += earned;
+      details[q.id] = { isCorrect, earned, maxPoints: qPoints, studentAns: rawAns, correctAnswer: q.correctAnswer };
+    } else if (q.part === 'part_2_true_false') {
+      const qPoints = typeof q.points === 'number' && !Number.isNaN(q.points) ? q.points : 1.0;
+      part2Max += qPoints;
+      const studentTF = {
+        a: safeAnswers[`${q.id}_a`],
+        b: safeAnswers[`${q.id}_b`],
+        c: safeAnswers[`${q.id}_c`],
+        d: safeAnswers[`${q.id}_d`],
+      };
+      const correctTF = {
+        a: q.items?.find((i) => i.subKey === 'a')?.isCorrect || false,
+        b: q.items?.find((i) => i.subKey === 'b')?.isCorrect || false,
+        c: q.items?.find((i) => i.subKey === 'c')?.isCorrect || false,
+        d: q.items?.find((i) => i.subKey === 'd')?.isCorrect || false,
+      };
+      const rawResult = gradePart2TrueFalse(studentTF, correctTF);
+      const scaledEarned = Number(((rawResult.earnedPoints / 1.0) * qPoints).toFixed(2));
+      part2Score += scaledEarned;
+      details[q.id] = { ...rawResult, earned: scaledEarned, maxPoints: qPoints, studentTF, correctTF };
+    } else if (q.part === 'part_3_short_answer') {
+      const qPoints = typeof q.points === 'number' && !Number.isNaN(q.points) ? q.points : 0.5;
+      part3Max += qPoints;
+      const rawAns = safeAnswers[q.id] !== undefined && safeAnswers[q.id] !== null ? String(safeAnswers[q.id]) : '';
+      const validation = validatePart3ShortAnswerFormat(rawAns);
+      const isCorrect = validation.isValidFormat && isAnswerEquivalent(validation.sanitized, q.correctAnswer);
+      const earned = isCorrect ? qPoints : 0;
+      part3Score += earned;
+      details[q.id] = { isCorrect, earned, maxPoints: qPoints, studentAns: rawAns, correctAnswer: q.correctAnswer };
+    }
+  });
+
+  const totalScore = Number((part1Score + part2Score + part3Score).toFixed(2));
+  const examTotalPoints = Number((part1Max + part2Max + part3Max).toFixed(2)) || exam.totalPoints || 10;
+
+  return {
+    totalScore,
+    examTotalPoints,
+    part1Score: Number(part1Score.toFixed(2)),
+    part1Max: Number(part1Max.toFixed(2)),
+    part2Score: Number(part2Score.toFixed(2)),
+    part2Max: Number(part2Max.toFixed(2)),
+    part3Score: Number(part3Score.toFixed(2)),
+    part3Max: Number(part3Max.toFixed(2)),
+    details,
+  };
+}
+
+/**
+ * Chấm lại điểm cho 1 bài làm đã nộp khi giáo viên cập nhật đáp án hoặc thang điểm của đề thi
+ */
+export function regradeSubmissionForExam(
+  submission: StudentExamSubmission,
+  exam: Exam
+): { updated: StudentExamSubmission; changed: boolean } {
+  if (!submission || !exam || submission.examId !== exam.id) {
+    return { updated: submission, changed: false };
+  }
+
+  const graded = gradeExamSubmissionAnswers(exam, submission.answers);
+  const nextTitle = exam.title || submission.examTitle;
+
+  const prevScore = Number((submission.score ?? 0).toFixed(2));
+  const prevPart1 = Number((submission.partScores?.part1 ?? 0).toFixed(2));
+  const prevPart2 = Number((submission.partScores?.part2 ?? 0).toFixed(2));
+  const prevPart3 = Number((submission.partScores?.part3 ?? 0).toFixed(2));
+
+  const changed =
+    prevScore !== graded.totalScore ||
+    prevPart1 !== graded.part1Score ||
+    prevPart2 !== graded.part2Score ||
+    prevPart3 !== graded.part3Score ||
+    submission.examTitle !== nextTitle;
+
+  if (!changed) {
+    return { updated: submission, changed: false };
+  }
+
+  return {
+    changed: true,
+    updated: {
+      ...submission,
+      examTitle: nextTitle,
+      score: graded.totalScore,
+      partScores: {
+        ...submission.partScores,
+        part1: graded.part1Score,
+        part2: graded.part2Score,
+        part3: graded.part3Score,
+      },
+    },
+  };
+}
+
 /**
  * 4. Thang điểm động theo từng đề thi & Thống kê kết quả học sinh
  */

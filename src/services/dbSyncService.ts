@@ -12,6 +12,7 @@ import {
   where,
   arrayUnion,
   arrayRemove,
+  writeBatch,
 } from 'firebase/firestore';
 import { db, auth } from '../lib/firebase';
 import {
@@ -743,6 +744,68 @@ export async function dbSaveSubmission(submission: StudentExamSubmission): Promi
     console.warn('Lỗi dbSaveSubmission Firestore:', err);
     return false;
   }
+}
+
+/**
+ * Lưu / cập nhật hàng loạt bài làm của học sinh (ví dụ sau khi chấm lại điểm do sửa đáp án đề thi)
+ */
+export async function dbSaveSubmissionsBatch(submissions: StudentExamSubmission[]): Promise<boolean> {
+  const validSubs = submissions.filter((s) => s && typeof s.id === 'string' && s.id.trim());
+  if (validSubs.length === 0) return true;
+
+  let deletedUpdated = false;
+  validSubs.forEach((s) => {
+    if (deletedSubmissionIdsSet.delete(s.id)) {
+      deletedUpdated = true;
+    }
+  });
+  if (deletedUpdated) {
+    persistDeletedSubmissionIds();
+  }
+
+  const cleanedSubs = validSubs.map((s) => cleanForFirestore(s));
+  const subMap = new Map<string, StudentExamSubmission>();
+  cleanedSubs.forEach((s) => subMap.set(s.id, s));
+
+  if (activeAccumulatorRef) {
+    activeAccumulatorRef.submissions = activeAccumulatorRef.submissions.map((s) => subMap.get(s.id) || s);
+    activeDispatchRef?.();
+  }
+
+  const serverPromise = fetch('/api/db/submissions/batch', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ submissions: cleanedSubs }),
+  }).catch((err) => {
+    console.warn('Lỗi dbSaveSubmissionsBatch Server API:', err);
+    return null;
+  });
+
+  const firestorePromise = (async () => {
+    const CHUNK_SIZE = 400;
+    for (let i = 0; i < cleanedSubs.length; i += CHUNK_SIZE) {
+      const chunk = cleanedSubs.slice(i, i + CHUNK_SIZE);
+      try {
+        const batch = writeBatch(db);
+        chunk.forEach((sub) => {
+          batch.set(doc(db, 'submissions', sub.id), sub, { merge: true });
+        });
+        await batch.commit();
+      } catch (err) {
+        console.warn('Lỗi writeBatch dbSaveSubmissionsBatch Firestore, chuyển sang ghi từng tài liệu:', err);
+        await Promise.allSettled(
+          chunk.map((sub) =>
+            setDoc(doc(db, 'submissions', sub.id), sub, { merge: true }).catch((docErr) => {
+              console.warn(`Lỗi cập nhật submission ${sub.id} trên Firestore:`, docErr);
+            })
+          )
+        );
+      }
+    }
+  })();
+
+  await Promise.allSettled([serverPromise, firestorePromise]);
+  return true;
 }
 
 /**

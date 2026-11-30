@@ -29,6 +29,7 @@ import {
   classifyScoreByScale,
   formatPointsNumber,
   getExamScaleInfo,
+  regradeSubmissionForExam,
 } from './lib/scoringEngine';
 import { pickPreferredImageUrl } from './services/examImageService';
 import {
@@ -43,6 +44,7 @@ import {
   dbUpdateUser,
   dbSaveClassrooms,
   dbSaveSubmission,
+  dbSaveSubmissionsBatch,
   dbDeleteSubmission,
   dbDeleteSubmissionsBatch,
   dbSaveCheatLog,
@@ -627,6 +629,11 @@ export default function App() {
   useEffect(() => {
     examsListRef.current = examsList;
   }, [examsList]);
+
+  const submissionsRef = useRef(submissions);
+  useEffect(() => {
+    submissionsRef.current = submissions;
+  }, [submissions]);
 
   const toastTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
 
@@ -1881,6 +1888,9 @@ export default function App() {
       });
     }
 
+    // Nếu cập nhật lại đề thi đã có từ trước (trùng ID), tự động chấm lại điểm các bài làm đã nộp
+    const regradedOnRepublish = regradeAndSyncSubmissionsForExam(examWithTargets);
+
     // Chờ đồng bộ toàn bộ ảnh cắt & đề thi lên Firestore để mọi thiết bị (điện thoại, máy tính bảng) đều xem được ngay
     let savedOk = false;
     try {
@@ -1891,7 +1901,7 @@ export default function App() {
 
     // Kích hoạt thông báo đẩy theo đúng phạm vi phân phối
     const notifMsg = isRepoOnly
-      ? `Đã lưu thành công đề thi "${newExam.title}" vào Kho Đề Cá Nhân (${newExam.durationMinutes} phút - ${newExam.questions.length} câu). Bạn có thể giao cho lớp bất kỳ lúc nào!`
+      ? `Đã lưu thành công đề thi "${newExam.title}" vào Kho Đề Cá Nhân (${newExam.durationMinutes} phút - ${newExam.questions.length} câu).${regradedOnRepublish > 0 ? ` Đã chấm lại điểm cho ${regradedOnRepublish} bài làm trước đó.` : ''}`
       : `Thầy cô vừa đăng tải đề thi mới "${newExam.title}" (${newExam.durationMinutes} phút - ${newExam.questions.length} câu). Nhấn để vào phòng luyện thi ngay!`;
 
     triggerPushNotification(`Đề thi mới: ${newExam.title}`, {
@@ -1904,6 +1914,30 @@ export default function App() {
     return savedOk;
   };
 
+  // Tự động chấm lại điểm cho toàn bộ bài đã nộp của đề thi vừa được chỉnh sửa đáp án / thang điểm
+  const regradeAndSyncSubmissionsForExam = (updatedExam: Exam): number => {
+    const currentSubs = submissionsRef.current;
+    if (!currentSubs || currentSubs.length === 0) return 0;
+
+    const regradedSubs: StudentExamSubmission[] = [];
+    const nextSubs = currentSubs.map((sub) => {
+      const res = regradeSubmissionForExam(sub, updatedExam);
+      if (res.changed) {
+        regradedSubs.push(res.updated);
+        return res.updated;
+      }
+      return sub;
+    });
+
+    if (regradedSubs.length > 0) {
+      submissionsRef.current = nextSubs;
+      setSubmissions(nextSubs);
+      dbSaveSubmissionsBatch(regradedSubs).catch(console.error);
+    }
+
+    return regradedSubs.length;
+  };
+
   // Cập nhật danh sách đề thi (Đồng bộ lên Firestore & Server DB)
   const handleUpdateExamsList = (updated: Exam[]) => {
     setExamsList(updated);
@@ -1913,8 +1947,8 @@ export default function App() {
     dbSaveExams(updated).catch(console.error);
   };
 
-  // Cập nhật 1 đề thi cụ thể (ví dụ khi gỡ/giao lớp) mà không ghi đè toàn bộ danh sách đề
-  const handleSaveSingleExam = (updatedExam: Exam) => {
+  // Cập nhật 1 đề thi cụ thể (ví dụ khi sửa đề/đáp án hoặc gỡ/giao lớp) và tự động chấm lại điểm bài nộp cũ
+  const handleSaveSingleExam = (updatedExam: Exam): number => {
     markExamRecentlySaved(updatedExam.id);
     setExamsList((prev) => {
       const next = prev.map((e) => (e.id === updatedExam.id ? updatedExam : e));
@@ -1923,7 +1957,9 @@ export default function App() {
       } catch {}
       return next;
     });
+    const regradedCount = regradeAndSyncSubmissionsForExam(updatedExam);
     dbSaveExam(updatedExam).catch(console.error);
+    return regradedCount;
   };
 
   // Xử lý nộp bài thi của học sinh: tự động ghi nhận vào submissions & cộng XP & phát thông báo kết quả & sync DB

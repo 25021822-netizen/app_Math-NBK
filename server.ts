@@ -1396,6 +1396,39 @@ app.post('/api/db/submissions', (req, res) => {
   res.json({ success: true, version: serverDb.version });
 });
 
+// 8a. Cập nhật hàng loạt bài nộp (ví dụ khi giáo viên sửa đáp án và hệ thống chấm lại điểm)
+app.post('/api/db/submissions/batch', (req, res) => {
+  const { submissions } = req.body || {};
+  if (Array.isArray(submissions) && submissions.length > 0) {
+    const incomingMap = new Map<string, any>();
+    submissions.forEach((s: any) => {
+      if (s && typeof s.id === 'string' && s.id.trim()) {
+        incomingMap.set(s.id, s);
+      }
+    });
+    if (incomingMap.size > 0) {
+      const existingIds = new Set<string>();
+      const updatedExisting = (serverDb.submissions || []).map((s: any) => {
+        if (s && s.id && incomingMap.has(s.id)) {
+          existingIds.add(s.id);
+          return incomingMap.get(s.id);
+        }
+        return s;
+      });
+      const brandNew: any[] = [];
+      incomingMap.forEach((sub, id) => {
+        if (!existingIds.has(id)) {
+          brandNew.push(sub);
+        }
+      });
+      serverDb.submissions = [...brandNew, ...updatedExisting];
+      serverDb.version = (serverDb.version || 1) + 1;
+      saveDatabase(serverDb);
+    }
+  }
+  res.json({ success: true, version: serverDb.version });
+});
+
 // 8b. Giáo viên xóa 1 hoặc nhiều bài nộp của học sinh
 app.post('/api/db/submissions/delete', (req, res) => {
   const { submissionId, submissionIds } = req.body || {};

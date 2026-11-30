@@ -64,7 +64,7 @@ interface TeacherPortalViewProps {
     maxInfractions?: number,
     scoreVisibility?: ScoreVisibilityMode
   ) => void;
-  onSaveSingleExam?: (updatedExam: Exam) => void;
+  onSaveSingleExam?: (updatedExam: Exam) => number | Promise<number> | void;
 }
 
 export const TeacherPortalView: React.FC<TeacherPortalViewProps> = ({
@@ -1118,16 +1118,20 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
       };
 
       const migrated = await persistExamImagesEverywhere(updatedExam);
+      let regradedCount = 0;
       if (onSaveSingleExam) {
-        onSaveSingleExam(migrated.exam);
+        const res = await onSaveSingleExam(migrated.exam);
+        if (typeof res === 'number') regradedCount = res;
       } else if (onPublishExam) {
         await onPublishExam(migrated.exam);
       }
 
       setPublishSuccessMessage(
-        `Đã lưu cập nhật đề thi & đáp án "${migrated.exam.title}" (${normalizedQuestions.length} câu · ${calculatedTotalPoints} điểm)!`
+        regradedCount > 0
+          ? `Đã lưu cập nhật đề thi & đáp án "${migrated.exam.title}" (${normalizedQuestions.length} câu · ${calculatedTotalPoints} điểm) và tự động chấm lại điểm cho ${regradedCount} bài làm đã nộp!`
+          : `Đã lưu cập nhật đề thi & đáp án "${migrated.exam.title}" (${normalizedQuestions.length} câu · ${calculatedTotalPoints} điểm)!`
       );
-      setTimeout(() => setPublishSuccessMessage(null), 5000);
+      setTimeout(() => setPublishSuccessMessage(null), 6000);
       setExamToEdit(null);
     } catch (err) {
       console.error('Lỗi khi lưu chỉnh sửa đề thi:', err);
@@ -1222,8 +1226,10 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
 
     if (editingExamMeta) {
       const migrated = await persistExamImagesEverywhere(examPayload);
+      let regradedCount = 0;
       if (onSaveSingleExam) {
-        onSaveSingleExam(migrated.exam);
+        const res = await onSaveSingleExam(migrated.exam);
+        if (typeof res === 'number') regradedCount = res;
       } else if (onPublishExam) {
         await onPublishExam(migrated.exam);
       }
@@ -1231,9 +1237,11 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
       setEditingExamMeta(null);
       setCreationMode('manage_exams');
       setPublishSuccessMessage(
-        `Đã lưu cập nhật đề thi "${migrated.exam.title}" (${calculatedTotalPoints} điểm) thành công!`
+        regradedCount > 0
+          ? `Đã lưu cập nhật đề thi "${migrated.exam.title}" (${calculatedTotalPoints} điểm) và tự động chấm lại điểm cho ${regradedCount} bài làm đã nộp!`
+          : `Đã lưu cập nhật đề thi "${migrated.exam.title}" (${calculatedTotalPoints} điểm) thành công!`
       );
-      setTimeout(() => setPublishSuccessMessage(null), 5000);
+      setTimeout(() => setPublishSuccessMessage(null), 6000);
       return;
     }
 
@@ -4633,10 +4641,15 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                       <span>{editExamError}</span>
                     </div>
                   ) : (
-                    <span className="text-slate-600 font-semibold">
-                      Tổng cộng <strong className="text-slate-900">{editQuestions.length} câu hỏi</strong> ·{' '}
-                      <strong className="text-indigo-700">{editTotalPoints.toFixed(2)} điểm</strong>
-                    </span>
+                    <div className="space-y-0.5">
+                      <span className="text-slate-600 font-semibold block">
+                        Tổng cộng <strong className="text-slate-900">{editQuestions.length} câu hỏi</strong> ·{' '}
+                        <strong className="text-indigo-700">{editTotalPoints.toFixed(2)} điểm</strong>
+                      </span>
+                      <span className="text-[11px] text-indigo-700 font-medium block">
+                        Lưu thay đổi đáp án sẽ tự động chấm lại điểm các bài làm đã nộp trước đó.
+                      </span>
+                    </div>
                   )}
                 </div>
 
