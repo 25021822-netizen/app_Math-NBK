@@ -74,3 +74,74 @@ export function compareTitlesNatural(
     }) * dir
   );
 }
+
+export const SORT_STORAGE_KEYS = {
+  LESSONS: 'math_liki_sort_lessons',
+  STUDENTS: 'math_liki_sort_students',
+  ADMIN_USERS: 'math_liki_sort_admin_users',
+  GRADEBOOK: 'math_liki_sort_gradebook',
+} as const;
+
+export function loadPersistedSortMode(
+  key: string,
+  fallback: NameSortMode = 'default'
+): NameSortMode {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const saved = window.localStorage.getItem(key);
+      if (saved === 'default' || saved === 'name_asc' || saved === 'name_desc') {
+        return saved;
+      }
+    }
+  } catch {}
+  return fallback;
+}
+
+export function savePersistedSortMode(key: string, mode: NameSortMode): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(key, mode);
+    }
+  } catch {}
+}
+
+export type GradebookSortField = 'score' | 'time' | 'date' | 'name';
+export type GradebookSortOrder = 'desc' | 'asc';
+
+export function loadPersistedGradebookSort(): {
+  field: GradebookSortField;
+  order: GradebookSortOrder;
+} {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const raw = window.localStorage.getItem(SORT_STORAGE_KEYS.GRADEBOOK);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        const validField =
+          parsed?.field === 'score' ||
+          parsed?.field === 'time' ||
+          parsed?.field === 'date' ||
+          parsed?.field === 'name';
+        const validOrder = parsed?.order === 'asc' || parsed?.order === 'desc';
+        if (validField && validOrder) {
+          return { field: parsed.field, order: parsed.order };
+        }
+      }
+    }
+  } catch {}
+  return { field: 'score', order: 'desc' };
+}
+
+export function savePersistedGradebookSort(
+  field: GradebookSortField,
+  order: GradebookSortOrder
+): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(
+        SORT_STORAGE_KEYS.GRADEBOOK,
+        JSON.stringify({ field, order })
+      );
+    }
+  } catch {}
+}

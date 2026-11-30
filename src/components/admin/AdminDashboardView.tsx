@@ -24,7 +24,13 @@ import {
   UserCheck,
 } from 'lucide-react';
 import { copyTextSafe } from '../../utils/clipboard';
-import { compareVietnamesePersonNames, type NameSortMode } from '../../utils/sortUtils';
+import {
+  compareVietnamesePersonNames,
+  loadPersistedSortMode,
+  savePersistedSortMode,
+  SORT_STORAGE_KEYS,
+  type NameSortMode,
+} from '../../utils/sortUtils';
 import { CompactSortButton } from '../common/CompactSortButton';
 
 interface AdminDashboardViewProps {
@@ -155,7 +161,14 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   // Search & Filter state in User Management
   const [userRoleFilter, setUserRoleFilter] = useState<'all' | 'teacher' | 'student'>('all');
   const [userSearchTerm, setUserSearchTerm] = useState('');
-  const [userSortMode, setUserSortMode] = useState<NameSortMode>('default');
+  const [userSortMode, setUserSortMode] = useState<NameSortMode>(() =>
+    loadPersistedSortMode(SORT_STORAGE_KEYS.ADMIN_USERS)
+  );
+
+  const handleChangeUserSortMode = (nextMode: NameSortMode) => {
+    setUserSortMode(nextMode);
+    savePersistedSortMode(SORT_STORAGE_KEYS.ADMIN_USERS, nextMode);
+  };
 
   // State cấp tài khoản mới & mật khẩu (chỉ Admin mới có quyền)
   const [showCreateUserModal, setShowCreateUserModal] = useState<boolean>(false);
@@ -564,7 +577,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               <div className="flex flex-wrap items-center gap-2">
                 <CompactSortButton
                   mode={userSortMode}
-                  onChange={setUserSortMode}
+                  onChange={handleChangeUserSortMode}
                   titlePrefix="Sắp xếp tài khoản theo tên"
                   className="h-9"
                 />

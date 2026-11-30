@@ -20,7 +20,14 @@ import { DeleteConfirmationModal } from '../common/DeleteConfirmationModal';
 import { ClassroomLuckyWheelModal, ClassroomLuckyWheelLogo } from './ClassroomLuckyWheelModal';
 import { isNotificationsEnabled, setNotificationsEnabled } from '../../utils/notificationService';
 import { normalizeSafeHref, renderTextWithLinks } from '../../lib/linkify';
-import { compareTitlesNatural, compareVietnamesePersonNames, type NameSortMode } from '../../utils/sortUtils';
+import {
+  compareTitlesNatural,
+  compareVietnamesePersonNames,
+  loadPersistedSortMode,
+  savePersistedSortMode,
+  SORT_STORAGE_KEYS,
+  type NameSortMode,
+} from '../../utils/sortUtils';
 import { CompactSortButton } from '../common/CompactSortButton';
 import {
   Users,
@@ -224,8 +231,22 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
   const [showAddLessonModal, setShowAddLessonModal] = useState<boolean>(false);
   const [selectedLessonDetail, setSelectedLessonDetail] = useState<ClassroomLesson | null>(null);
   const [lessonActionSuccess, setLessonActionSuccess] = useState<string | null>(null);
-  const [lessonSortMode, setLessonSortMode] = useState<NameSortMode>('default');
-  const [studentSortMode, setStudentSortMode] = useState<NameSortMode>('default');
+  const [lessonSortMode, setLessonSortMode] = useState<NameSortMode>(() =>
+    loadPersistedSortMode(SORT_STORAGE_KEYS.LESSONS)
+  );
+  const [studentSortMode, setStudentSortMode] = useState<NameSortMode>(() =>
+    loadPersistedSortMode(SORT_STORAGE_KEYS.STUDENTS)
+  );
+
+  const handleChangeLessonSortMode = (nextMode: NameSortMode) => {
+    setLessonSortMode(nextMode);
+    savePersistedSortMode(SORT_STORAGE_KEYS.LESSONS, nextMode);
+  };
+
+  const handleChangeStudentSortMode = (nextMode: NameSortMode) => {
+    setStudentSortMode(nextMode);
+    savePersistedSortMode(SORT_STORAGE_KEYS.STUDENTS, nextMode);
+  };
 
   // Modal xác nhận xóa bài học (kèm cảnh báo dữ liệu liên quan bị xóa)
   const [lessonToDelete, setLessonToDelete] = useState<ClassroomLesson | null>(null);
@@ -2814,7 +2835,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                   <div className="flex items-center gap-2 shrink-0 flex-wrap">
                     <CompactSortButton
                       mode={lessonSortMode}
-                      onChange={setLessonSortMode}
+                      onChange={handleChangeLessonSortMode}
                       titlePrefix="Sắp xếp bài học theo tên"
                       className="border-blue-200"
                     />
@@ -3659,7 +3680,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                   {enrolledStudents.length > 1 && (
                     <CompactSortButton
                       mode={studentSortMode}
-                      onChange={setStudentSortMode}
+                      onChange={handleChangeStudentSortMode}
                       titlePrefix="Sắp xếp học sinh theo tên"
                     />
                   )}

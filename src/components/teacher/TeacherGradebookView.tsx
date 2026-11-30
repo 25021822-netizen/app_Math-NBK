@@ -13,7 +13,13 @@ import {
   isAnswerEquivalent,
   type ScoreRankKey,
 } from '../../lib/scoringEngine';
-import { compareVietnamesePersonNames } from '../../utils/sortUtils';
+import {
+  compareVietnamesePersonNames,
+  loadPersistedGradebookSort,
+  savePersistedGradebookSort,
+  type GradebookSortField,
+  type GradebookSortOrder,
+} from '../../utils/sortUtils';
 import {
   Award,
   Users,
@@ -127,8 +133,12 @@ export const TeacherGradebookView: React.FC<TeacherGradebookViewProps> = ({
   const [selectedClassId, setSelectedClassId] = useState<string>('all');
   const [selectedExamId, setSelectedExamId] = useState<string>('all');
   const [searchStudentTerm, setSearchStudentTerm] = useState<string>('');
-  const [sortField, setSortField] = useState<'score' | 'time' | 'date' | 'name'>('score');
-  const [sortOrder, setSortOrder] = useState<'desc' | 'asc'>('desc');
+  const [sortField, setSortField] = useState<GradebookSortField>(
+    () => loadPersistedGradebookSort().field
+  );
+  const [sortOrder, setSortOrder] = useState<GradebookSortOrder>(
+    () => loadPersistedGradebookSort().order
+  );
   const [scoreRangeFilter, setScoreRangeFilter] = useState<'all' | ScoreRankKey>('all');
   const [activeSection, setActiveSection] = useState<'table' | 'distribution' | 'questions'>('table');
 
@@ -424,12 +434,16 @@ export const TeacherGradebookView: React.FC<TeacherGradebookViewProps> = ({
     }
   };
 
-  const toggleSort = (field: 'score' | 'time' | 'date' | 'name') => {
+  const toggleSort = (field: GradebookSortField) => {
     if (sortField === field) {
-      setSortOrder((prev) => (prev === 'desc' ? 'asc' : 'desc'));
+      const nextOrder: GradebookSortOrder = sortOrder === 'desc' ? 'asc' : 'desc';
+      setSortOrder(nextOrder);
+      savePersistedGradebookSort(field, nextOrder);
     } else {
+      const nextOrder: GradebookSortOrder = field === 'name' ? 'asc' : 'desc';
       setSortField(field);
-      setSortOrder(field === 'name' ? 'asc' : 'desc');
+      setSortOrder(nextOrder);
+      savePersistedGradebookSort(field, nextOrder);
     }
   };
 
