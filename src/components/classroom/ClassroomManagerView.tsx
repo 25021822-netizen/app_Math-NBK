@@ -314,7 +314,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
       });
     }
   }, [activeRightTab, selectedClassId]);
-  // Trạng thái thu gọn/mở rộng các chương học: Tự động mở rộng khi có bài học để học sinh thấy ngay
+  // Trạng thái thu gọn/mở rộng các chương học: Mặc định thu gọn tất cả, chỉ mở khi người dùng ấn vào chương
   const [expandedChapters, setExpandedChapters] = useState<string[]>([]);
   const [isRefreshingLessons, setIsRefreshingLessons] = useState<boolean>(false);
 
@@ -323,6 +323,11 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
       prev.includes(chapterTitle) ? prev.filter((c) => c !== chapterTitle) : [...prev, chapterTitle]
     );
   };
+
+  // Khi chuyển hoặc mở nhóm lớp khác thì thu gọn toàn bộ chương để người dùng tự ấn mở chương cần xem
+  useEffect(() => {
+    setExpandedChapters([]);
+  }, [selectedClassId]);
 
   // Điều hướng trực tiếp từ thông báo nổi (mở đúng lớp, đúng tab và mở ngay bài học mới)
   useEffect(() => {
@@ -545,17 +550,6 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
         (currentClass.code && l.classId === currentClass.code)
     );
   }, [currentClass, isCurrentClassMember, localLessons, classroomLessons]);
-
-  // Tự động mở rộng các chương khi có bài học mới xuất hiện để học sinh thấy ngay trước mắt
-  useEffect(() => {
-    if (currentClassLessons.length > 0) {
-      const allChapters = Array.from(new Set(currentClassLessons.map((l) => l.chapter || 'Chuyên đề chung')));
-      setExpandedChapters((prev) => {
-        const set = new Set([...prev, ...allChapters]);
-        return Array.from(set);
-      });
-    }
-  }, [currentClassLessons]);
 
   // Nhóm các bài học theo Chương học (Mục lục chuyên đề)
   const groupedLessons = useMemo(() => {
