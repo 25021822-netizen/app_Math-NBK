@@ -36,6 +36,8 @@ import {
   XCircle,
   MinusCircle,
   User,
+  ArrowDownAZ,
+  ArrowUpZA,
 } from 'lucide-react';
 
 const GradebookPdfReportModal = lazy(() =>
@@ -769,12 +771,17 @@ export const TeacherGradebookView: React.FC<TeacherGradebookViewProps> = ({
               <button
                 type="button"
                 onClick={() => toggleSort('name')}
+                title="Sắp xếp theo tên học sinh"
                 className={`px-2.5 py-1 rounded-md inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                   sortField === 'name' ? 'bg-blue-50 text-blue-700 font-bold' : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                <User size={12} />
-                <span>Tên {sortField === 'name' ? (sortOrder === 'asc' ? 'A→Z' : 'Z→A') : ''}</span>
+                {sortField === 'name' ? (
+                  sortOrder === 'asc' ? <ArrowDownAZ size={13} /> : <ArrowUpZA size={13} />
+                ) : (
+                  <User size={12} />
+                )}
+                <span>{sortField === 'name' ? (sortOrder === 'asc' ? 'A-Z' : 'Z-A') : 'Tên'}</span>
               </button>
               <button
                 type="button"

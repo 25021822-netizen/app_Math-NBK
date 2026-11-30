@@ -21,6 +21,7 @@ import { ClassroomLuckyWheelModal, ClassroomLuckyWheelLogo } from './ClassroomLu
 import { isNotificationsEnabled, setNotificationsEnabled } from '../../utils/notificationService';
 import { normalizeSafeHref, renderTextWithLinks } from '../../lib/linkify';
 import { compareTitlesNatural, compareVietnamesePersonNames, type NameSortMode } from '../../utils/sortUtils';
+import { CompactSortButton } from '../common/CompactSortButton';
 import {
   Users,
   UserPlus,
@@ -94,7 +95,6 @@ import {
   Megaphone,
   Pin,
   ArrowLeft,
-  ArrowUpDown,
 } from 'lucide-react';
 
 interface ClassroomManagerViewProps {
@@ -2818,45 +2818,12 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                   </div>
 
                   <div className="flex items-center gap-2 shrink-0 flex-wrap">
-                    <div className="inline-flex items-center rounded-xl border border-blue-200 bg-white p-0.5 text-[11px] font-bold shadow-2xs">
-                      <span className="px-2 text-slate-400 inline-flex items-center gap-1">
-                        <ArrowUpDown size={12} />
-                        <span className="hidden md:inline">Sắp xếp:</span>
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setLessonSortMode('default')}
-                        className={`px-2 py-1 rounded-lg transition-colors cursor-pointer ${
-                          lessonSortMode === 'default'
-                            ? 'bg-blue-600 text-white'
-                            : 'text-slate-600 hover:text-slate-900'
-                        }`}
-                      >
-                        Mặc định
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setLessonSortMode('name_asc')}
-                        className={`px-2 py-1 rounded-lg transition-colors cursor-pointer ${
-                          lessonSortMode === 'name_asc'
-                            ? 'bg-blue-600 text-white'
-                            : 'text-slate-600 hover:text-slate-900'
-                        }`}
-                      >
-                        Tên A→Z
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setLessonSortMode('name_desc')}
-                        className={`px-2 py-1 rounded-lg transition-colors cursor-pointer ${
-                          lessonSortMode === 'name_desc'
-                            ? 'bg-blue-600 text-white'
-                            : 'text-slate-600 hover:text-slate-900'
-                        }`}
-                      >
-                        Tên Z→A
-                      </button>
-                    </div>
+                    <CompactSortButton
+                      mode={lessonSortMode}
+                      onChange={setLessonSortMode}
+                      titlePrefix="Sắp xếp bài học theo tên"
+                      className="border-blue-200"
+                    />
                     <button
                       type="button"
                       onClick={handleManualRefreshLessons}
@@ -3696,45 +3663,11 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                   </div>
 
                   {enrolledStudents.length > 1 && (
-                    <div className="inline-flex items-center rounded-xl border border-slate-200 bg-slate-50 p-0.5 text-[11px] font-bold">
-                      <span className="px-2 text-slate-400 inline-flex items-center gap-1">
-                        <ArrowUpDown size={12} />
-                        <span className="hidden sm:inline">Sắp xếp tên:</span>
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setStudentSortMode('default')}
-                        className={`px-2 py-1 rounded-lg transition-colors cursor-pointer ${
-                          studentSortMode === 'default'
-                            ? 'bg-white text-slate-900 shadow-2xs'
-                            : 'text-slate-600 hover:text-slate-900'
-                        }`}
-                      >
-                        Mặc định
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setStudentSortMode('name_asc')}
-                        className={`px-2 py-1 rounded-lg transition-colors cursor-pointer ${
-                          studentSortMode === 'name_asc'
-                            ? 'bg-blue-600 text-white shadow-2xs'
-                            : 'text-slate-600 hover:text-slate-900'
-                        }`}
-                      >
-                        Tên A→Z
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setStudentSortMode('name_desc')}
-                        className={`px-2 py-1 rounded-lg transition-colors cursor-pointer ${
-                          studentSortMode === 'name_desc'
-                            ? 'bg-blue-600 text-white shadow-2xs'
-                            : 'text-slate-600 hover:text-slate-900'
-                        }`}
-                      >
-                        Tên Z→A
-                      </button>
-                    </div>
+                    <CompactSortButton
+                      mode={studentSortMode}
+                      onChange={setStudentSortMode}
+                      titlePrefix="Sắp xếp học sinh theo tên"
+                    />
                   )}
                 </div>
 
