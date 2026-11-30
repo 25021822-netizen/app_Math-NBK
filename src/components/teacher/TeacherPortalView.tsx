@@ -107,6 +107,22 @@ export const TeacherPortalView: React.FC<TeacherPortalViewProps> = ({
   const [isSavingAssignment, setIsSavingAssignment] = useState<boolean>(false);
   const [syncingExamId, setSyncingExamId] = useState<string | null>(null);
 
+  // Modal & State Sửa Đề Thi & Chỉnh Đáp Án trong Kho Đề Thi
+  const [examToEdit, setExamToEdit] = useState<Exam | null>(null);
+  const [editTitle, setEditTitle] = useState<string>('');
+  const [editGrade, setEditGrade] = useState<10 | 11 | 12>(12);
+  const [editYear, setEditYear] = useState<number>(new Date().getFullYear());
+  const [editDuration, setEditDuration] = useState<number>(90);
+  const [editAllowViewAnswers, setEditAllowViewAnswers] = useState<boolean>(true);
+  const [editQuestions, setEditQuestions] = useState<Question[]>([]);
+  const [editExpandedQuestionIds, setEditExpandedQuestionIds] = useState<Record<string, boolean>>({});
+  const [editFilterPart, setEditFilterPart] = useState<'all' | 'part_1_mcq' | 'part_2_true_false' | 'part_3_short_answer'>('all');
+  const [editExamError, setEditExamError] = useState<string | null>(null);
+  const [isSavingEditedExam, setIsSavingEditedExam] = useState<boolean>(false);
+
+  // State theo dõi khi mở đề có sẵn vào trình soạn thủ công để cập nhật
+  const [editingExamMeta, setEditingExamMeta] = useState<Exam | null>(null);
+
   // ================= STATE DÀNH CHO TẠO ĐỀ THỦ CÔNG =================
   const [manualTitle, setManualTitle] = useState('');
   const [manualGrade, setManualGrade] = useState<10 | 11 | 12>(12);
@@ -797,6 +813,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
   };
 
   // Lưu câu hỏi vào danh sách (đảm bảo không còn Phần 4 tự luận)
+  // Nếu đang mở modal Sửa Đề (examToEdit) thì cập nhật trực tiếp danh sách câu của đề đang sửa
   const handleSaveQuestion = () => {
     setQuestionModalError(null);
     if (!modalPrompt.trim() && !modalImageAttachment) {
@@ -804,12 +821,14 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
       return;
     }
 
+    const targetQuestions = examToEdit ? editQuestions : manualQuestions;
+
     const questionNumber = editingQuestionId
-      ? manualQuestions.find((q) => q.id === editingQuestionId)?.questionNumber || 1
-      : manualQuestions.length + 1;
+      ? targetQuestions.find((q) => q.id === editingQuestionId)?.questionNumber || 1
+      : targetQuestions.length + 1;
 
     const existingQ = editingQuestionId
-      ? manualQuestions.find((q) => q.id === editingQuestionId)
+      ? targetQuestions.find((q) => q.id === editingQuestionId)
       : null;
 
     let newQuestion: Question;
@@ -895,10 +914,14 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
       };
     }
 
-    if (editingQuestionId) {
-      setManualQuestions((prev) => prev.map((q) => (q.id === editingQuestionId ? newQuestion : q)));
+    const applyUpdate = (prev: Question[]) =>
+      editingQuestionId ? prev.map((q) => (q.id === editingQuestionId ? newQuestion : q)) : [...prev, newQuestion];
+
+    if (examToEdit) {
+      setEditQuestions(applyUpdate);
+      setEditExamError(null);
     } else {
-      setManualQuestions((prev) => [...prev, newQuestion]);
+      setManualQuestions(applyUpdate);
     }
 
     setQuestionModalError(null);
@@ -909,9 +932,15 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
   const handleConfirmDeleteQuestion = () => {
     if (!questionToDelete) return;
     const qNum = questionToDelete.questionNumber;
-    const updated = manualQuestions.filter((q) => q.id !== questionToDelete.id);
-    const renumbered = updated.map((q, idx) => ({ ...q, questionNumber: idx + 1 }));
-    setManualQuestions(renumbered);
+    if (examToEdit) {
+      const updated = editQuestions.filter((q) => q.id !== questionToDelete.id);
+      const renumbered = updated.map((q, idx) => ({ ...q, questionNumber: idx + 1 }));
+      setEditQuestions(renumbered);
+    } else {
+      const updated = manualQuestions.filter((q) => q.id !== questionToDelete.id);
+      const renumbered = updated.map((q, idx) => ({ ...q, questionNumber: idx + 1 }));
+      setManualQuestions(renumbered);
+    }
     setQuestionToDelete(null);
     setPublishSuccessMessage(`Đã xóa câu hỏi số ${qNum} thành công.`);
     setTimeout(() => setPublishSuccessMessage(null), 3000);
@@ -977,6 +1006,137 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
     }
   };
 
+  // Mở modal Sửa Đề & Chỉnh Đáp Án trực tiếp từ Kho Đề Thi
+  const handleOpenEditExamModal = (exam: Exam) => {
+    setExamToEdit(exam);
+    setEditTitle(exam.title || '');
+    setEditGrade(exam.grade || 12);
+    setEditYear(exam.year || new Date().getFullYear());
+    setEditDuration(exam.durationMinutes || 90);
+    setEditAllowViewAnswers(exam.allowViewAnswersAfterSubmit !== false);
+    setEditQuestions(JSON.parse(JSON.stringify(exam.questions || [])));
+    setEditExpandedQuestionIds({});
+    setEditFilterPart('all');
+    setEditExamError(null);
+  };
+
+  // Nạp đề có sẵn vào trình soạn thảo thủ công đầy đủ để chỉnh toàn diện
+  const handleLoadExamIntoManualEditor = (exam: Exam) => {
+    setEditingExamMeta(exam);
+    setManualTitle(exam.title || '');
+    setManualGrade(exam.grade || 12);
+    setManualYear(exam.year || new Date().getFullYear());
+    setManualDuration(exam.durationMinutes || 90);
+    setManualCreatedBy(exam.createdBy || currentUserName || '');
+    setManualMaxAttempts(exam.maxAttempts ?? 0);
+    setManualHasTimeWindow(Boolean(exam.openTime || exam.closeTime));
+    setManualOpenTime(exam.openTime || new Date(Date.now() - 3600 * 1000).toISOString().slice(0, 16));
+    setManualCloseTime(exam.closeTime || new Date(Date.now() + 7 * 86400 * 1000).toISOString().slice(0, 16));
+    setManualDistributionType(
+      exam.distributionType || (exam.targetClassIds && exam.targetClassIds.length > 0 ? 'classroom' : 'repository')
+    );
+    setManualTargetClassIds(exam.targetClassIds || []);
+    setManualAllowViewAnswers(exam.allowViewAnswersAfterSubmit !== false);
+    setManualScoreVisibility(exam.scoreVisibility || 'immediate');
+    setManualScreenMonitoring(exam.enableScreenMonitoring !== false);
+    setManualMaxInfractions(exam.maxInfractions || 3);
+    setManualQuestions(JSON.parse(JSON.stringify(exam.questions || [])));
+    setManualValidationErrors([]);
+    setExamToEdit(null);
+    setCreationMode('manual');
+    setPublishSuccessMessage(`Đang mở đề "${exam.title}" trong trình soạn thảo để chỉnh sửa!`);
+    setTimeout(() => setPublishSuccessMessage(null), 4000);
+  };
+
+  // Hủy chế độ đang sửa đề cũ ở trình soạn thủ công
+  const handleCancelManualEditing = (returnToRepo: boolean) => {
+    setEditingExamMeta(null);
+    setManualTitle('');
+    setManualQuestions([]);
+    setManualValidationErrors([]);
+    if (returnToRepo) {
+      setCreationMode('manage_exams');
+    }
+  };
+
+  // Lưu thay đổi đề thi & đáp án từ modal Sửa Đề trong Kho Đề Thi
+  const handleSaveEditedExamModal = async () => {
+    if (!examToEdit) return;
+    setEditExamError(null);
+
+    if (editQuestions.length === 0) {
+      setEditExamError('Đề thi cần có ít nhất 1 câu hỏi trước khi lưu!');
+      return;
+    }
+
+    const safeDuration = Math.max(1, Number(editDuration) || 90);
+
+    for (let i = 0; i < editQuestions.length; i++) {
+      const q = editQuestions[i];
+      if (q.part === 'part_3_short_answer') {
+        const sanitized = (q.correctAnswer || '').trim().replace(/\s+/g, '');
+        if (!sanitized) {
+          setEditExamError(`Câu ${i + 1} (Phần 3 - Trả lời ngắn) chưa có đáp án.`);
+          return;
+        }
+        if (sanitized.length > 4) {
+          setEditExamError(`Câu ${i + 1} (Phần 3): Đáp án "${sanitized}" vượt quá 4 ký tự theo quy chế BGD.`);
+          return;
+        }
+      }
+    }
+
+    setIsSavingEditedExam(true);
+    try {
+      const normalizedQuestions: Question[] = editQuestions.map((q, idx) => {
+        if (q.part === 'part_3_short_answer') {
+          return {
+            ...q,
+            questionNumber: idx + 1,
+            correctAnswer: (q.correctAnswer || '').trim().replace(/\s+/g, ''),
+          };
+        }
+        return {
+          ...q,
+          questionNumber: idx + 1,
+        };
+      });
+
+      const calculatedTotalPoints = Number(
+        normalizedQuestions.reduce((sum, q) => sum + (Number(q.points) || 0), 0).toFixed(2)
+      );
+
+      const updatedExam: Exam = {
+        ...examToEdit,
+        title: editTitle.trim() || examToEdit.title,
+        grade: editGrade,
+        year: editYear,
+        durationMinutes: safeDuration,
+        allowViewAnswersAfterSubmit: editAllowViewAnswers,
+        questions: normalizedQuestions,
+        totalPoints: calculatedTotalPoints,
+      };
+
+      const migrated = await persistExamImagesEverywhere(updatedExam);
+      if (onSaveSingleExam) {
+        onSaveSingleExam(migrated.exam);
+      } else if (onPublishExam) {
+        await onPublishExam(migrated.exam);
+      }
+
+      setPublishSuccessMessage(
+        `Đã lưu cập nhật đề thi & đáp án "${migrated.exam.title}" (${normalizedQuestions.length} câu · ${calculatedTotalPoints} điểm)!`
+      );
+      setTimeout(() => setPublishSuccessMessage(null), 5000);
+      setExamToEdit(null);
+    } catch (err) {
+      console.error('Lỗi khi lưu chỉnh sửa đề thi:', err);
+      setEditExamError('Có lỗi xảy ra khi lưu đề thi. Vui lòng thử lại!');
+    } finally {
+      setIsSavingEditedExam(false);
+    }
+  };
+
   // Tự động phân bổ lại điểm số chuẩn 10.0đ của Bộ GD&ĐT
   const handleAutoNormalizePoints = () => {
     const updated = manualQuestions.map((q) => {
@@ -1019,7 +1179,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
     setShowPublishConfirmModal(true);
   };
 
-  // Xác nhận xuất bản chính thức trong modal
+  // Xác nhận xuất bản chính thức hoặc lưu cập nhật đề đang sửa trong modal
   const handleConfirmPublishExam = async () => {
     const calculatedTotalPoints = Number(dynamicTotalPoints.toFixed(2));
     const safeManualDuration = Math.max(1, Number(manualDuration) || 90);
@@ -1030,20 +1190,25 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
           : classrooms.map((c) => c.id)
         : undefined;
 
-    const newExam: Exam = {
-      id: `exam_manual_${Date.now()}`,
+    const normalizedQuestions = manualQuestions.map((q, idx) => ({
+      ...q,
+      questionNumber: idx + 1,
+    }));
+
+    const examPayload: Exam = {
+      id: editingExamMeta ? editingExamMeta.id : `exam_manual_${Date.now()}`,
       title: manualTitle.trim() || 'Đề Thi Toán Mới',
       grade: manualGrade,
       year: manualYear,
       durationMinutes: safeManualDuration,
       totalPoints: calculatedTotalPoints,
-      status: 'approved',
+      status: editingExamMeta?.status || 'approved',
       createdBy: manualCreatedBy,
-      teacherId: currentUserId || undefined,
-      createdById: currentUserId || undefined,
-      createdByEmail: currentUserEmail || undefined,
-      createdAt: new Date().toISOString(),
-      questions: manualQuestions,
+      teacherId: editingExamMeta?.teacherId || currentUserId || undefined,
+      createdById: editingExamMeta?.createdById || currentUserId || undefined,
+      createdByEmail: editingExamMeta?.createdByEmail || currentUserEmail || undefined,
+      createdAt: editingExamMeta?.createdAt || new Date().toISOString(),
+      questions: normalizedQuestions,
       maxAttempts: manualMaxAttempts > 0 ? manualMaxAttempts : undefined,
       openTime: manualHasTimeWindow && manualOpenTime ? manualOpenTime : undefined,
       closeTime: manualHasTimeWindow && manualCloseTime ? manualCloseTime : undefined,
@@ -1055,8 +1220,25 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
       maxInfractions: manualMaxInfractions,
     };
 
+    if (editingExamMeta) {
+      const migrated = await persistExamImagesEverywhere(examPayload);
+      if (onSaveSingleExam) {
+        onSaveSingleExam(migrated.exam);
+      } else if (onPublishExam) {
+        await onPublishExam(migrated.exam);
+      }
+      setShowPublishConfirmModal(false);
+      setEditingExamMeta(null);
+      setCreationMode('manage_exams');
+      setPublishSuccessMessage(
+        `Đã lưu cập nhật đề thi "${migrated.exam.title}" (${calculatedTotalPoints} điểm) thành công!`
+      );
+      setTimeout(() => setPublishSuccessMessage(null), 5000);
+      return;
+    }
+
     if (onPublishExam) {
-      await onPublishExam(newExam);
+      await onPublishExam(examPayload);
     }
 
     setShowPublishConfirmModal(false);
@@ -1069,7 +1251,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
         : 'cho các nhóm lớp và Kho đề cá nhân';
 
     setPublishSuccessMessage(
-      `Đã xuất bản thành công "${newExam.title}" với tổng ${calculatedTotalPoints} điểm (${targetDesc})!`
+      `Đã xuất bản thành công "${examPayload.title}" với tổng ${calculatedTotalPoints} điểm (${targetDesc})!`
     );
     setTimeout(() => setPublishSuccessMessage(null), 5000);
   };
@@ -1165,6 +1347,30 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
       {/* ========================================================================= */}
       {creationMode === 'manual' && (
         <div className="space-y-6">
+          {editingExamMeta && (
+            <div className="p-4 rounded-2xl bg-indigo-50 border border-indigo-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+              <div className="flex items-center gap-2.5 text-indigo-950">
+                <div className="w-8 h-8 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0">
+                  <Edit2 size={15} />
+                </div>
+                <div>
+                  <span className="font-extrabold block">
+                    Đang chỉnh sửa đề thi: {editingExamMeta.title}
+                  </span>
+                  <span className="text-[11px] text-indigo-700">
+                    Mọi thay đổi câu hỏi, đáp án và cấu hình sẽ được cập nhật trực tiếp vào đề thi này trong kho.
+                  </span>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => handleCancelManualEditing(true)}
+                className="px-3.5 py-2 rounded-xl bg-white hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-bold text-xs shrink-0 transition-colors"
+              >
+                Hủy Sửa & Về Kho Đề
+              </button>
+            </div>
+          )}
           {/* Metadata & Advanced Exam Settings Card */}
           <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 space-y-6 shadow-xs">
             <div className="flex items-center justify-between pb-4 border-b border-slate-100">
@@ -1640,7 +1846,11 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                 className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-xs flex items-center gap-1.5 transition-all"
               >
                 <CheckCircle2 size={16} />
-                <span>Xuất Bản Đề Thi ({dynamicTotalPoints.toFixed(2)}đ)</span>
+                <span>
+                  {editingExamMeta
+                    ? `Lưu Cập Nhật Đề (${dynamicTotalPoints.toFixed(2)}đ)`
+                    : `Xuất Bản Đề Thi (${dynamicTotalPoints.toFixed(2)}đ)`}
+                </span>
               </button>
             </div>
           </div>
@@ -2686,7 +2896,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
       {/* ========================================================================= */}
       {showQuestionModal && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs"
+          className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs"
           onPaste={handlePasteImageFromClipboard}
         >
           <div className="bg-white rounded-3xl max-w-2xl w-full p-6 sm:p-8 space-y-5 shadow-2xl border border-slate-200 max-h-[90vh] overflow-y-auto animate-in zoom-in-95">
@@ -3060,7 +3270,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
 
       {/* MODAL XÁC NHẬN XÓA 1 CÂU HỎI */}
       {questionToDelete && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+        <div className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
           <div className="bg-white rounded-3xl max-w-sm w-full p-6 space-y-4 shadow-2xl border border-slate-200 text-center animate-in zoom-in-95">
             <div className="w-12 h-12 rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center mx-auto">
               <Trash2 size={24} />
@@ -3100,7 +3310,9 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                 <CheckCircle2 size={24} />
               </div>
               <div>
-                <h4 className="font-extrabold text-base text-slate-900">Xác Nhận Xuất Bản Đề Thi</h4>
+                <h4 className="font-extrabold text-base text-slate-900">
+                  {editingExamMeta ? 'Xác Nhận Lưu Cập Nhật Đề Thi' : 'Xác Nhận Xuất Bản Đề Thi'}
+                </h4>
               </div>
             </div>
 
@@ -3185,7 +3397,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                 className="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-xs transition-colors flex items-center justify-center gap-1.5"
               >
                 <CheckCircle2 size={16} />
-                <span>Xác Nhận & Xuất Bản</span>
+                <span>{editingExamMeta ? 'Lưu Thay Đổi Đề Thi' : 'Xác Nhận & Xuất Bản'}</span>
               </button>
             </div>
           </div>
@@ -3262,7 +3474,15 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
               </div>
               <button
                 type="button"
-                onClick={() => setCreationMode('manual')}
+                onClick={() => {
+                  if (editingExamMeta) {
+                    setEditingExamMeta(null);
+                    setManualTitle('');
+                    setManualQuestions([]);
+                    setManualValidationErrors([]);
+                  }
+                  setCreationMode('manual');
+                }}
                 className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs transition-colors self-start sm:self-auto"
               >
                 <Plus size={15} />
@@ -3419,6 +3639,15 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                           <span>{syncingExamId === exam.id ? 'Đang đồng bộ...' : 'Đồng Bộ Ảnh'}</span>
                         </button>
                       )}
+                      <button
+                        type="button"
+                        onClick={() => handleOpenEditExamModal(exam)}
+                        className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs transition-colors"
+                        title="Sửa thông tin đề, nội dung câu hỏi và chỉnh sửa đáp án"
+                      >
+                        <Edit2 size={14} />
+                        <span>Sửa Đề & Đáp Án</span>
+                      </button>
                       <button
                         type="button"
                         onClick={() => handleOpenAssignModal(exam)}
@@ -3750,6 +3979,691 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
           </div>
         </div>
       )}
+
+      {/* ========================================================================= */}
+      {/* MODAL SỬA ĐỀ THI & CHỈNH ĐÁP ÁN TRỰC TIẾP TRONG KHO ĐỀ THI               */}
+      {/* ========================================================================= */}
+      {examToEdit && (() => {
+        const editTotalPoints = editQuestions.reduce((sum, q) => sum + (Number(q.points) || 0), 0);
+        const editPart1Count = editQuestions.filter((q) => q.part === 'part_1_mcq').length;
+        const editPart2Count = editQuestions.filter((q) => q.part === 'part_2_true_false').length;
+        const editPart3Count = editQuestions.filter((q) => q.part === 'part_3_short_answer').length;
+        const filteredWithIndices = editQuestions
+          .map((q, idx) => ({ q, idx }))
+          .filter(({ q }) => editFilterPart === 'all' || q.part === editFilterPart);
+
+        const moveEditQuestion = (fromIdx: number, toIdx: number) => {
+          if (toIdx < 0 || toIdx >= editQuestions.length) return;
+          const copy = [...editQuestions];
+          const [moved] = copy.splice(fromIdx, 1);
+          copy.splice(toIdx, 0, moved);
+          setEditQuestions(copy.map((item, idx) => ({ ...item, questionNumber: idx + 1 })));
+        };
+
+        const updateQuestionAt = (idx: number, updater: (prev: Question) => Question) => {
+          setEditQuestions((prev) => prev.map((item, i) => (i === idx ? updater(item) : item)));
+        };
+
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-900/65 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4">
+            <div className="bg-white rounded-3xl max-w-5xl w-full max-h-[94vh] flex flex-col shadow-2xl border border-slate-200 overflow-hidden animate-in fade-in zoom-in-95">
+              {/* Sticky Header */}
+              <div className="px-5 sm:px-7 py-4 border-b border-slate-200 bg-slate-50/80 flex items-center justify-between gap-3 shrink-0">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-indigo-600 text-white">
+                      Sửa Đề & Chỉnh Đáp Án
+                    </span>
+                    <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800">
+                      {editQuestions.length} câu · {editTotalPoints.toFixed(2)} điểm
+                    </span>
+                  </div>
+                  <h3 className="font-extrabold text-base sm:text-lg text-slate-900 truncate mt-1">
+                    {editTitle || examToEdit.title}
+                  </h3>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => handleLoadExamIntoManualEditor({ ...examToEdit, title: editTitle, grade: editGrade, year: editYear, durationMinutes: editDuration, allowViewAnswersAfterSubmit: editAllowViewAnswers, questions: editQuestions })}
+                    className="hidden sm:flex px-3.5 py-2 rounded-xl bg-white hover:bg-blue-50 text-blue-700 border border-blue-200 font-bold text-xs items-center gap-1.5 transition-colors"
+                    title="Chuyển toàn bộ đề sang trình soạn thảo thủ công để sửa thêm giờ thi, lớp học hoặc giám sát"
+                  >
+                    <SlidersHorizontal size={14} />
+                    <span>Mở Trình Soạn Đầy Đủ</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setExamToEdit(null)}
+                    className="p-2 rounded-xl hover:bg-slate-200/70 text-slate-500 hover:text-slate-800 transition-colors"
+                    title="Đóng"
+                  >
+                    <X size={20} />
+                  </button>
+                </div>
+              </div>
+
+              {/* Scrollable Body */}
+              <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5 bg-slate-50/50">
+                {/* Metadata card */}
+                <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-3 text-xs shadow-2xs">
+                  <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
+                    <div className="md:col-span-6 space-y-1">
+                      <label className="font-bold text-slate-700">Tên Đề Thi</label>
+                      <input
+                        type="text"
+                        value={editTitle}
+                        onChange={(e) => setEditTitle(e.target.value)}
+                        placeholder="Nhập tên đề thi..."
+                        className="w-full h-9 px-3 rounded-xl border border-slate-300 font-semibold focus:border-indigo-600 focus:outline-none"
+                      />
+                    </div>
+                    <div className="md:col-span-2 space-y-1">
+                      <label className="font-bold text-slate-700">Khối Lớp</label>
+                      <select
+                        value={editGrade}
+                        onChange={(e) => setEditGrade(Number(e.target.value) as 10 | 11 | 12)}
+                        className="w-full h-9 px-2.5 rounded-xl border border-slate-300 font-semibold bg-white focus:border-indigo-600 focus:outline-none"
+                      >
+                        <option value={12}>Lớp 12</option>
+                        <option value={11}>Lớp 11</option>
+                        <option value={10}>Lớp 10</option>
+                      </select>
+                    </div>
+                    <div className="md:col-span-2 space-y-1">
+                      <label className="font-bold text-slate-700">Thời Lượng (phút)</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={600}
+                        value={editDuration > 0 ? editDuration : ''}
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          setEditDuration(v === '' ? 0 : Math.min(600, Math.max(0, parseInt(v, 10) || 0)));
+                        }}
+                        onBlur={() => {
+                          if (!editDuration || editDuration < 1) setEditDuration(90);
+                        }}
+                        className="w-full h-9 px-3 rounded-xl border border-slate-300 font-semibold focus:border-indigo-600 focus:outline-none"
+                      />
+                    </div>
+                    <div className="md:col-span-2 space-y-1">
+                      <label className="font-bold text-slate-700">Năm Học</label>
+                      <input
+                        type="number"
+                        value={editYear}
+                        onChange={(e) => setEditYear(Number(e.target.value) || new Date().getFullYear())}
+                        className="w-full h-9 px-3 rounded-xl border border-slate-300 font-semibold focus:border-indigo-600 focus:outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                    <label className="flex items-center gap-2 font-semibold text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={editAllowViewAnswers}
+                        onChange={(e) => setEditAllowViewAnswers(e.target.checked)}
+                        className="rounded text-indigo-600 focus:ring-indigo-500"
+                      />
+                      <span>Cho phép học sinh xem đáp án & lời giải sau khi nộp bài</span>
+                    </label>
+
+                    <button
+                      type="button"
+                      onClick={() => handleLoadExamIntoManualEditor({ ...examToEdit, title: editTitle, grade: editGrade, year: editYear, durationMinutes: editDuration, allowViewAnswersAfterSubmit: editAllowViewAnswers, questions: editQuestions })}
+                      className="sm:hidden text-blue-600 font-bold underline"
+                    >
+                      Mở trình soạn đầy đủ
+                    </button>
+                  </div>
+                </div>
+
+                {/* Filter & Quick Add Strip */}
+                <div className="bg-white rounded-2xl border border-slate-200 p-3 flex flex-wrap items-center justify-between gap-2 text-xs shadow-2xs">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(
+                      [
+                        { id: 'all', label: `Tất cả (${editQuestions.length})` },
+                        { id: 'part_1_mcq', label: `Phần 1: MCQ (${editPart1Count})` },
+                        { id: 'part_2_true_false', label: `Phần 2: Đúng/Sai (${editPart2Count})` },
+                        { id: 'part_3_short_answer', label: `Phần 3: Trả lời ngắn (${editPart3Count})` },
+                      ] as const
+                    ).map((tab) => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setEditFilterPart(tab.id)}
+                        className={`px-3 py-1.5 rounded-xl font-bold transition-colors ${
+                          editFilterPart === tab.id
+                            ? 'bg-indigo-600 text-white shadow-2xs'
+                            : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleOpenAddQuestion('part_1_mcq')}
+                      className="px-2.5 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 font-bold flex items-center gap-1"
+                    >
+                      <Plus size={13} />
+                      <span>P1 (MCQ)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleOpenAddQuestion('part_2_true_false')}
+                      className="px-2.5 py-1.5 rounded-xl bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200 font-bold flex items-center gap-1"
+                    >
+                      <Plus size={13} />
+                      <span>P2 (Đ/S)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleOpenAddQuestion('part_3_short_answer')}
+                      className="px-2.5 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200 font-bold flex items-center gap-1"
+                    >
+                      <Plus size={13} />
+                      <span>P3 (Ngắn)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditQuestions((prev) =>
+                          prev.map((q) => ({
+                            ...q,
+                            points: q.part === 'part_1_mcq' ? 0.25 : q.part === 'part_2_true_false' ? 1.0 : 0.5,
+                          }))
+                        );
+                      }}
+                      className="px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 font-bold"
+                    >
+                      Chuẩn Hóa Điểm
+                    </button>
+                  </div>
+                </div>
+
+                {/* Questions List with Instant 1-Click Answer Editing */}
+                {filteredWithIndices.length === 0 ? (
+                  <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-8 text-center text-xs text-slate-500">
+                    Không có câu hỏi nào trong mục này.
+                  </div>
+                ) : (
+                  <div className="space-y-4">
+                    {filteredWithIndices.map(({ q, idx }) => {
+                      const isExpanded = Boolean(editExpandedQuestionIds[q.id]);
+                      return (
+                        <div
+                          key={q.id}
+                          className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 space-y-3.5 shadow-2xs text-xs"
+                        >
+                          {/* Question Header */}
+                          <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-100 flex-wrap">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="w-7 h-7 rounded-lg bg-indigo-600 text-white font-black flex items-center justify-center text-xs shrink-0">
+                                {idx + 1}
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                                  q.part === 'part_1_mcq'
+                                    ? 'bg-blue-100 text-blue-700'
+                                    : q.part === 'part_2_true_false'
+                                    ? 'bg-purple-100 text-purple-700'
+                                    : 'bg-amber-100 text-amber-700'
+                                }`}
+                              >
+                                {q.part === 'part_1_mcq'
+                                  ? 'Phần 1: Trắc Nghiệm'
+                                  : q.part === 'part_2_true_false'
+                                  ? 'Phần 2: Đúng / Sai'
+                                  : 'Phần 3: Trả Lời Ngắn'}
+                              </span>
+
+                              <label className="flex items-center gap-1 text-[11px] font-bold text-slate-500">
+                                <span>Điểm:</span>
+                                <input
+                                  type="number"
+                                  step="0.05"
+                                  min="0"
+                                  value={q.points}
+                                  onChange={(e) => {
+                                    const nextPts = parseFloat(e.target.value);
+                                    updateQuestionAt(idx, (prev) => ({
+                                      ...prev,
+                                      points: Number.isFinite(nextPts) && nextPts >= 0 ? nextPts : 0,
+                                    }));
+                                  }}
+                                  className="w-16 h-7 px-2 rounded-lg border border-slate-300 font-mono font-bold text-slate-800 bg-white focus:border-indigo-600 focus:outline-none"
+                                />
+                              </label>
+                            </div>
+
+                            <div className="flex items-center gap-1">
+                              {editFilterPart === 'all' && (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={idx === 0}
+                                    onClick={() => moveEditQuestion(idx, idx - 1)}
+                                    className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 disabled:opacity-30"
+                                    title="Đưa câu hỏi lên trên"
+                                  >
+                                    <ArrowUp size={14} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={idx === editQuestions.length - 1}
+                                    onClick={() => moveEditQuestion(idx, idx + 1)}
+                                    className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 disabled:opacity-30"
+                                    title="Đưa câu hỏi xuống dưới"
+                                  >
+                                    <ArrowDown size={14} />
+                                  </button>
+                                </>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setEditExpandedQuestionIds((prev) => ({ ...prev, [q.id]: !prev[q.id] }))
+                                }
+                                className={`px-2.5 py-1 rounded-lg font-bold text-[11px] border transition-colors ${
+                                  isExpanded
+                                    ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                                    : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                                }`}
+                              >
+                                {isExpanded ? 'Thu gọn nội dung' : 'Sửa đề bài & lời giải'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleOpenEditQuestion(q)}
+                                className="px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 font-bold text-[11px] flex items-center gap-1"
+                                title="Mở cửa sổ sửa đầy đủ (ảnh, PDF, đổi dạng câu...)"
+                              >
+                                <Edit2 size={12} />
+                                <span>Sửa chi tiết</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setQuestionToDelete({ id: q.id, questionNumber: idx + 1, prompt: q.prompt })
+                                }
+                                className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50"
+                                title="Xóa câu hỏi này"
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            </div>
+                          </div>
+
+                          {/* Question Prompt (Preview or Inline Edit) */}
+                          {isExpanded ? (
+                            <div className="space-y-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200">
+                              <div className="space-y-1">
+                                <label className="font-bold text-[11px] text-slate-700 block">Nội dung câu hỏi:</label>
+                                <textarea
+                                  rows={2}
+                                  value={q.prompt}
+                                  onChange={(e) =>
+                                    updateQuestionAt(idx, (prev) => ({ ...prev, prompt: e.target.value }))
+                                  }
+                                  className="w-full p-2.5 rounded-xl border border-slate-300 bg-white text-xs focus:border-indigo-600 focus:outline-none"
+                                />
+                              </div>
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                <div className="space-y-1">
+                                  <label className="font-bold text-[11px] text-slate-700 block">Công thức LaTeX (nếu có):</label>
+                                  <input
+                                    type="text"
+                                    value={q.latex || ''}
+                                    onChange={(e) =>
+                                      updateQuestionAt(idx, (prev) => ({
+                                        ...prev,
+                                        latex: e.target.value || undefined,
+                                      }))
+                                    }
+                                    placeholder="VD: f'(x) = 3x^2"
+                                    className="w-full h-9 px-2.5 rounded-xl border border-slate-300 bg-white font-mono text-xs focus:border-indigo-600 focus:outline-none"
+                                  />
+                                </div>
+                                <div className="space-y-1">
+                                  <label className="font-bold text-[11px] text-slate-700 block">Lời giải chi tiết:</label>
+                                  <input
+                                    type="text"
+                                    value={q.explanation || ''}
+                                    onChange={(e) =>
+                                      updateQuestionAt(idx, (prev) => ({ ...prev, explanation: e.target.value }))
+                                    }
+                                    placeholder="Nhập lời giải..."
+                                    className="w-full h-9 px-2.5 rounded-xl border border-slate-300 bg-white text-xs focus:border-indigo-600 focus:outline-none"
+                                  />
+                                </div>
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="space-y-2">
+                              <div className="font-bold text-slate-900 text-sm leading-relaxed">
+                                <MathView math={q.prompt} />
+                              </div>
+                              {q.latex && (
+                                <div className="p-2.5 bg-slate-50 rounded-xl overflow-x-auto">
+                                  <MathView latex={q.latex} block />
+                                </div>
+                              )}
+                            </div>
+                          )}
+
+                          {/* Images for Cropped / Attached Questions */}
+                          {(q.pdfAttachmentUrl || q.imageAttachment || q.optionsAttachmentUrl) && (
+                            <div className="flex flex-wrap gap-2.5">
+                              {(q.pdfAttachmentUrl || q.imageAttachment) && (
+                                <div className="p-1.5 bg-slate-50 rounded-xl border border-slate-200 inline-block max-w-full">
+                                  <ExamImage
+                                    src={q.pdfAttachmentUrl || q.imageAttachment}
+                                    alt={`Ảnh câu ${idx + 1}`}
+                                    className="max-h-44 max-w-full w-auto rounded-lg object-contain bg-white"
+                                  />
+                                </div>
+                              )}
+                              {q.optionsAttachmentUrl && (
+                                <div className="p-1.5 bg-teal-50 rounded-xl border border-teal-200 inline-block max-w-full">
+                                  <ExamImage
+                                    src={q.optionsAttachmentUrl}
+                                    alt={`Đáp án ảnh câu ${idx + 1}`}
+                                    className="max-h-40 max-w-full w-auto rounded-lg object-contain bg-white"
+                                  />
+                                </div>
+                              )}
+                            </div>
+                          )}
+
+                          {/* PART 1: 1-CLICK CORRECT ANSWER SELECTOR */}
+                          {q.part === 'part_1_mcq' && (
+                            <div className="space-y-2 pt-1">
+                              <div className="flex items-center justify-between">
+                                <span className="text-[11px] font-bold text-slate-600">
+                                  Nhấn chọn đáp án đúng (Đang chọn: <strong className="text-emerald-700">{q.correctAnswer}</strong>):
+                                </span>
+                              </div>
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                {(['A', 'B', 'C', 'D'] as const).map((optKey) => {
+                                  const optObj = q.options.find((o) => o.key === optKey);
+                                  const isSelected = q.correctAnswer === optKey;
+                                  return (
+                                    <div
+                                      key={optKey}
+                                      onClick={() => {
+                                        if (!isExpanded) {
+                                          updateQuestionAt(idx, (prev) =>
+                                            prev.part === 'part_1_mcq' ? { ...prev, correctAnswer: optKey } : prev
+                                          );
+                                        }
+                                      }}
+                                      className={`p-2.5 rounded-xl border transition-all flex flex-col gap-1.5 ${
+                                        isExpanded ? '' : 'cursor-pointer'
+                                      } ${
+                                        isSelected
+                                          ? 'bg-emerald-50 border-emerald-400 ring-1 ring-emerald-400 text-emerald-950'
+                                          : 'bg-slate-50 border-slate-200 text-slate-700 hover:border-blue-300 hover:bg-blue-50/40'
+                                      }`}
+                                    >
+                                      <div className="flex items-center gap-2">
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            updateQuestionAt(idx, (prev) =>
+                                              prev.part === 'part_1_mcq' ? { ...prev, correctAnswer: optKey } : prev
+                                            );
+                                          }}
+                                          className={`w-7 h-7 rounded-lg font-black text-xs flex items-center justify-center shrink-0 transition-colors ${
+                                            isSelected
+                                              ? 'bg-emerald-600 text-white shadow-2xs'
+                                              : 'bg-white border border-slate-300 text-slate-700 hover:border-emerald-400'
+                                          }`}
+                                          title={`Chọn ${optKey} là đáp án đúng`}
+                                        >
+                                          {optKey}
+                                        </button>
+
+                                        {isExpanded ? (
+                                          <input
+                                            type="text"
+                                            value={optObj?.text || ''}
+                                            onChange={(e) => {
+                                              const val = e.target.value;
+                                              updateQuestionAt(idx, (prev) => {
+                                                if (prev.part !== 'part_1_mcq') return prev;
+                                                const hasOpt = prev.options.some((o) => o.key === optKey);
+                                                const nextOpts = hasOpt
+                                                  ? prev.options.map((o) => (o.key === optKey ? { ...o, text: val } : o))
+                                                  : [...prev.options, { key: optKey, text: val }];
+                                                return { ...prev, options: nextOpts };
+                                              });
+                                            }}
+                                            placeholder={`Nội dung phương án ${optKey}...`}
+                                            className="flex-1 h-8 px-2.5 rounded-lg border border-slate-300 bg-white text-xs font-medium"
+                                          />
+                                        ) : (
+                                          <div className="flex-1 min-w-0 font-semibold text-xs">
+                                            {optObj?.text ? (
+                                              <MathView math={optObj.text} />
+                                            ) : (
+                                              <span className="text-slate-400 italic">Phương án {optKey}</span>
+                                            )}
+                                          </div>
+                                        )}
+
+                                        {isSelected && (
+                                          <span className="px-2 py-0.5 rounded-md bg-emerald-600 text-white font-bold text-[10px] shrink-0 flex items-center gap-1">
+                                            <Check size={11} />
+                                            ĐÚNG
+                                          </span>
+                                        )}
+                                      </div>
+
+                                      {optObj?.imageUrl && (
+                                        <div className="rounded border border-slate-200 bg-white p-1">
+                                          <ExamImage
+                                            src={optObj.imageUrl}
+                                            alt={`Phương án ${optKey}`}
+                                            className="max-h-20 max-w-full w-auto object-contain mx-auto"
+                                          />
+                                        </div>
+                                      )}
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          )}
+
+                          {/* PART 2: 1-CLICK ĐÚNG / SAI TOGGLES FOR a, b, c, d */}
+                          {q.part === 'part_2_true_false' && (
+                            <div className="space-y-1.5 pt-1">
+                              <span className="text-[11px] font-bold text-slate-600 block">
+                                Chỉnh đáp án Đúng / Sai cho từng ý a, b, c, d:
+                              </span>
+                              {q.items.map((item) => (
+                                <div
+                                  key={item.id || item.subKey}
+                                  className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 flex flex-col gap-1.5"
+                                >
+                                  <div className="flex items-center justify-between gap-2.5">
+                                    <div className="flex items-center gap-2 flex-1 min-w-0">
+                                      <span className="font-black text-purple-700 shrink-0">{item.subKey})</span>
+                                      {isExpanded ? (
+                                        <input
+                                          type="text"
+                                          value={item.text}
+                                          onChange={(e) => {
+                                            const val = e.target.value;
+                                            updateQuestionAt(idx, (prev) =>
+                                              prev.part === 'part_2_true_false'
+                                                ? {
+                                                    ...prev,
+                                                    items: prev.items.map((it) =>
+                                                      it.subKey === item.subKey ? { ...it, text: val } : it
+                                                    ),
+                                                  }
+                                                : prev
+                                            );
+                                          }}
+                                          placeholder={`Nội dung mệnh đề ${item.subKey})...`}
+                                          className="flex-1 h-8 px-2.5 rounded-lg border border-slate-300 bg-white text-xs"
+                                        />
+                                      ) : (
+                                        <div className="flex-1 min-w-0">
+                                          {item.text ? (
+                                            <MathView math={item.text} />
+                                          ) : (
+                                            <span className="text-slate-400 italic">Mệnh đề {item.subKey}</span>
+                                          )}
+                                        </div>
+                                      )}
+                                    </div>
+
+                                    <div className="flex items-center gap-1 shrink-0">
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          updateQuestionAt(idx, (prev) =>
+                                            prev.part === 'part_2_true_false'
+                                              ? {
+                                                  ...prev,
+                                                  items: prev.items.map((it) =>
+                                                    it.subKey === item.subKey ? { ...it, isCorrect: true } : it
+                                                  ),
+                                                }
+                                              : prev
+                                          )
+                                        }
+                                        className={`px-2.5 py-1 rounded-lg text-[11px] font-black transition-all ${
+                                          item.isCorrect
+                                            ? 'bg-emerald-600 text-white shadow-2xs'
+                                            : 'bg-white text-slate-500 border border-slate-200 hover:bg-emerald-50 hover:text-emerald-700'
+                                        }`}
+                                      >
+                                        ĐÚNG
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          updateQuestionAt(idx, (prev) =>
+                                            prev.part === 'part_2_true_false'
+                                              ? {
+                                                  ...prev,
+                                                  items: prev.items.map((it) =>
+                                                    it.subKey === item.subKey ? { ...it, isCorrect: false } : it
+                                                  ),
+                                                }
+                                              : prev
+                                          )
+                                        }
+                                        className={`px-2.5 py-1 rounded-lg text-[11px] font-black transition-all ${
+                                          !item.isCorrect
+                                            ? 'bg-rose-600 text-white shadow-2xs'
+                                            : 'bg-white text-slate-500 border border-slate-200 hover:bg-rose-50 hover:text-rose-700'
+                                        }`}
+                                      >
+                                        SAI
+                                      </button>
+                                    </div>
+                                  </div>
+                                  {item.imageUrl && (
+                                    <div className="rounded border border-slate-200 bg-white p-1">
+                                      <ExamImage
+                                        src={item.imageUrl}
+                                        alt={`Ý ${item.subKey}`}
+                                        className="max-h-20 max-w-full w-auto object-contain mx-auto"
+                                      />
+                                    </div>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          )}
+
+                          {/* PART 3: DIRECT SHORT ANSWER INPUT */}
+                          {q.part === 'part_3_short_answer' && (
+                            <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                              <span className="font-bold text-amber-900 text-xs">
+                                Đáp án ngắn chuẩn (tối đa 4 ký tự):
+                              </span>
+                              <div className="flex items-center gap-2">
+                                <input
+                                  type="text"
+                                  maxLength={4}
+                                  value={q.correctAnswer}
+                                  onChange={(e) => {
+                                    const val = e.target.value.replace(/\s+/g, '');
+                                    updateQuestionAt(idx, (prev) =>
+                                      prev.part === 'part_3_short_answer'
+                                        ? { ...prev, correctAnswer: val }
+                                        : prev
+                                    );
+                                  }}
+                                  placeholder="VD: -3.5"
+                                  className="w-28 h-9 px-3 rounded-xl border-2 border-amber-300 bg-white font-mono font-black text-sm text-center text-amber-900 focus:border-indigo-600 focus:outline-none"
+                                />
+                                <span className="text-[11px] font-mono text-amber-800 font-semibold">
+                                  {(q.correctAnswer || '').length}/4
+                                </span>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Sticky Footer */}
+              <div className="px-5 sm:px-7 py-4 border-t border-slate-200 bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-3 shrink-0">
+                <div className="text-xs">
+                  {editExamError ? (
+                    <div className="text-rose-700 font-bold flex items-center gap-1.5">
+                      <AlertTriangle size={15} className="shrink-0" />
+                      <span>{editExamError}</span>
+                    </div>
+                  ) : (
+                    <span className="text-slate-600 font-semibold">
+                      Tổng cộng <strong className="text-slate-900">{editQuestions.length} câu hỏi</strong> ·{' '}
+                      <strong className="text-indigo-700">{editTotalPoints.toFixed(2)} điểm</strong>
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2.5 self-end sm:self-auto">
+                  <button
+                    type="button"
+                    onClick={() => setExamToEdit(null)}
+                    disabled={isSavingEditedExam}
+                    className="px-4 py-2.5 rounded-xl border border-slate-300 text-xs font-bold text-slate-700 hover:bg-slate-50 transition-colors"
+                  >
+                    Hủy Bỏ
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSaveEditedExamModal}
+                    disabled={isSavingEditedExam}
+                    className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white font-bold text-xs shadow-xs transition-colors flex items-center gap-1.5"
+                  >
+                    {isSavingEditedExam ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />}
+                    <span>{isSavingEditedExam ? 'Đang Lưu...' : 'Lưu Cập Nhật Đề & Đáp Án'}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* MODAL HỎI LẠI KHI XÓA ĐỀ THI VÀ TOÀN BỘ DỮ LIỆU LIÊN QUAN */}
       <DeleteConfirmationModal
