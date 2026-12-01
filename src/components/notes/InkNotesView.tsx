@@ -55,10 +55,14 @@ import {
   translateElement,
 } from './inkRenderer';
 import { InkPageCanvas } from './InkPageCanvas';
+import type { Exam } from '../../types/math';
+import { buildExamReviewNotebook } from '../../lib/examToNotes';
 
 interface InkNotesViewProps {
   currentUserId: string;
   currentUserName?: string;
+  pendingExamImport?: { exam: Exam; nonce: number } | null;
+  onConsumePendingExamImport?: () => void;
 }
 
 interface PageHistory {
@@ -443,6 +447,8 @@ const ShapeGlyph: React.FC<{ shape: RulerGridItemId; size?: number }> = ({ shape
 export const InkNotesView: React.FC<InkNotesViewProps> = ({
   currentUserId,
   currentUserName,
+  pendingExamImport,
+  onConsumePendingExamImport,
 }) => {
   const storageKey = useMemo(
     () => `math_liki_ink_notes_${(currentUserId || 'guest').trim() || 'guest'}`,
@@ -558,6 +564,12 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [isExporting, setIsExporting] = useState<boolean>(false);
   const [isImportingPdf, setIsImportingPdf] = useState<boolean>(false);
+  const [examImportProgress, setExamImportProgress] = useState<{
+    title: string;
+    current: number;
+    total: number;
+  } | null>(null);
+  const lastProcessedExamNonceRef = useRef<number | null>(null);
 
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
@@ -591,6 +603,70 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
     setZoom(fit);
     setIsFitMode(true);
   }, []);
+
+  const onConsumePendingExamImportRef = useRef(onConsumePendingExamImport);
+  useEffect(() => {
+    onConsumePendingExamImportRef.current = onConsumePendingExamImport;
+  }, [onConsumePendingExamImport]);
+
+  // Chuyển toàn bộ câu hỏi của đề thi từ Kho Đề Thi sang sổ ghi chú để chữa bài
+  useEffect(() => {
+    if (!pendingExamImport || !pendingExamImport.exam) return;
+    if (lastProcessedExamNonceRef.current === pendingExamImport.nonce) return;
+    lastProcessedExamNonceRef.current = pendingExamImport.nonce;
+
+    const targetExam = pendingExamImport.exam;
+    const totalCount = Array.isArray(targetExam.questions) ? targetExam.questions.length : 0;
+    let cancelled = false;
+
+    setExamImportProgress({
+      title: targetExam.title || 'Đề thi',
+      current: 0,
+      total: totalCount,
+    });
+
+    buildExamReviewNotebook(targetExam, (cur, tot) => {
+      if (!cancelled) {
+        setExamImportProgress({
+          title: targetExam.title || 'Đề thi',
+          current: cur,
+          total: tot,
+        });
+      }
+    })
+      .then((newNb) => {
+        if (cancelled) return;
+        setNotebooks((prev) => [newNb, ...prev]);
+        setActiveNotebookId(newNb.id);
+        setSelectedIds([]);
+        setTool('pen');
+        requestAnimationFrame(() => {
+          viewportRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+          fitToViewportWidth();
+        });
+        showToast(
+          totalCount > 0
+            ? `Đã chuyển ${totalCount} câu hỏi của đề "${targetExam.title}" vào Ghi Chú để chữa bài!`
+            : `Đã mở trang ghi chú chữa đề "${targetExam.title}".`
+        );
+      })
+      .catch((err) => {
+        console.error('[InkNotesView] Lỗi chuyển đề sang ghi chú:', err);
+        if (!cancelled) {
+          showToast('Không thể chuyển đề thi sang ghi chú, vui lòng thử lại.');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setExamImportProgress(null);
+          onConsumePendingExamImportRef.current?.();
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [pendingExamImport, fitToViewportWidth, showToast]);
 
   useEffect(() => {
     fitToViewportWidth();
@@ -2329,6 +2405,17 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
                   <Trash2 size={13} />
                   <span>Xóa</span>
                 </button>
+              </div>
+            )}
+
+            {/* Exam Review Import Progress Banner */}
+            {examImportProgress && (
+              <div className="absolute top-3 left-1/2 -translate-x-1/2 z-40 bg-blue-700 text-white text-xs font-bold px-4 py-2.5 rounded-xl shadow-xl flex items-center gap-2.5 animate-in fade-in">
+                <Loader2 size={15} className="animate-spin shrink-0" />
+                <span>
+                  Đang chuyển câu hỏi đề "{examImportProgress.title}" vào ghi chú (
+                  {examImportProgress.current}/{examImportProgress.total})...
+                </span>
               </div>
             )}
 

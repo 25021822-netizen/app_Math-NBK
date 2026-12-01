@@ -37,6 +37,7 @@ import {
   Monitor,
   ClipboardPaste,
   Scissors,
+  PenTool,
 } from 'lucide-react';
 import { DeleteConfirmationModal } from '../common/DeleteConfirmationModal';
 import { parseExamFromLatexOrText } from '../../lib/latexExamParser';
@@ -65,6 +66,7 @@ interface TeacherPortalViewProps {
     scoreVisibility?: ScoreVisibilityMode
   ) => void;
   onSaveSingleExam?: (updatedExam: Exam) => number | Promise<number> | void;
+  onReviewExamInNotes?: (exam: Exam) => void;
 }
 
 export const TeacherPortalView: React.FC<TeacherPortalViewProps> = ({
@@ -79,6 +81,7 @@ export const TeacherPortalView: React.FC<TeacherPortalViewProps> = ({
   initialMode,
   onAssignExamToClasses,
   onSaveSingleExam,
+  onReviewExamInNotes,
 }) => {
   // Chế độ: 'manual' (Tạo đề thủ công), 'ai_pdf' (AI Bóc Tách PDF), 'crop_studio' (Phòng cắt câu đề thi) hoặc 'manage_exams' (Quản lý kho đề thi)
   const [creationMode, setCreationMode] = useState<'manual' | 'ai_pdf' | 'crop_studio' | 'manage_exams'>(initialMode || 'manual');
@@ -3645,6 +3648,17 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                         >
                           {syncingExamId === exam.id ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
                           <span>{syncingExamId === exam.id ? 'Đang đồng bộ...' : 'Đồng Bộ Ảnh'}</span>
+                        </button>
+                      )}
+                      {onReviewExamInNotes && (
+                        <button
+                          type="button"
+                          onClick={() => onReviewExamInNotes(exam)}
+                          className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+                          title="Chuyển toàn bộ câu hỏi của đề sang Ghi Chú để viết tay chữa đề"
+                        >
+                          <PenTool size={14} />
+                          <span>Chữa Đề</span>
                         </button>
                       )}
                       <button

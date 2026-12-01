@@ -285,6 +285,10 @@ export default function App() {
     }
   });
   const [activeExamId, setActiveExamId] = useState<string>('');
+  const [pendingExamForNotes, setPendingExamForNotes] = useState<{
+    exam: Exam;
+    nonce: number;
+  } | null>(null);
 
   // Nhóm lớp, Bài học & Kết quả bài nộp của học sinh (Đồng bộ qua máy chủ và localStorage)
   const [classrooms, setClassrooms] = useState<Classroom[]>(() => {
@@ -2070,6 +2074,8 @@ export default function App() {
         <InkNotesView
           currentUserId={userProfile.id}
           currentUserName={userProfile.name}
+          pendingExamImport={pendingExamForNotes}
+          onConsumePendingExamImport={() => setPendingExamForNotes(null)}
         />
       );
     }
@@ -2202,6 +2208,10 @@ export default function App() {
               setActiveExamId(exam.id);
               setCurrentTab('exam');
             }}
+            onReviewExamInNotes={(exam) => {
+              setPendingExamForNotes({ exam, nonce: Date.now() });
+              setCurrentTab('notes');
+            }}
           />
         );
       }
@@ -2222,6 +2232,10 @@ export default function App() {
           onPreviewExam={(exam) => {
             setActiveExamId(exam.id);
             setCurrentTab('exam');
+          }}
+          onReviewExamInNotes={(exam) => {
+            setPendingExamForNotes({ exam, nonce: Date.now() });
+            setCurrentTab('notes');
           }}
         />
       );
