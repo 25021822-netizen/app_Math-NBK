@@ -87,10 +87,6 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
   const [enableScreenMonitoring, setEnableScreenMonitoring] = useState<boolean>(true);
   const [maxInfractions, setMaxInfractions] = useState<number>(3);
   const [scoreVisibility, setScoreVisibility] = useState<ScoreVisibilityMode>('immediate');
-  const [distributionType, setDistributionType] = useState<'classroom' | 'repository' | 'both'>('classroom');
-  const [selectedClassIds, setSelectedClassIds] = useState<string[]>(() =>
-    classrooms && classrooms.length > 0 ? classrooms.map((c) => c.id) : []
-  );
 
   // Danh sách câu hỏi đã cắt vào đề (KHÔNG chứa câu hỏi mẫu mặc định)
   const [questions, setQuestions] = useState<Question[]>(() => {
@@ -104,12 +100,6 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [cropError, setCropError] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<'canvas' | 'pdf_document'>('canvas');
-
-  useEffect(() => {
-    if (selectedClassIds.length === 0 && classrooms && classrooms.length > 0) {
-      setSelectedClassIds(classrooms.map((c) => c.id));
-    }
-  }, [classrooms]);
 
   // Phân loại câu hỏi đang thao tác / tạo mới
   const [selectedPartType, setSelectedPartType] = useState<'part_1_mcq' | 'part_2_true_false' | 'part_3_short_answer'>('part_1_mcq');
@@ -867,15 +857,6 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
       return;
     }
 
-    const finalTargetClassIds =
-      distributionType === 'repository'
-        ? undefined
-        : selectedClassIds.length > 0
-        ? selectedClassIds
-        : classrooms && classrooms.length > 0
-        ? classrooms.map((c) => c.id)
-        : undefined;
-
     const safeDuration = Math.max(1, Number(examDuration) || 90);
     const newExam: Exam = {
       id: `exam_crop_${Date.now()}`,
@@ -891,8 +872,8 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
       createdByEmail: currentUserEmail || undefined,
       createdAt: new Date().toISOString(),
       questions,
-      distributionType,
-      targetClassIds: finalTargetClassIds,
+      distributionType: 'repository',
+      targetClassIds: undefined,
       allowViewAnswersAfterSubmit: true,
       scoreVisibility,
       enableScreenMonitoring,
@@ -900,7 +881,7 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
     };
 
     setIsPublishingExam(true);
-    setStatusMessage('Đang lưu và xuất bản đề thi...');
+    setStatusMessage('Đang lưu đề thi vào Kho Đề Thi...');
     try {
       await onPublishExam(newExam);
     } finally {
@@ -1003,7 +984,7 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
               className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-black shadow-md shadow-emerald-600/20 flex items-center gap-1.5 transition-all cursor-pointer"
             >
               {isPublishingExam ? <Loader2 size={15} className="animate-spin" /> : <CheckCircle2 size={15} />}
-              <span>{isPublishingExam ? 'Đang Xuất Bản...' : `Xuất Bản Đề Thi (${questions.length} câu)`}</span>
+              <span>{isPublishingExam ? 'Đang Lưu Vào Kho...' : `Lưu Vào Kho Đề (${questions.length} câu)`}</span>
             </button>
           </div>
         </div>
@@ -1096,47 +1077,12 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
           </div>
 
           <div className="sm:col-span-3 space-y-1">
-            <label className="font-bold text-slate-700">Phân Phối / Giao Đề *</label>
-            <select
-              value={distributionType}
-              onChange={(e) => setDistributionType(e.target.value as any)}
-              className="w-full h-9 px-3 rounded-xl border border-indigo-300 font-bold text-indigo-900 bg-indigo-50/60 focus:outline-none cursor-pointer"
-            >
-              <option value="classroom">Giao trực tiếp cho Nhóm Lớp</option>
-              <option value="both">Cả hai (Kho Đề & Nhóm Lớp)</option>
-              <option value="repository">Chỉ lưu vào Kho Đề</option>
-            </select>
+            <label className="font-bold text-slate-700">Nơi Lưu Trữ</label>
+            <div className="h-9 px-3 rounded-xl border border-indigo-200 bg-indigo-50/70 text-indigo-900 font-bold flex items-center text-[11px]">
+              Kho Đề Thi (Giao lớp sau)
+            </div>
           </div>
         </div>
-
-        {/* Danh sách nhóm lớp được giao nếu chọn classroom / both */}
-        {distributionType !== 'repository' && classrooms && classrooms.length > 0 && (
-          <div className="flex items-center gap-2 flex-wrap text-xs pt-2 border-t border-slate-100">
-            <span className="font-bold text-slate-600 text-[11px]">Nhóm lớp nhận đề thi:</span>
-            {classrooms.map((cls) => {
-              const isSelected = selectedClassIds.includes(cls.id);
-              return (
-                <button
-                  key={cls.id}
-                  type="button"
-                  onClick={() => {
-                    setSelectedClassIds((prev) =>
-                      prev.includes(cls.id) ? prev.filter((id) => id !== cls.id) : [...prev, cls.id]
-                    );
-                  }}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
-                    isSelected
-                      ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
-                      : 'bg-slate-100 text-slate-600 border-slate-200 hover:bg-slate-200'
-                  }`}
-                >
-                  {isSelected ? '✓ ' : '+ '}
-                  {cls.name}
-                </button>
-              );
-            })}
-          </div>
-        )}
 
         {/* Chế độ cho biết điểm sau khi nộp bài */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs pt-2 border-t border-slate-100">

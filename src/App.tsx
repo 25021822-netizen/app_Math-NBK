@@ -556,6 +556,30 @@ export default function App() {
     [visibleTeacherExams]
   );
 
+  // Học sinh chỉ được truy cập đề thi từ Kho Đề đã được giao cho các nhóm lớp mà mình tham gia
+  const visibleStudentExams = useMemo(() => {
+    if (userProfile.role !== 'student') return examsList;
+    const lowerId = (userProfile.id || '').toLowerCase().trim();
+    const lowerEmail = (userProfile.email || '').toLowerCase().trim();
+    const joinedClasses = classrooms.filter((cls) =>
+      Boolean(
+        cls.studentIds &&
+          cls.studentIds.some((sid) => {
+            const ls = (sid || '').toLowerCase().trim();
+            return (lowerId && ls === lowerId) || (lowerEmail && ls === lowerEmail);
+          })
+      )
+    );
+    return examsList.filter((ex) => {
+      if (!ex || !ex.id || ex.distributionType === 'repository') return false;
+      return joinedClasses.some(
+        (cls) =>
+          (cls.assignedExamIds && cls.assignedExamIds.includes(ex.id)) ||
+          (ex.targetClassIds && ex.targetClassIds.includes(cls.id))
+      );
+    });
+  }, [examsList, classrooms, userProfile.id, userProfile.email, userProfile.role]);
+
   const visibleTeacherSubmissions = useMemo(() => {
     if (userProfile.role !== 'teacher') return submissions;
     return submissions.filter(
@@ -1701,13 +1725,17 @@ export default function App() {
         ? targetClassIds.filter((cid) => teacherOwnedClassIdSet.has(cid))
         : targetClassIds;
 
+    // Đề từ kho chỉ được giao cho các nhóm lớp (nếu chưa có lớp nào thì giữ ở trạng thái kho chưa giao)
+    const enforcedDistributionType: 'classroom' | 'repository' =
+      allowedTargetClassIds.length > 0 ? 'classroom' : 'repository';
+
     const updatedExam: Exam = {
       ...targetExam,
       teacherId: targetExam.teacherId || targetExam.createdById || (userRole === 'teacher' ? userProfile.id : undefined),
       createdById: targetExam.createdById || targetExam.teacherId || (userRole === 'teacher' ? userProfile.id : undefined),
       createdByEmail: targetExam.createdByEmail || (userRole === 'teacher' ? userProfile.email : undefined),
       targetClassIds: allowedTargetClassIds,
-      distributionType,
+      distributionType: enforcedDistributionType,
       maxAttempts: maxAttempts ?? targetExam.maxAttempts,
       openTime: openTime ?? targetExam.openTime,
       closeTime: closeTime ?? targetExam.closeTime,
@@ -1837,29 +1865,35 @@ export default function App() {
     await dbClearAllCheatLogs();
   };
 
-  // Giáo viên đăng tải đề thi mới: Đồng bộ tức thời lên Firestore & Server DB cho toàn bộ học sinh thấy ngay
+  // Giáo viên tạo đề mới: LUÔN chỉ được tải lên Kho Đề Thi (nếu cập nhật đề cũ đã có sẵn thì giữ nguyên lớp đã giao)
   const handlePublishExam = async (newExam: Exam): Promise<boolean> => {
     deletedExamIdsRef.current.delete(newExam.id);
     clearExamDeletedLocally(newExam.id);
     markExamRecentlySaved(newExam.id);
 
-    // Xác định các nhóm lớp nhận đề thi (Nếu chọn Kho đề thì không ép giao cho lớp; giáo viên chỉ giao cho lớp của mình)
-    const isRepoOnly = newExam.distributionType === 'repository';
-    const rawTargetClassIds = isRepoOnly
-      ? []
-      : newExam.targetClassIds && newExam.targetClassIds.length > 0
-      ? newExam.targetClassIds
-      : visibleClassrooms.map((c) => c.id);
+    const existingExam = examsListRef.current.find((e) => e.id === newExam.id);
+    const isNewCreation = !existingExam;
+
+    const rawExistingTargets =
+      !isNewCreation && existingExam.targetClassIds && existingExam.targetClassIds.length > 0 && existingExam.distributionType !== 'repository'
+        ? existingExam.targetClassIds
+        : [];
     const targetClassIds =
-      userRole === 'teacher'
-        ? rawTargetClassIds.filter((cid) => teacherOwnedClassIdSet.has(cid))
-        : rawTargetClassIds;
+      isNewCreation
+        ? []
+        : userRole === 'teacher'
+        ? rawExistingTargets.filter((cid) => teacherOwnedClassIdSet.has(cid))
+        : rawExistingTargets;
+
+    const effectiveDistributionType: 'classroom' | 'repository' =
+      targetClassIds.length > 0 ? 'classroom' : 'repository';
 
     const examWithTargets: Exam = {
       ...newExam,
       teacherId: newExam.teacherId || newExam.createdById || userProfile.id,
       createdById: newExam.createdById || newExam.teacherId || userProfile.id,
       createdByEmail: newExam.createdByEmail || userProfile.email || undefined,
+      distributionType: effectiveDistributionType,
       targetClassIds: targetClassIds.length > 0 ? targetClassIds : undefined,
     };
 
@@ -1874,28 +1908,10 @@ export default function App() {
     });
     setActiveExamId(examWithTargets.id);
 
-    // Cập nhật assignedExamIds của lớp và đồng bộ lên DB (Bảo đảm an toàn tuyệt đối với fallback array rỗng)
-    if (targetClassIds.length > 0) {
-      setClassrooms((prev) => {
-        const updated = prev.map((cls) => {
-          const currentAssigned = cls.assignedExamIds || [];
-          if (targetClassIds.includes(cls.id) && !currentAssigned.includes(examWithTargets.id)) {
-            return { ...cls, assignedExamIds: [...currentAssigned, examWithTargets.id] };
-          }
-          return cls;
-        });
-        try {
-          localStorage.setItem('math_liki_classrooms', JSON.stringify(updated));
-        } catch {}
-        dbSaveClassrooms(updated).catch(console.error);
-        return updated;
-      });
-    }
-
     // Nếu cập nhật lại đề thi đã có từ trước (trùng ID), tự động chấm lại điểm các bài làm đã nộp
     const regradedOnRepublish = regradeAndSyncSubmissionsForExam(examWithTargets);
 
-    // Chờ đồng bộ toàn bộ ảnh cắt & đề thi lên Firestore để mọi thiết bị (điện thoại, máy tính bảng) đều xem được ngay
+    // Chờ đồng bộ toàn bộ ảnh cắt & đề thi lên Firestore để mọi thiết bị đều xem được ngay
     let savedOk = false;
     try {
       savedOk = await dbSaveExam(examWithTargets);
@@ -1903,15 +1919,14 @@ export default function App() {
       console.error('Lỗi khi lưu đề thi lên DB:', err);
     }
 
-    // Kích hoạt thông báo đẩy theo đúng phạm vi phân phối
-    const notifMsg = isRepoOnly
-      ? `Đã lưu thành công đề thi "${newExam.title}" vào Kho Đề Cá Nhân (${newExam.durationMinutes} phút - ${newExam.questions.length} câu).${regradedOnRepublish > 0 ? ` Đã chấm lại điểm cho ${regradedOnRepublish} bài làm trước đó.` : ''}`
-      : `Thầy cô vừa đăng tải đề thi mới "${newExam.title}" (${newExam.durationMinutes} phút - ${newExam.questions.length} câu). Nhấn để vào phòng luyện thi ngay!`;
+    const notifMsg = isNewCreation
+      ? `Đã lưu thành công đề thi "${newExam.title}" vào Kho Đề Thi (${newExam.durationMinutes} phút - ${newExam.questions.length} câu). Vào Kho Đề Thi để giao cho các nhóm lớp.`
+      : `Đã cập nhật đề thi "${newExam.title}" (${newExam.durationMinutes} phút - ${newExam.questions.length} câu).${regradedOnRepublish > 0 ? ` Đã chấm lại điểm cho ${regradedOnRepublish} bài làm trước đó.` : ''}`;
 
-    triggerPushNotification(`Đề thi mới: ${newExam.title}`, {
+    triggerPushNotification(isNewCreation ? `Đã lưu vào Kho Đề: ${newExam.title}` : `Cập nhật đề thi: ${newExam.title}`, {
       message: notifMsg,
       type: 'exam_published',
-      targetTab: isRepoOnly ? 'exam_repository' : 'classroom',
+      targetTab: 'exam_repository',
       examId: newExam.id,
     });
 
@@ -2293,7 +2308,7 @@ export default function App() {
         return (
           <ExamEngineView
             onRecordCheatLog={handleRecordCheatLog}
-            examsList={examsList}
+            examsList={visibleStudentExams}
             activeExamId={activeExamId}
             onSelectExamId={setActiveExamId}
             onSubmitExam={handleAddSubmission}

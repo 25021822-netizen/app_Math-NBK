@@ -852,10 +852,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
       const updatedExam: Exam = {
         ...targetExam,
         targetClassIds: nextTargetIds,
-        distributionType:
-          nextTargetIds.length === 0 && targetExam.distributionType !== 'repository'
-            ? ('repository' as const)
-            : targetExam.distributionType,
+        distributionType: nextTargetIds.length === 0 ? ('repository' as const) : ('classroom' as const),
       };
       if (onSaveExam) {
         onSaveExam(updatedExam);
@@ -1889,7 +1886,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
       const updatedExam: Exam = {
         ...targetExam,
         targetClassIds: nextTargets,
-        distributionType: targetExam.distributionType === 'repository' ? 'both' : (targetExam.distributionType || 'classroom'),
+        distributionType: 'classroom',
       };
       if (onSaveExam) {
         onSaveExam(updatedExam);
@@ -2565,7 +2562,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                   ])
                 ).filter((examId) => {
                   const ex = examsList.find((e) => e.id === examId);
-                  if (!ex) return false;
+                  if (!ex || ex.distributionType === 'repository') return false;
                   const isAssigned = (currentClass.assignedExamIds || []).includes(examId);
                   const isTargeted = Boolean(ex.targetClassIds && ex.targetClassIds.includes(currentClass.id));
                   return isAssigned || isTargeted;

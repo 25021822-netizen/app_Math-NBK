@@ -491,16 +491,8 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
     }
   };
 
-  // Lọc danh sách đề thi theo phân loại
-  const filteredExamsList = examsList.filter((e) => {
-    if (examFilterType === 'classroom') {
-      return e.distributionType === 'classroom' || e.distributionType === 'both';
-    }
-    if (examFilterType === 'repository') {
-      return e.distributionType === 'repository' || e.distributionType === 'both' || !e.distributionType;
-    }
-    return true;
-  });
+  // Chỉ giữ danh sách đề thi được giao cho nhóm lớp
+  const filteredExamsList = examsList.filter((e) => e.distributionType !== 'repository');
 
   if (examsList.length === 0 || !exam.id) {
     return (
@@ -509,9 +501,9 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
           <div className="w-16 h-16 bg-blue-50 text-blue-600 rounded-2xl flex items-center justify-center mx-auto">
             <BookOpen size={32} />
           </div>
-          <h2 className="text-xl font-bold text-slate-800">Chưa có đề thi nào trong hệ thống</h2>
+          <h2 className="text-xl font-bold text-slate-800">Chưa có đề thi nào được giao</h2>
           <p className="text-sm text-slate-500 leading-relaxed">
-            Dữ liệu các đề thi cũ đã được làm sạch hoàn toàn. Thầy cô giáo vui lòng tạo và xuất bản đề thi mới từ mục Tạo Đề Thi hoặc giao đề trong nhóm lớp.
+            Thầy cô giáo chưa giao đề thi nào cho nhóm lớp của bạn. Đề thi sau khi tạo vào Kho Đề Thi sẽ được giao trực tiếp vào từng nhóm lớp.
           </p>
           {onExitExam && (
             <button

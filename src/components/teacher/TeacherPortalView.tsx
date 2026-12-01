@@ -99,7 +99,7 @@ export const TeacherPortalView: React.FC<TeacherPortalViewProps> = ({
   // Modal & State Giao Đề Cho Các Nhóm Lớp
   const [examToAssign, setExamToAssign] = useState<Exam | null>(null);
   const [assignTargetClassIds, setAssignTargetClassIds] = useState<string[]>([]);
-  const [assignDistributionType, setAssignDistributionType] = useState<'classroom' | 'repository' | 'both'>('classroom');
+  const [assignError, setAssignError] = useState<string | null>(null);
   const [assignMaxAttempts, setAssignMaxAttempts] = useState<number>(1);
   const [assignHasTimeWindow, setAssignHasTimeWindow] = useState<boolean>(true);
   const [assignOpenTime, setAssignOpenTime] = useState<string>('');
@@ -145,16 +145,7 @@ export const TeacherPortalView: React.FC<TeacherPortalViewProps> = ({
     new Date(Date.now() + 7 * 86400 * 1000).toISOString().slice(0, 16)
   );
 
-  // 3. Giao đề cho nhóm lớp hoặc đưa vào kho tổng hợp
-  const [manualDistributionType, setManualDistributionType] = useState<'classroom' | 'repository' | 'both'>('classroom');
-  const [manualTargetClassIds, setManualTargetClassIds] = useState<string[]>(() => classrooms.map((c) => c.id));
-
-  // Tự động chọn tất cả nhóm lớp nếu có lớp mới hoặc danh sách được tải về
-  useEffect(() => {
-    if (manualTargetClassIds.length === 0 && classrooms.length > 0) {
-      setManualTargetClassIds(classrooms.map((c) => c.id));
-    }
-  }, [classrooms]);
+  // 3. Khi tạo đề mới luôn lưu vào Kho Đề Thi; muốn giao lớp sẽ giao từ Kho Đề Thi -> Nhóm Lớp
 
   // 4. Cho phép học sinh xem đáp án & lời giải chi tiết khi làm xong + chế độ hiển thị điểm
   const [manualAllowViewAnswers, setManualAllowViewAnswers] = useState<boolean>(true);
@@ -235,19 +226,11 @@ export const TeacherPortalView: React.FC<TeacherPortalViewProps> = ({
   const [isDraggingPdf, setIsDraggingPdf] = useState<boolean>(false);
   const pdfExamInputRef = useRef<HTMLInputElement>(null);
 
-  // Cấu hình phân phối đề thi khi xuất bản trực tiếp từ AI / PDF / LaTeX
-  const [aiDistributionType, setAiDistributionType] = useState<'classroom' | 'repository' | 'both'>('repository');
-  const [aiTargetClassIds, setAiTargetClassIds] = useState<string[]>(() => classrooms.map((c) => c.id));
+  // Cấu hình đề thi khi lưu trực tiếp từ AI / PDF / LaTeX (chỉ lưu vào Kho Đề Thi)
   const [aiMaxAttempts, setAiMaxAttempts] = useState<number>(1);
   const [aiScreenMonitoring, setAiScreenMonitoring] = useState<boolean>(true);
   const [aiMaxInfractions, setAiMaxInfractions] = useState<number>(3);
   const [aiScoreVisibility, setAiScoreVisibility] = useState<ScoreVisibilityMode>('immediate');
-
-  useEffect(() => {
-    if (aiTargetClassIds.length === 0 && classrooms.length > 0) {
-      setAiTargetClassIds(classrooms.map((c) => c.id));
-    }
-  }, [classrooms]);
 
   // Mẫu mã nguồn LaTeX chuẩn Bộ Giáo dục & Đào tạo 2025 có câu đầu đề, trích dẫn nguồn và lời dẫn chung
   const SAMPLE_LATEX_BGD_EXAM = `% BỘ GIÁO DỤC VÀ ĐÀO TẠO - KỲ THI THAM KHẢO TỐT NGHIỆP THPT 2025
@@ -577,8 +560,8 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
         maxAttempts: aiMaxAttempts > 0 ? aiMaxAttempts : undefined,
         openTime: manualHasTimeWindow && manualOpenTime ? manualOpenTime : undefined,
         closeTime: manualHasTimeWindow && manualCloseTime ? manualCloseTime : undefined,
-        distributionType: aiDistributionType,
-        targetClassIds: aiDistributionType === 'repository' ? undefined : (aiTargetClassIds.length > 0 ? aiTargetClassIds : classrooms.map((c) => c.id)),
+        distributionType: 'repository',
+        targetClassIds: undefined,
         allowViewAnswersAfterSubmit: true,
         scoreVisibility: aiScoreVisibility,
         enableScreenMonitoring: aiScreenMonitoring,
@@ -599,12 +582,11 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
   // Chuyển toàn bộ câu hỏi quét được sang Trình tạo đề thủ công để giáo viên chỉnh sửa từng câu
   const handleTransferToManualEditor = () => {
     if (!aiParsedExam) return;
+    setEditingExamMeta(null);
     setManualTitle(aiParsedExam.title);
     setManualGrade(aiParsedExam.grade);
     setManualDuration(aiParsedExam.durationMinutes);
     setManualQuestions(aiParsedExam.questions);
-    setManualDistributionType(aiDistributionType);
-    setManualTargetClassIds(aiTargetClassIds);
     setManualMaxAttempts(aiMaxAttempts);
     setManualScreenMonitoring(aiScreenMonitoring);
     setManualMaxInfractions(aiMaxInfractions);
@@ -614,24 +596,17 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
     setTimeout(() => setPublishSuccessMessage(null), 4000);
   };
 
-  // Xuất bản trực tiếp đề thi vừa quét
+  // Lưu trực tiếp đề thi vừa quét vào Kho Đề Thi
   const handleDirectPublishAiExam = async () => {
     if (!aiParsedExam) return;
-
-    const effectiveTargetIds =
-      aiDistributionType === 'repository'
-        ? undefined
-        : aiTargetClassIds.length > 0
-        ? aiTargetClassIds
-        : classrooms.map((c) => c.id);
 
     const publishedExam: Exam = {
       ...aiParsedExam,
       teacherId: aiParsedExam.teacherId || currentUserId || undefined,
       createdById: aiParsedExam.createdById || currentUserId || undefined,
       createdByEmail: aiParsedExam.createdByEmail || currentUserEmail || undefined,
-      distributionType: aiDistributionType,
-      targetClassIds: effectiveTargetIds,
+      distributionType: 'repository',
+      targetClassIds: undefined,
       maxAttempts: aiMaxAttempts > 0 ? aiMaxAttempts : undefined,
       scoreVisibility: aiScoreVisibility,
       enableScreenMonitoring: aiScreenMonitoring,
@@ -642,14 +617,9 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
       await onPublishExam(publishedExam);
     }
 
-    const targetDesc =
-      aiDistributionType === 'classroom'
-        ? `cho ${effectiveTargetIds?.length || 0} lớp học`
-        : aiDistributionType === 'repository'
-        ? 'vào Kho Đề Thi'
-        : `cho ${effectiveTargetIds?.length || 0} lớp học và Kho Đề Thi`;
-
-    setPublishSuccessMessage(`Đã xuất bản thành công đề thi "${publishedExam.title}" ${targetDesc} (${publishedExam.questions.length} câu - ${publishedExam.totalPoints} điểm)!`);
+    setPublishSuccessMessage(
+      `Đã lưu thành công đề thi "${publishedExam.title}" vào Kho Đề Thi (${publishedExam.questions.length} câu - ${publishedExam.totalPoints} điểm)! Hãy vào Kho Đề Thi để giao cho các nhóm lớp.`
+    );
     setTimeout(() => setPublishSuccessMessage(null), 5000);
     setCreationMode('manage_exams');
   };
@@ -967,11 +937,11 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
     }
   };
 
-  // Mở modal giao đề thi cho các nhóm lớp
+  // Mở modal giao đề thi từ kho đề cho các nhóm lớp
   const handleOpenAssignModal = (exam: Exam) => {
     setExamToAssign(exam);
-    setAssignTargetClassIds(exam.targetClassIds || classrooms.map((c) => c.id));
-    setAssignDistributionType(exam.distributionType || 'classroom');
+    setAssignTargetClassIds(exam.targetClassIds ? [...exam.targetClassIds] : []);
+    setAssignError(null);
     setAssignMaxAttempts(exam.maxAttempts ?? 1);
     setAssignHasTimeWindow(Boolean(exam.openTime || exam.closeTime));
     setAssignOpenTime(exam.openTime || new Date(Date.now() - 3600 * 1000).toISOString().slice(0, 16));
@@ -981,16 +951,21 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
     setAssignScoreVisibility(exam.scoreVisibility || 'immediate');
   };
 
-  // Xác nhận lưu giao đề thi cho các nhóm lớp
+  // Xác nhận lưu giao đề thi từ kho đề cho các nhóm lớp (chỉ hỗ trợ giao cho nhóm lớp)
   const handleConfirmAssignExam = async () => {
     if (!examToAssign) return;
+    if (assignTargetClassIds.length === 0) {
+      setAssignError('Vui lòng chọn ít nhất 1 nhóm lớp nhận đề thi (đề từ kho chỉ được giao cho các nhóm lớp).');
+      return;
+    }
+    setAssignError(null);
     setIsSavingAssignment(true);
     try {
       if (onAssignExamToClasses) {
         await onAssignExamToClasses(
           examToAssign.id,
-          assignDistributionType === 'repository' ? [] : assignTargetClassIds,
-          assignDistributionType,
+          assignTargetClassIds,
+          'classroom',
           assignMaxAttempts,
           assignHasTimeWindow ? assignOpenTime : undefined,
           assignHasTimeWindow ? assignCloseTime : undefined,
@@ -999,7 +974,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
           assignScoreVisibility
         );
       }
-      setPublishSuccessMessage(`Đã cập nhật giao đề thi "${examToAssign.title}" cho các nhóm lớp thành công!`);
+      setPublishSuccessMessage(`Đã giao đề thi "${examToAssign.title}" cho ${assignTargetClassIds.length} nhóm lớp thành công!`);
       setTimeout(() => setPublishSuccessMessage(null), 4000);
       setExamToAssign(null);
     } catch (err) {
@@ -1035,10 +1010,6 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
     setManualHasTimeWindow(Boolean(exam.openTime || exam.closeTime));
     setManualOpenTime(exam.openTime || new Date(Date.now() - 3600 * 1000).toISOString().slice(0, 16));
     setManualCloseTime(exam.closeTime || new Date(Date.now() + 7 * 86400 * 1000).toISOString().slice(0, 16));
-    setManualDistributionType(
-      exam.distributionType || (exam.targetClassIds && exam.targetClassIds.length > 0 ? 'classroom' : 'repository')
-    );
-    setManualTargetClassIds(exam.targetClassIds || []);
     setManualAllowViewAnswers(exam.allowViewAnswersAfterSubmit !== false);
     setManualScoreVisibility(exam.scoreVisibility || 'immediate');
     setManualScreenMonitoring(exam.enableScreenMonitoring !== false);
@@ -1173,29 +1144,21 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
       return;
     }
 
-    // Tự động phân bổ nhóm lớp nếu giáo viên chưa chọn riêng
-    if (manualDistributionType !== 'repository' && manualTargetClassIds.length === 0) {
-      if (classrooms.length > 0) {
-        setManualTargetClassIds(classrooms.map((c) => c.id));
-      } else {
-        setManualDistributionType('repository');
-      }
-    }
-
-    // Mở bước xác nhận xuất bản
+    // Mở bước xác nhận lưu đề vào Kho Đề Thi
     setShowPublishConfirmModal(true);
   };
 
-  // Xác nhận xuất bản chính thức hoặc lưu cập nhật đề đang sửa trong modal
+  // Xác nhận lưu đề thi mới vào Kho Đề Thi hoặc lưu cập nhật đề đang sửa
   const handleConfirmPublishExam = async () => {
     const calculatedTotalPoints = Number(dynamicTotalPoints.toFixed(2));
     const safeManualDuration = Math.max(1, Number(manualDuration) || 90);
-    const effectiveTargetIds =
-      manualDistributionType !== 'repository'
-        ? manualTargetClassIds.length > 0
-          ? manualTargetClassIds
-          : classrooms.map((c) => c.id)
+
+    const existingTargets =
+      editingExamMeta && editingExamMeta.targetClassIds && editingExamMeta.targetClassIds.length > 0 && editingExamMeta.distributionType !== 'repository'
+        ? editingExamMeta.targetClassIds
         : undefined;
+    const effectiveDistributionType: 'classroom' | 'repository' =
+      editingExamMeta && existingTargets ? 'classroom' : 'repository';
 
     const normalizedQuestions = manualQuestions.map((q, idx) => ({
       ...q,
@@ -1219,8 +1182,8 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
       maxAttempts: manualMaxAttempts > 0 ? manualMaxAttempts : undefined,
       openTime: manualHasTimeWindow && manualOpenTime ? manualOpenTime : undefined,
       closeTime: manualHasTimeWindow && manualCloseTime ? manualCloseTime : undefined,
-      distributionType: manualDistributionType,
-      targetClassIds: effectiveTargetIds,
+      distributionType: effectiveDistributionType,
+      targetClassIds: existingTargets,
       allowViewAnswersAfterSubmit: manualAllowViewAnswers,
       scoreVisibility: manualScoreVisibility,
       enableScreenMonitoring: manualScreenMonitoring,
@@ -1253,16 +1216,12 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
     }
 
     setShowPublishConfirmModal(false);
-
-    const targetDesc =
-      manualDistributionType === 'classroom'
-        ? `cho ${effectiveTargetIds?.length || 0} nhóm lớp`
-        : manualDistributionType === 'repository'
-        ? 'vào Kho đề cá nhân'
-        : 'cho các nhóm lớp và Kho đề cá nhân';
+    setManualTitle('');
+    setManualQuestions([]);
+    setCreationMode('manage_exams');
 
     setPublishSuccessMessage(
-      `Đã xuất bản thành công "${examPayload.title}" với tổng ${calculatedTotalPoints} điểm (${targetDesc})!`
+      `Đã lưu thành công "${examPayload.title}" (${calculatedTotalPoints} điểm) vào Kho Đề Thi! Bấm "Giao Cho Lớp" để giao đề cho các nhóm lớp.`
     );
     setTimeout(() => setPublishSuccessMessage(null), 5000);
   };
@@ -1535,110 +1494,23 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
               )}
             </div>
 
-            {/* Hàng 3: 3. GIAO ĐỀ CHO NHÓM LỚP HOẶC CHO ĐỀ VÀO KHO TỔNG HỢP */}
-            <div className="p-4 rounded-2xl bg-blue-50/50 border border-blue-200 space-y-3 text-xs">
-              <span className="font-bold text-blue-900 block">Hình thức phân phối đề thi:</span>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                <button
-                  type="button"
-                  onClick={() => setManualDistributionType('classroom')}
-                  className={`p-2.5 rounded-xl border font-bold text-xs flex items-center justify-center gap-1.5 transition-all ${
-                    manualDistributionType === 'classroom'
-                      ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
-                      : 'bg-white text-slate-700 border-slate-200'
-                  }`}
-                >
-                  <Users size={14} />
-                  <span>Giao Cho Nhóm Lớp Cụ Thể</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setManualDistributionType('repository')}
-                  className={`p-2.5 rounded-xl border font-bold text-xs flex items-center justify-center gap-1.5 transition-all ${
-                    manualDistributionType === 'repository'
-                      ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
-                      : 'bg-white text-slate-700 border-slate-200'
-                  }`}
-                >
-                  <BookOpen size={14} />
-                  <span>Kho Đề Cá Nhân (Chưa Giao Lớp)</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setManualDistributionType('both')}
-                  className={`p-2.5 rounded-xl border font-bold text-xs flex items-center justify-center gap-1.5 transition-all ${
-                    manualDistributionType === 'both'
-                      ? 'bg-purple-600 text-white border-purple-600 shadow-xs'
-                      : 'bg-white text-slate-700 border-slate-200'
-                  }`}
-                >
-                  <Sparkles size={14} />
-                  <span>Cả Lớp & Kho Cá Nhân</span>
-                </button>
+            {/* Hàng 3: 3. NƠI LƯU TRỮ MẶC ĐỊNH: KHO ĐỀ THI */}
+            <div className="p-4 rounded-2xl bg-blue-50/50 border border-blue-200 flex items-start gap-3 text-xs">
+              <div className="w-8 h-8 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0 mt-0.5">
+                <Layers size={15} />
               </div>
-
-              {/* Danh sách nhóm lớp được giao */}
-              {manualDistributionType !== 'repository' && (
-                <div className="pt-2 border-t border-blue-200/60 space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-bold text-slate-700 block">
-                      Đánh dấu các nhóm lớp nhận đề thi này:
-                    </span>
-                    {classrooms.length > 0 && (
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setManualTargetClassIds(classrooms.map((c) => c.id))}
-                          className="text-[11px] text-blue-600 hover:text-blue-800 font-bold hover:underline"
-                        >
-                          Chọn tất cả ({classrooms.length})
-                        </button>
-                        <span className="text-slate-300">·</span>
-                        <button
-                          type="button"
-                          onClick={() => setManualTargetClassIds([])}
-                          className="text-[11px] text-slate-500 hover:text-slate-700 font-bold hover:underline"
-                        >
-                          Bỏ chọn
-                        </button>
-                      </div>
-                    )}
-                  </div>
-
-                  {classrooms.length === 0 ? (
-                    <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-slate-600 text-xs">
-                      Chưa có nhóm lớp nào trên hệ thống. Đề thi sẽ được lưu vào <strong>Kho Đề Thi</strong>.
-                    </div>
-                  ) : (
-                    <div className="flex flex-wrap items-center gap-3">
-                      {classrooms.map((cls) => (
-                        <label
-                          key={cls.id}
-                          className="flex items-center gap-2 p-2 rounded-xl bg-white border border-slate-200 text-xs font-semibold cursor-pointer hover:border-blue-300 transition-colors"
-                        >
-                          <input
-                            type="checkbox"
-                            checked={manualTargetClassIds.includes(cls.id)}
-                            onChange={(e) => {
-                              if (e.target.checked) {
-                                setManualTargetClassIds((prev) => [...prev, cls.id]);
-                              } else {
-                                setManualTargetClassIds((prev) => prev.filter((id) => id !== cls.id));
-                              }
-                            }}
-                            className="rounded text-blue-600 focus:ring-blue-500"
-                          />
-                          <span>{cls.name}</span>
-                          <span className="text-[10px] text-slate-400 font-mono">({cls.code})</span>
-                        </label>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
+              <div className="space-y-0.5">
+                <span className="font-extrabold text-blue-950 block">
+                  {editingExamMeta && editingExamMeta.targetClassIds && editingExamMeta.targetClassIds.length > 0 && editingExamMeta.distributionType !== 'repository'
+                    ? `Đang chỉnh sửa đề thi (hiện đã giao cho ${editingExamMeta.targetClassIds.length} nhóm lớp)`
+                    : 'Nơi lưu trữ: Kho Đề Thi'}
+                </span>
+                <p className="text-[11px] text-slate-600 leading-relaxed">
+                  {editingExamMeta
+                    ? 'Đề thi sau khi cập nhật vẫn giữ nguyên danh sách lớp đã giao. Để thay đổi lớp nhận đề, vui lòng thao tác tại Kho Đề Thi → Giao Cho Lớp.'
+                    : 'Khi tạo đề mới, đề chỉ được tải lên Kho Đề Thi. Sau khi lưu, thầy/cô vào Kho Đề Thi để giao cho các nhóm lớp.'}
+                </p>
+              </div>
             </div>
 
             {/* Hàng 4: 4. BẬT/TẮT XEM ĐÁP ÁN & CHẾ ĐỘ HIỂN THỊ ĐIỂM KHI LÀM XONG */}
@@ -1860,7 +1732,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                 <span>
                   {editingExamMeta
                     ? `Lưu Cập Nhật Đề (${dynamicTotalPoints.toFixed(2)}đ)`
-                    : `Xuất Bản Đề Thi (${dynamicTotalPoints.toFixed(2)}đ)`}
+                    : `Lưu Vào Kho Đề (${dynamicTotalPoints.toFixed(2)}đ)`}
                 </span>
               </button>
             </div>
@@ -2515,74 +2387,42 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                     type="button"
                     onClick={handleDirectPublishAiExam}
                     className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs transition-colors"
-                    title="Xuất bản đề thi trực tiếp vào hệ thống"
+                    title="Lưu đề thi trực tiếp vào Kho Đề Thi"
                   >
                     <CheckCircle2 size={15} />
-                    <span>Xuất Bản Ngay</span>
+                    <span>Lưu Vào Kho Đề Ngay</span>
                   </button>
                 </div>
               </div>
 
-              {/* HỘP CẤU HÌNH PHÂN PHỐI & LƯU TRỮ ĐỀ THI */}
+              {/* HỘP CẤU HÌNH LƯU TRỮ ĐỀ THI */}
               <div className="p-5 rounded-2xl bg-slate-50 border border-slate-200 space-y-4 text-xs">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-200/60 pb-3">
                   <div className="flex items-center gap-2 font-bold text-slate-800">
                     <SlidersHorizontal size={16} className="text-blue-600" />
-                    <span>Cấu Hình Nơi Lưu Trữ & Phân Phối Đề Thi</span>
+                    <span>Cấu Hình Lưu Vào Kho Đề Thi</span>
                   </div>
                   <span className="text-[11px] text-slate-500">
-                    Chọn nơi lưu để học sinh có thể truy cập làm bài
+                    Đề thi mới tạo được lưu vào Kho Đề Thi trước khi giao cho các nhóm lớp
                   </span>
                 </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
-                  {/* Phạm vi phân phối */}
-                  <div className="md:col-span-8 space-y-2">
-                    <label className="font-bold text-slate-700 block">Phạm vi phân phối đề thi:</label>
-                    <div className="grid grid-cols-3 gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setAiDistributionType('repository')}
-                        className={`py-2 px-3 rounded-xl border text-xs font-bold transition-all text-center flex items-center justify-center gap-1.5 ${
-                          aiDistributionType === 'repository'
-                            ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
-                            : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
-                        }`}
-                      >
-                        <Layers size={13} />
-                        <span>Kho Đề Thi</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setAiDistributionType('classroom')}
-                        className={`py-2 px-3 rounded-xl border text-xs font-bold transition-all text-center flex items-center justify-center gap-1.5 ${
-                          aiDistributionType === 'classroom'
-                            ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
-                            : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
-                        }`}
-                      >
-                        <Users size={13} />
-                        <span>Giao Cho Lớp</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setAiDistributionType('both')}
-                        className={`py-2 px-3 rounded-xl border text-xs font-bold transition-all text-center flex items-center justify-center gap-1.5 ${
-                          aiDistributionType === 'both'
-                            ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
-                            : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
-                        }`}
-                      >
-                        <CheckCircle2 size={13} />
-                        <span>Cả Hai</span>
-                      </button>
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-center">
+                  {/* Nơi lưu trữ cố định: Kho Đề Thi */}
+                  <div className="md:col-span-8 p-3 rounded-xl bg-blue-50/70 border border-blue-200 flex items-center gap-2.5">
+                    <div className="w-8 h-8 rounded-lg bg-blue-600 text-white flex items-center justify-center shrink-0">
+                      <Layers size={15} />
+                    </div>
+                    <div>
+                      <span className="font-extrabold text-blue-950 block">Chỉ lưu vào Kho Đề Thi</span>
+                      <span className="text-[11px] text-slate-600">
+                        Sau khi lưu, vào Kho Đề Thi → bấm Giao Cho Lớp để giao cho các nhóm lớp.
+                      </span>
                     </div>
                   </div>
 
                   {/* Số lượt làm bài */}
-                  <div className="md:col-span-4 space-y-2">
+                  <div className="md:col-span-4 space-y-1.5">
                     <label className="font-bold text-slate-700 block">Số lượt làm bài tối đa:</label>
                     <select
                       value={aiMaxAttempts}
@@ -2596,71 +2436,6 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                     </select>
                   </div>
                 </div>
-
-                {/* Chọn danh sách lớp nếu phân phối theo lớp */}
-                {aiDistributionType !== 'repository' && (
-                  <div className="space-y-2 pt-2 border-t border-slate-200/60">
-                    <div className="flex items-center justify-between">
-                      <label className="font-bold text-slate-700">Chọn nhóm lớp nhận đề thi:</label>
-                      <div className="flex items-center gap-2 text-[11px]">
-                        <button
-                          type="button"
-                          onClick={() => setAiTargetClassIds(classrooms.map((c) => c.id))}
-                          className="text-blue-600 font-semibold hover:underline"
-                        >
-                          Chọn tất cả
-                        </button>
-                        <span>·</span>
-                        <button
-                          type="button"
-                          onClick={() => setAiTargetClassIds([])}
-                          className="text-slate-500 font-semibold hover:underline"
-                        >
-                          Bỏ chọn
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="max-h-36 overflow-y-auto space-y-1.5 p-2 rounded-xl bg-white border border-slate-200">
-                      {classrooms.length === 0 ? (
-                        <p className="text-xs text-slate-400 text-center py-2">
-                          Chưa có nhóm lớp nào. Hệ thống sẽ lưu đề vào Kho Đề Thi.
-                        </p>
-                      ) : (
-                        classrooms.map((cls) => {
-                          const isChecked = aiTargetClassIds.includes(cls.id);
-                          return (
-                            <label
-                              key={cls.id}
-                              className={`flex items-center justify-between p-2 rounded-lg cursor-pointer transition-all border ${
-                                isChecked
-                                  ? 'bg-blue-50/70 border-blue-200 text-blue-900'
-                                  : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
-                              }`}
-                            >
-                              <div className="flex items-center gap-2">
-                                <input
-                                  type="checkbox"
-                                  checked={isChecked}
-                                  onChange={(e) => {
-                                    if (e.target.checked) {
-                                      setAiTargetClassIds((prev) => [...prev, cls.id]);
-                                    } else {
-                                      setAiTargetClassIds((prev) => prev.filter((id) => id !== cls.id));
-                                    }
-                                  }}
-                                  className="w-3.5 h-3.5 text-blue-600 rounded border-slate-300 focus:ring-blue-500"
-                                />
-                                <span className="font-bold text-xs">{cls.name}</span>
-                              </div>
-                              <span className="text-[10px] text-slate-400 font-mono">#{cls.code}</span>
-                            </label>
-                          );
-                        })
-                      )}
-                    </div>
-                  </div>
-                )}
 
                 {/* Chế độ hiển thị điểm khi học sinh nộp bài */}
                 <div className="pt-2 border-t border-slate-200/60 space-y-2">
@@ -2893,7 +2668,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                     className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs transition-colors"
                   >
                     <CheckCircle2 size={15} />
-                    <span>Xuất Bản Đề Thi Ngay</span>
+                    <span>Lưu Vào Kho Đề Ngay</span>
                   </button>
                 </div>
               </div>
@@ -3322,7 +3097,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
               </div>
               <div>
                 <h4 className="font-extrabold text-base text-slate-900">
-                  {editingExamMeta ? 'Xác Nhận Lưu Cập Nhật Đề Thi' : 'Xác Nhận Xuất Bản Đề Thi'}
+                  {editingExamMeta ? 'Xác Nhận Lưu Cập Nhật Đề Thi' : 'Xác Nhận Lưu Đề Vào Kho Đề Thi'}
                 </h4>
               </div>
             </div>
@@ -3356,19 +3131,14 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
               </div>
 
               <div className="flex items-start justify-between gap-2 pt-2 border-t border-slate-200/70">
-                <span className="text-slate-500 font-semibold">Phạm vi giao đề:</span>
+                <span className="text-slate-500 font-semibold">Nơi lưu trữ:</span>
                 <span className="font-bold text-indigo-700 text-right">
-                  {manualDistributionType === 'classroom'
-                    ? `Chỉ định ${manualTargetClassIds.length} nhóm lớp: ${classrooms
-                        .filter((c) => manualTargetClassIds.includes(c.id))
+                  {editingExamMeta && editingExamMeta.targetClassIds && editingExamMeta.targetClassIds.length > 0 && editingExamMeta.distributionType !== 'repository'
+                    ? `Kho Đề Thi (Đang giao ${editingExamMeta.targetClassIds.length} lớp: ${classrooms
+                        .filter((c) => editingExamMeta.targetClassIds?.includes(c.id))
                         .map((c) => c.name)
-                        .join(', ')}`
-                    : manualDistributionType === 'repository'
-                    ? 'Kho đề cá nhân (chưa giao lớp)'
-                    : `Cả lớp (${classrooms
-                        .filter((c) => manualTargetClassIds.includes(c.id))
-                        .map((c) => c.name)
-                        .join(', ')}) & Kho cá nhân`}
+                        .join(', ')})`
+                    : 'Kho Đề Thi (Chưa giao cho lớp)'}
                 </span>
               </div>
 
@@ -3391,7 +3161,10 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
             </div>
 
             <div className="p-3 rounded-xl bg-blue-50 border border-blue-200 text-blue-800 text-[11px] leading-relaxed">
-              ℹ️ <strong>Thông báo:</strong> Sau khi xác nhận, đề thi sẽ ngay lập tức được xuất bản và hiển thị trong danh sách đề thi của học sinh theo đúng phạm vi đã cài đặt. Thầy/Cô có thể quản lý hoặc gỡ đề bất cứ lúc nào.
+              ℹ️ <strong>Thông báo:</strong>{' '}
+              {editingExamMeta
+                ? 'Thay đổi nội dung & đáp án sẽ được cập nhật trực tiếp vào Kho Đề Thi và giữ nguyên các lớp đã giao.'
+                : 'Sau khi xác nhận, đề thi sẽ được lưu vào Kho Đề Thi. Để học sinh làm bài, thầy/cô vào Kho Đề Thi → bấm "Giao Cho Lớp".'}
             </div>
 
             <div className="flex gap-2 pt-2">
@@ -3408,7 +3181,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                 className="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-xs transition-colors flex items-center justify-center gap-1.5"
               >
                 <CheckCircle2 size={16} />
-                <span>{editingExamMeta ? 'Lưu Thay Đổi Đề Thi' : 'Xác Nhận & Xuất Bản'}</span>
+                <span>{editingExamMeta ? 'Lưu Thay Đổi Đề Thi' : 'Xác Nhận & Lưu Vào Kho'}</span>
               </button>
             </div>
           </div>
@@ -3452,12 +3225,13 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
           isUploadingDocument={isConvertingDocument}
           onPublishExam={async (newExam) => {
             const res = await onPublishExam?.(newExam);
-            setPublishSuccessMessage(`Đã xuất bản đề thi "${newExam.title}" và đồng bộ ảnh lên đám mây thành công!`);
+            setPublishSuccessMessage(`Đã lưu đề thi "${newExam.title}" vào Kho Đề Thi và đồng bộ ảnh lên đám mây thành công!`);
             setCreationMode('manage_exams');
             setTimeout(() => setPublishSuccessMessage(null), 5000);
             return typeof res === 'boolean' ? res : true;
           }}
           onTransferToManualEditor={(questions, meta) => {
+            setEditingExamMeta(null);
             setManualQuestions(questions);
             setManualTitle(meta.title);
             setManualGrade(meta.grade);
@@ -3542,25 +3316,21 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                         {exam.year && <span>· Năm {exam.year}</span>}
                       </div>
 
-                      {/* Thông tin phân phối */}
+                      {/* Thông tin trạng thái giao lớp */}
                       <div className="text-[11px] text-slate-500 flex items-center gap-1.5 flex-wrap pt-0.5">
-                        <span className="font-semibold text-slate-600">Phạm vi giao:</span>
+                        <span className="font-semibold text-slate-600">Trạng thái:</span>
                         {exam.targetClassIds && exam.targetClassIds.length > 0 && exam.distributionType !== 'repository' ? (
                           <span className="px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 font-bold border border-indigo-200">
-                            Giao cho {exam.targetClassIds.length} lớp (
+                            Đã giao cho {exam.targetClassIds.length} nhóm lớp (
                             {classrooms
                               .filter((c) => exam.targetClassIds?.includes(c.id))
                               .map((c) => c.name)
                               .join(', ')}
                             )
                           </span>
-                        ) : exam.distributionType === 'repository' ? (
-                          <span className="px-2 py-0.5 rounded-md bg-purple-50 text-purple-700 font-bold border border-purple-200">
-                            Kho đề riêng (chưa giao lớp)
-                          </span>
                         ) : (
-                          <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 font-bold border border-slate-200">
-                            Chưa gán nhóm lớp
+                          <span className="px-2 py-0.5 rounded-md bg-purple-50 text-purple-700 font-bold border border-purple-200">
+                            Trong Kho Đề Thi (chưa giao cho lớp)
                           </span>
                         )}
                       </div>
@@ -3590,7 +3360,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                                   onAssignExamToClasses(
                                     exam.id,
                                     exam.targetClassIds || [],
-                                    exam.distributionType || 'classroom',
+                                    exam.targetClassIds && exam.targetClassIds.length > 0 ? 'classroom' : 'repository',
                                     exam.maxAttempts,
                                     exam.openTime,
                                     exam.closeTime,
@@ -3733,57 +3503,32 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
               </button>
             </div>
 
-            {/* Phạm vi giao đề */}
-            <div className="space-y-2">
-              <label className="text-xs font-bold text-slate-700 block">Phạm vi giao đề thi:</label>
-              <div className="grid grid-cols-3 gap-2">
-                <button
-                  type="button"
-                  onClick={() => setAssignDistributionType('classroom')}
-                  className={`py-2 px-2.5 rounded-xl border text-xs font-bold transition-all text-center ${
-                    assignDistributionType === 'classroom'
-                      ? 'bg-blue-50 border-blue-600 text-blue-700 shadow-2xs'
-                      : 'border-slate-200 text-slate-600 hover:bg-slate-50'
-                  }`}
-                >
-                  Chỉ nhóm lớp
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setAssignDistributionType('repository')}
-                  className={`py-2 px-2.5 rounded-xl border text-xs font-bold transition-all text-center ${
-                    assignDistributionType === 'repository'
-                      ? 'bg-blue-50 border-blue-600 text-blue-700 shadow-2xs'
-                      : 'border-slate-200 text-slate-600 hover:bg-slate-50'
-                  }`}
-                >
-                  Kho đề cá nhân
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setAssignDistributionType('both')}
-                  className={`py-2 px-2.5 rounded-xl border text-xs font-bold transition-all text-center ${
-                    assignDistributionType === 'both'
-                      ? 'bg-blue-50 border-blue-600 text-blue-700 shadow-2xs'
-                      : 'border-slate-200 text-slate-600 hover:bg-slate-50'
-                  }`}
-                >
-                  Cả hai
-                </button>
-              </div>
+            {/* Thông báo nguyên tắc: Đề từ kho chỉ giao cho các nhóm lớp */}
+            <div className="px-3.5 py-2.5 rounded-xl bg-blue-50 border border-blue-200 text-[11px] text-blue-900 font-semibold">
+              Đề thi từ Kho Đề Thi chỉ được giao trực tiếp cho các nhóm lớp được chọn bên dưới.
             </div>
 
+            {assignError && (
+              <div className="px-3.5 py-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700 font-bold flex items-center gap-2">
+                <AlertTriangle size={15} className="shrink-0" />
+                <span>{assignError}</span>
+              </div>
+            )}
+
             {/* Danh sách các nhóm lớp để tích chọn */}
-            {assignDistributionType !== 'repository' && (
-              <div className="space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <label className="text-xs font-bold text-slate-700">
-                    Chọn nhóm lớp nhận đề thi ({assignTargetClassIds.length}/{classrooms.length}):
-                  </label>
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between">
+                <label className="text-xs font-bold text-slate-700">
+                  Chọn nhóm lớp nhận đề thi ({assignTargetClassIds.length}/{classrooms.length}):
+                </label>
+                {classrooms.length > 0 && (
                   <div className="flex gap-2 text-[11px]">
                     <button
                       type="button"
-                      onClick={() => setAssignTargetClassIds(classrooms.map((c) => c.id))}
+                      onClick={() => {
+                        setAssignError(null);
+                        setAssignTargetClassIds(classrooms.map((c) => c.id));
+                      }}
                       className="text-blue-600 font-bold hover:underline"
                     >
                       Chọn tất cả
@@ -3797,51 +3542,52 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                       Bỏ chọn
                     </button>
                   </div>
-                </div>
-
-                <div className="max-h-48 overflow-y-auto space-y-1.5 p-2 rounded-2xl bg-slate-50 border border-slate-200">
-                  {classrooms.length === 0 ? (
-                    <p className="text-xs text-slate-400 text-center py-4">Chưa có nhóm lớp nào. Vui lòng tạo lớp học trước.</p>
-                  ) : (
-                    classrooms.map((cls) => {
-                      const isChecked = assignTargetClassIds.includes(cls.id);
-                      return (
-                        <label
-                          key={cls.id}
-                          className={`flex items-center justify-between p-2.5 rounded-xl cursor-pointer transition-all border ${
-                            isChecked
-                              ? 'bg-blue-50/70 border-blue-200 text-blue-900'
-                              : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
-                          }`}
-                        >
-                          <div className="flex items-center gap-2.5">
-                            <input
-                              type="checkbox"
-                              checked={isChecked}
-                              onChange={(e) => {
-                                if (e.target.checked) {
-                                  setAssignTargetClassIds((prev) => [...prev, cls.id]);
-                                } else {
-                                  setAssignTargetClassIds((prev) => prev.filter((id) => id !== cls.id));
-                                }
-                              }}
-                              className="w-4 h-4 text-blue-600 rounded border-slate-300 focus:ring-blue-500"
-                            />
-                            <div>
-                              <span className="font-extrabold text-xs block">{cls.name}</span>
-                              <span className="text-[10px] text-slate-400 font-mono">#{cls.code} · Khối {cls.grade}</span>
-                            </div>
-                          </div>
-                          <span className="text-[11px] font-semibold text-slate-500 px-2 py-0.5 rounded-full bg-slate-100">
-                            {cls.studentIds?.length || 0} học sinh
-                          </span>
-                        </label>
-                      );
-                    })
-                  )}
-                </div>
+                )}
               </div>
-            )}
+
+              <div className="max-h-48 overflow-y-auto space-y-1.5 p-2 rounded-2xl bg-slate-50 border border-slate-200">
+                {classrooms.length === 0 ? (
+                  <p className="text-xs text-slate-400 text-center py-4">Chưa có nhóm lớp nào. Vui lòng tạo lớp học trước khi giao đề.</p>
+                ) : (
+                  classrooms.map((cls) => {
+                    const isChecked = assignTargetClassIds.includes(cls.id);
+                    return (
+                      <label
+                        key={cls.id}
+                        className={`flex items-center justify-between p-2.5 rounded-xl cursor-pointer transition-all border ${
+                          isChecked
+                            ? 'bg-blue-50/70 border-blue-200 text-blue-900'
+                            : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5">
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onChange={(e) => {
+                              setAssignError(null);
+                              if (e.target.checked) {
+                                setAssignTargetClassIds((prev) => [...prev, cls.id]);
+                              } else {
+                                setAssignTargetClassIds((prev) => prev.filter((id) => id !== cls.id));
+                              }
+                            }}
+                            className="w-4 h-4 text-blue-600 rounded border-slate-300 focus:ring-blue-500"
+                          />
+                          <div>
+                            <span className="font-extrabold text-xs block">{cls.name}</span>
+                            <span className="text-[10px] text-slate-400 font-mono">#{cls.code} · Khối {cls.grade}</span>
+                          </div>
+                        </div>
+                        <span className="text-[11px] font-semibold text-slate-500 px-2 py-0.5 rounded-full bg-slate-100">
+                          {cls.studentIds?.length || 0} học sinh
+                        </span>
+                      </label>
+                    );
+                  })
+                )}
+              </div>
+            </div>
 
             {/* Cài đặt số lượt làm & thời gian */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
