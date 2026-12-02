@@ -34,6 +34,7 @@ import {
   HelpCircle,
   Megaphone,
   NotebookPen,
+  Trophy,
 } from 'lucide-react';
 import { UserGuideModal } from './common/UserGuideModal';
 
@@ -184,6 +185,17 @@ export const Navbar: React.FC<NavbarProps> = ({
                   Bài Đã Làm
                 </button>
                 <button
+                  onClick={() => onSelectTab('ranking')}
+                  className={`whitespace-nowrap transition-colors py-1 flex items-center gap-1 cursor-pointer ${
+                    currentTab === 'ranking'
+                      ? 'text-amber-600 font-bold border-b-2 border-amber-500'
+                      : 'hover:text-slate-900'
+                  }`}
+                >
+                  <Trophy size={14} className="text-amber-500" />
+                  <span>Xếp Hạng</span>
+                </button>
+                <button
                   onClick={() => onSelectTab('geometry')}
                   className={`whitespace-nowrap transition-colors py-1 flex items-center gap-1 ${
                     currentTab === 'geometry'
@@ -270,6 +282,17 @@ export const Navbar: React.FC<NavbarProps> = ({
                   }`}
                 >
                   Tổng Hợp Điểm Thi
+                </button>
+                <button
+                  onClick={() => onSelectTab('ranking')}
+                  className={`whitespace-nowrap transition-colors py-1 flex items-center gap-1 cursor-pointer ${
+                    currentTab === 'ranking'
+                      ? 'text-amber-600 font-bold border-b-2 border-amber-500'
+                      : 'hover:text-slate-900'
+                  }`}
+                >
+                  <Trophy size={14} className="text-amber-500" />
+                  <span>Xếp Hạng</span>
                 </button>
                 <button
                   onClick={() => onSelectTab('exam_repository')}
@@ -802,6 +825,30 @@ export const Navbar: React.FC<NavbarProps> = ({
                     </button>
 
                     <button
+                      onClick={() => handleMobileTabSelect('ranking')}
+                      className={`w-full p-3 rounded-2xl flex items-center justify-between text-left transition-all ${
+                        currentTab === 'ranking'
+                          ? 'bg-amber-500 text-white font-bold shadow-md shadow-amber-500/20'
+                          : 'bg-slate-50 hover:bg-slate-100 text-slate-800 border border-slate-200'
+                      }`}
+                    >
+                      <div className="flex items-center gap-3">
+                        <div className={`w-9 h-9 rounded-xl flex items-center justify-center ${
+                          currentTab === 'ranking' ? 'bg-white/20 text-white' : 'bg-amber-100 text-amber-600'
+                        }`}>
+                          <Trophy size={18} />
+                        </div>
+                        <div>
+                          <div className="text-xs font-extrabold">Bảng Xếp Hạng Nhóm Lớp</div>
+                          <div className={`text-[10px] ${currentTab === 'ranking' ? 'text-amber-50' : 'text-slate-400'}`}>
+                            Tổng kết điểm số đề &amp; bài học theo từng nhóm lớp
+                          </div>
+                        </div>
+                      </div>
+                      <ChevronRight size={16} className="opacity-60" />
+                    </button>
+
+                    <button
                       onClick={() => handleMobileTabSelect('geometry')}
                       className={`w-full p-3 rounded-2xl flex items-center justify-between text-left transition-all ${
                         currentTab === 'geometry'
@@ -960,6 +1007,30 @@ export const Navbar: React.FC<NavbarProps> = ({
                         <div>
                           <div className="text-xs font-extrabold">Tổng Hợp Điểm Thi</div>
                           <div className="text-[10px] text-slate-400">Bảng điểm thi, xếp loại & phân tích phổ điểm</div>
+                        </div>
+                      </div>
+                      <ChevronRight size={16} className="opacity-60" />
+                    </button>
+
+                    <button
+                      onClick={() => handleMobileTabSelect('ranking')}
+                      className={`w-full p-3 rounded-2xl flex items-center justify-between text-left transition-all ${
+                        currentTab === 'ranking'
+                          ? 'bg-amber-500 text-white font-bold shadow-md'
+                          : 'bg-slate-50 hover:bg-slate-100 text-slate-800 border border-slate-200'
+                      }`}
+                    >
+                      <div className="flex items-center gap-3">
+                        <div className={`w-9 h-9 rounded-xl flex items-center justify-center ${
+                          currentTab === 'ranking' ? 'bg-white/20 text-white' : 'bg-amber-100 text-amber-600'
+                        }`}>
+                          <Trophy size={18} />
+                        </div>
+                        <div>
+                          <div className="text-xs font-extrabold">Bảng Xếp Hạng Nhóm Lớp</div>
+                          <div className={`text-[10px] ${currentTab === 'ranking' ? 'text-amber-50' : 'text-slate-400'}`}>
+                            Tổng kết điểm số đề &amp; bài học theo từng nhóm lớp
+                          </div>
                         </div>
                       </div>
                       <ChevronRight size={16} className="opacity-60" />

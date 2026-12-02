@@ -9,6 +9,8 @@ import {
   ClassroomChatMessage,
   ChatMention,
   AdminBroadcastMessage,
+  StudentExamSubmission,
+  ClassroomRankingConfig,
   BROADCAST_CATEGORY_META,
   resolveBroadcastCategory,
   sortAdminBroadcasts,
@@ -18,6 +20,7 @@ import { dbFetchClassMessages, dbFetchLessons, dbUploadPdfFile, dbSaveExam, dbSa
 import { MathView } from '../MathView';
 import { DeleteConfirmationModal } from '../common/DeleteConfirmationModal';
 import { ClassroomLuckyWheelModal, ClassroomLuckyWheelLogo } from './ClassroomLuckyWheelModal';
+import { ClassroomLeaderboardPanel } from './ClassroomLeaderboardPanel';
 import { isNotificationsEnabled, setNotificationsEnabled } from '../../utils/notificationService';
 import { normalizeSafeHref, renderTextWithLinks } from '../../lib/linkify';
 import {
@@ -102,6 +105,7 @@ import {
   Megaphone,
   Pin,
   ArrowLeft,
+  Trophy,
 } from 'lucide-react';
 
 interface ClassroomManagerViewProps {
@@ -114,9 +118,10 @@ interface ClassroomManagerViewProps {
   examsList: Exam[];
   onUpdateExamsList?: (exams: Exam[]) => void;
   onSaveExam?: (exam: Exam) => void;
-  onSelectExamToTake?: (examId: string) => void;
+  onSelectExamToTake?: (examId: string, classId?: string) => void;
   onViewClassGradebook?: (classId: string) => void;
   allUsers?: UserProfile[];
+  submissions?: StudentExamSubmission[];
   classroomMessages?: Record<string, ClassroomChatMessage[]>;
   onSendChatMessage?: (message: ClassroomChatMessage) => void;
   onToggleReaction?: (messageId: string, emoji: string, classId: string) => void;
@@ -153,6 +158,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
   onSelectExamToTake,
   onViewClassGradebook,
   allUsers = [],
+  submissions = [],
   classroomMessages = {},
   onSendChatMessage,
   onToggleReaction,
@@ -225,7 +231,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
 
   // Khởi tạo selectedClassId trống để khi vào Nhóm Lớp chỉ hiển thị các ô tên nhóm lớp; ấn vào từng ô mới xem chi tiết lớp
   const [selectedClassId, setSelectedClassId] = useState<string>('');
-  const [activeRightTab, setActiveRightTab] = useState<'curriculum' | 'chat' | 'students' | 'approvals'>('curriculum');
+  const [activeRightTab, setActiveRightTab] = useState<'curriculum' | 'chat' | 'students' | 'ranking' | 'approvals'>('curriculum');
   const [approvalActionSuccess, setApprovalActionSuccess] = useState<string | null>(null);
   const [localLessons, setLocalLessons] = useState<ClassroomLesson[]>(classroomLessons || []);
   const [showAddLessonModal, setShowAddLessonModal] = useState<boolean>(false);
@@ -2630,7 +2636,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                                             document.documentElement.requestFullscreen().catch(() => {});
                                           }
                                         } catch (e) {}
-                                        onSelectExamToTake(examId);
+                                        onSelectExamToTake(examId, currentClass.id);
                                       }}
                                       className="px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-[11px] shadow-xs whitespace-nowrap"
                                     >
@@ -2641,7 +2647,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                                     <div className="flex items-center gap-1.5">
                                       {onSelectExamToTake && (
                                         <button
-                                          onClick={() => onSelectExamToTake(examId)}
+                                          onClick={() => onSelectExamToTake(examId, currentClass.id)}
                                           className="px-3 py-1.5 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold text-[11px] whitespace-nowrap"
                                         >
                                           Xem Đề
@@ -2744,6 +2750,19 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                 >
                   <Users size={15} />
                   <span>Học Sinh ({enrolledStudents.length})</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveRightTab('ranking')}
+                  className={`px-3 sm:px-4 py-2 rounded-xl font-bold text-xs flex items-center gap-1.5 transition-all cursor-pointer ${
+                    activeRightTab === 'ranking'
+                      ? 'bg-amber-500 text-white shadow-xs'
+                      : 'bg-white text-slate-600 hover:text-slate-900 border border-slate-200'
+                  }`}
+                >
+                  <Trophy size={15} className={activeRightTab === 'ranking' ? 'text-white' : 'text-amber-500'} />
+                  <span>Xếp Hạng</span>
                 </button>
 
                 {userRole === 'teacher' && (
@@ -3766,6 +3785,32 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                     </p>
                   </div>
                 )}
+              </div>
+            )}
+
+            {/* TAB 2B: BẢNG XẾP HẠNG NHÓM LỚP (ĐIỂM TỔNG KẾT TỪ SỐ ĐỀ & SỐ BÀI HỌC) */}
+            {activeRightTab === 'ranking' && currentClass && (
+              <div className="p-4 sm:p-6 flex-1 animate-in fade-in duration-150">
+                <ClassroomLeaderboardPanel
+                  classroom={currentClass}
+                  allUsers={allUsers}
+                  examsList={examsList}
+                  classroomLessons={localLessons}
+                  submissions={submissions}
+                  currentUserId={currentUserId}
+                  currentUserEmail={currentUserEmail}
+                  userRole={userRole}
+                  onSaveRankingConfig={
+                    userRole === 'teacher'
+                      ? async (classId: string, config: ClassroomRankingConfig) => {
+                          const updated = classrooms.map((c) =>
+                            c.id === classId ? { ...c, rankingConfig: config } : c
+                          );
+                          onUpdateClassrooms(updated);
+                        }
+                      : undefined
+                  }
+                />
               </div>
             )}
 

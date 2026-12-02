@@ -10,6 +10,7 @@ import {
   CheatLog,
   Exam,
   Classroom,
+  ClassroomRankingConfig,
   StudentExamSubmission,
   ClassroomLesson,
   ClassroomChatMessage,
@@ -83,6 +84,9 @@ const UserProfileView = lazy(() =>
 );
 const ClassroomManagerView = lazy(() =>
   import('./components/classroom/ClassroomManagerView').then((m) => ({ default: m.ClassroomManagerView }))
+);
+const ClassroomRankingView = lazy(() =>
+  import('./components/classroom/ClassroomRankingView').then((m) => ({ default: m.ClassroomRankingView }))
 );
 const TeacherPortalView = lazy(() =>
   import('./components/teacher/TeacherPortalView').then((m) => ({ default: m.TeacherPortalView }))
@@ -285,6 +289,7 @@ export default function App() {
     }
   });
   const [activeExamId, setActiveExamId] = useState<string>('');
+  const [activeExamClassId, setActiveExamClassId] = useState<string>('');
   const [pendingExamForNotes, setPendingExamForNotes] = useState<{
     exam: Exam;
     nonce: number;
@@ -1251,7 +1256,7 @@ export default function App() {
         setCurrentTab('admin_dashboard');
       }
     } else if (userRole === 'teacher') {
-      const baseTeacherTabs = ['classroom', 'teacher_gradebook', 'teacher_portal', 'exam_repository', 'notes', 'profile', 'exam'];
+      const baseTeacherTabs = ['classroom', 'teacher_gradebook', 'ranking', 'teacher_portal', 'exam_repository', 'notes', 'profile', 'exam'];
       const isAllowedBase = baseTeacherTabs.includes(currentTab);
       const isAllowedSubject =
         ['geometry', 'physics_sim', 'chemistry_lab'].includes(currentTab) &&
@@ -1260,7 +1265,7 @@ export default function App() {
         setCurrentTab('classroom');
       }
     } else if (userRole === 'student') {
-      const allowedStudentTabs = ['classroom', 'student_history', 'geometry', 'physics_sim', 'chemistry_lab', 'notes', 'profile', 'exam'];
+      const allowedStudentTabs = ['classroom', 'student_history', 'ranking', 'geometry', 'physics_sim', 'chemistry_lab', 'notes', 'profile', 'exam'];
       if (!allowedStudentTabs.includes(currentTab)) {
         setCurrentTab('classroom');
       }
@@ -1508,6 +1513,13 @@ export default function App() {
   const handleUpdateClassrooms = (updated: Classroom[]) => {
     setClassrooms(updated);
     dbSaveClassrooms(updated).catch(console.error);
+  };
+
+  const handleSaveClassroomRankingConfig = async (classId: string, config: ClassroomRankingConfig) => {
+    const updated = classrooms.map((c) =>
+      c.id === classId ? { ...c, rankingConfig: config } : c
+    );
+    handleUpdateClassrooms(updated);
   };
 
   // Cập nhật bài học đồng bộ lên Server & Firestore
@@ -2146,14 +2158,16 @@ export default function App() {
             onUpdateClassrooms={handleUpdateClassrooms}
             examsList={visibleTeacherExams}
             onSaveExam={handleSaveSingleExam}
-            onSelectExamToTake={(examId) => {
+            onSelectExamToTake={(examId, classId) => {
               setActiveExamId(examId);
+              setActiveExamClassId(classId || '');
               setCurrentTab('exam');
             }}
             onViewClassGradebook={() => {
               setCurrentTab('teacher_gradebook');
             }}
             allUsers={allUsers}
+            submissions={submissions}
             classroomMessages={classroomMessages}
             onSendChatMessage={handleSendChatMessage}
             onDeleteChatMessage={handleDeleteChatMessage}
@@ -2167,6 +2181,23 @@ export default function App() {
             resetGridNonce={classroomResetNonce}
             adminBroadcasts={visibleBroadcastsForUser}
             onDismissBroadcast={handleDismissBroadcastForUser}
+          />
+        );
+      }
+
+      if (currentTab === 'ranking') {
+        return (
+          <ClassroomRankingView
+            userRole={userRole}
+            currentUserId={userProfile.id}
+            currentUserEmail={userProfile.email}
+            classrooms={visibleClassrooms}
+            allUsers={allUsers}
+            examsList={visibleTeacherExams}
+            classroomLessons={classroomLessons}
+            submissions={submissions}
+            onSaveRankingConfig={handleSaveClassroomRankingConfig}
+            onNavigateToClassroom={() => setCurrentTab('classroom')}
           />
         );
       }
@@ -2270,11 +2301,13 @@ export default function App() {
             onUpdateClassrooms={handleUpdateClassrooms}
             examsList={examsList}
             onUpdateExamsList={handleUpdateExamsList}
-            onSelectExamToTake={(examId) => {
+            onSelectExamToTake={(examId, classId) => {
               setActiveExamId(examId);
+              setActiveExamClassId(classId || '');
               setCurrentTab('exam');
             }}
             allUsers={allUsers}
+            submissions={submissions}
             classroomMessages={classroomMessages}
             onSendChatMessage={handleSendChatMessage}
             onDeleteChatMessage={handleDeleteChatMessage}
@@ -2304,6 +2337,20 @@ export default function App() {
             onOpenExamHub={() => setCurrentTab('classroom')}
           />
         );
+      case 'ranking':
+        return (
+          <ClassroomRankingView
+            userRole={userRole}
+            currentUserId={userProfile.id}
+            currentUserEmail={userProfile.email}
+            classrooms={visibleClassrooms}
+            allUsers={allUsers}
+            examsList={examsList}
+            classroomLessons={classroomLessons}
+            submissions={submissions}
+            onNavigateToClassroom={() => setCurrentTab('classroom')}
+          />
+        );
       case 'exam':
         return (
           <ExamEngineView
@@ -2316,6 +2363,7 @@ export default function App() {
             onExitExam={() => setCurrentTab('classroom')}
             studentProfile={{ id: userProfile.id, name: userProfile.name, email: userProfile.email }}
             defaultClassId={
+              activeExamClassId ||
               visibleClassrooms.find((c) => c.studentIds?.includes(userProfile.id))?.id ||
               visibleClassrooms[0]?.id ||
               'general'
@@ -2335,11 +2383,13 @@ export default function App() {
             onUpdateClassrooms={handleUpdateClassrooms}
             examsList={examsList}
             onUpdateExamsList={handleUpdateExamsList}
-            onSelectExamToTake={(examId) => {
+            onSelectExamToTake={(examId, classId) => {
               setActiveExamId(examId);
+              setActiveExamClassId(classId || '');
               setCurrentTab('exam');
             }}
             allUsers={allUsers}
+            submissions={submissions}
             classroomMessages={classroomMessages}
             onSendChatMessage={handleSendChatMessage}
             onDeleteChatMessage={handleDeleteChatMessage}

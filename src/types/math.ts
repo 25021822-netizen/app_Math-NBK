@@ -237,6 +237,11 @@ export interface CheatLog {
   actionTaken: 'warning_1' | 'warning_2' | 'auto_submitted_disqualified';
 }
 
+export interface ClassroomRankingConfig {
+  pointsPerExam: number;
+  pointsPerLesson: number;
+}
+
 export interface Classroom {
   id: string;
   name: string;
@@ -249,6 +254,7 @@ export interface Classroom {
   requiresApproval?: boolean; // Chế độ duyệt thành viên
   visibility?: 'public' | 'private'; // 'public': Nhóm lớp công khai, 'private': Nhóm lớp cá nhân (chỉ thành viên trong nhóm mới nhìn thấy)
   assignedExamIds: string[];
+  rankingConfig?: ClassroomRankingConfig;
   createdAt: string;
   description?: string;
 }

@@ -39,7 +39,8 @@
         "grade": { "type": "number" },
         "teacherId": { "type": "string" },
         "teacherName": { "type": "string" },
-        "visibility": { "type": "string", "enum": ["public", "private"] }
+        "visibility": { "type": "string", "enum": ["public", "private"] },
+        "rankingConfig": { "type": "object", "description": "Scoring weights per exam and per lesson for classroom ranking" }
       },
       "required": ["id", "name", "code", "teacherId"]
     },
