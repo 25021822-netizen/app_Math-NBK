@@ -1266,7 +1266,7 @@ export default function App() {
         setCurrentTab('classroom');
       }
     } else if (userRole === 'student') {
-      const allowedStudentTabs = ['classroom', 'student_history', 'ranking', 'geometry', 'physics_sim', 'chemistry_lab', 'notes', 'profile', 'exam'];
+      const allowedStudentTabs = ['classroom', 'student_history', 'geometry', 'physics_sim', 'chemistry_lab', 'notes', 'profile', 'exam'];
       if (!allowedStudentTabs.includes(currentTab)) {
         setCurrentTab('classroom');
       }
@@ -2377,20 +2377,6 @@ export default function App() {
               setCurrentTab('exam');
             }}
             onOpenExamHub={() => setCurrentTab('classroom')}
-          />
-        );
-      case 'ranking':
-        return (
-          <ClassroomRankingView
-            userRole={userRole}
-            currentUserId={userProfile.id}
-            currentUserEmail={userProfile.email}
-            classrooms={visibleClassrooms}
-            allUsers={allUsers}
-            examsList={examsList}
-            classroomLessons={classroomLessons}
-            submissions={submissions}
-            onNavigateToClassroom={() => setCurrentTab('classroom')}
           />
         );
       case 'exam':
