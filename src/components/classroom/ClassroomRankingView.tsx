@@ -32,6 +32,12 @@ interface ClassroomRankingViewProps {
   classroomLessons: ClassroomLesson[];
   submissions: StudentExamSubmission[];
   onSaveRankingConfig?: (classId: string, config: ClassroomRankingConfig) => Promise<void> | void;
+  onAdjustStudentBonusPoints?: (
+    classId: string,
+    student: { id: string; name: string },
+    delta: number,
+    note?: string
+  ) => Promise<void> | void;
   onNavigateToClassroom?: () => void;
 }
 
@@ -45,6 +51,7 @@ export const ClassroomRankingView: React.FC<ClassroomRankingViewProps> = ({
   classroomLessons,
   submissions,
   onSaveRankingConfig,
+  onAdjustStudentBonusPoints,
   onNavigateToClassroom,
 }) => {
   const [searchClass, setSearchClass] = useState('');
@@ -86,15 +93,17 @@ export const ClassroomRankingView: React.FC<ClassroomRankingViewProps> = ({
   }, [relevantClassrooms, gradeFilter, searchClass]);
 
   const classSummaries = useMemo(() => {
+    const isTeacherOrAdmin = userRole === 'teacher' || userRole === 'admin';
     return filteredClassrooms.map((cls) =>
       computeClassroomRanking(cls, {
         allUsers,
         examsList,
         classroomLessons,
         submissions,
+        isTeacherOrAdmin,
       })
     );
-  }, [filteredClassrooms, allUsers, examsList, classroomLessons, submissions]);
+  }, [filteredClassrooms, allUsers, examsList, classroomLessons, submissions, userRole]);
 
   const studentOverallSummary = useMemo(() => {
     if (userRole !== 'student') return null;
@@ -151,7 +160,7 @@ export const ClassroomRankingView: React.FC<ClassroomRankingViewProps> = ({
                 Bảng Xếp Hạng Theo Nhóm Lớp
               </h1>
               <p className="text-xs text-slate-500 font-medium">
-                Tổng kết điểm dựa trên số lượng đề thi đã làm và số lượng bài học đã học trong từng nhóm lớp.
+                Tổng kết điểm dựa trên số đề thi đã làm (tính 1 lần đầu, điểm cao cộng nhiều), số bài học đã học và điểm giáo viên cộng trong từng nhóm lớp.
               </p>
             </div>
           </div>
@@ -342,6 +351,17 @@ export const ClassroomRankingView: React.FC<ClassroomRankingViewProps> = ({
                       currentUserEmail={currentUserEmail}
                       userRole={userRole}
                       onSaveRankingConfig={onSaveRankingConfig}
+                      onAdjustStudentBonusPoints={
+                        onAdjustStudentBonusPoints &&
+                        (userRole === 'admin' ||
+                          (userRole === 'teacher' &&
+                            Boolean(
+                              lowerCurId &&
+                                (cls.teacherId || '').trim().toLowerCase() === lowerCurId
+                            )))
+                          ? onAdjustStudentBonusPoints
+                          : undefined
+                      }
                     />
                   </div>
                 )}

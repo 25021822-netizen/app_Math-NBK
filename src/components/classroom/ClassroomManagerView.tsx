@@ -21,6 +21,7 @@ import { MathView } from '../MathView';
 import { DeleteConfirmationModal } from '../common/DeleteConfirmationModal';
 import { ClassroomLuckyWheelModal, ClassroomLuckyWheelLogo } from './ClassroomLuckyWheelModal';
 import { ClassroomLeaderboardPanel } from './ClassroomLeaderboardPanel';
+import { applyStudentBonusPointDelta } from '../../utils/classroomRanking';
 import { isNotificationsEnabled, setNotificationsEnabled } from '../../utils/notificationService';
 import { normalizeSafeHref, renderTextWithLinks } from '../../lib/linkify';
 import {
@@ -3801,10 +3802,33 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                   currentUserEmail={currentUserEmail}
                   userRole={userRole}
                   onSaveRankingConfig={
-                    userRole === 'teacher'
+                    userRole === 'teacher' || userRole === 'admin'
                       ? async (classId: string, config: ClassroomRankingConfig) => {
                           const updated = classrooms.map((c) =>
                             c.id === classId ? { ...c, rankingConfig: config } : c
+                          );
+                          onUpdateClassrooms(updated);
+                        }
+                      : undefined
+                  }
+                  onAdjustStudentBonusPoints={
+                    userRole === 'admin' ||
+                    (userRole === 'teacher' &&
+                      Boolean((currentUserId || '').trim()) &&
+                      (currentClass.teacherId || '').trim().toLowerCase() ===
+                        (currentUserId || '').trim().toLowerCase())
+                      ? async (classId, student, delta, note) => {
+                          const updated = classrooms.map((c) =>
+                            c.id === classId
+                              ? applyStudentBonusPointDelta(c, {
+                                  studentId: student.id,
+                                  studentName: student.name,
+                                  delta,
+                                  note,
+                                  awardedBy: currentUserName || 'Giáo viên',
+                                  allUsers,
+                                })
+                              : c
                           );
                           onUpdateClassrooms(updated);
                         }

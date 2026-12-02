@@ -40,7 +40,9 @@
         "teacherId": { "type": "string" },
         "teacherName": { "type": "string" },
         "visibility": { "type": "string", "enum": ["public", "private"] },
-        "rankingConfig": { "type": "object", "description": "Scoring weights per exam and per lesson for classroom ranking" }
+        "rankingConfig": { "type": "object", "description": "Scoring weights per exam and per lesson for classroom ranking" },
+        "bonusPointsByStudent": { "type": "object", "description": "Map of normalized studentId to bonus points awarded by teacher in the classroom" },
+        "bonusPointLogs": { "type": "array", "description": "Recent teacher bonus point award logs for the classroom" }
       },
       "required": ["id", "name", "code", "teacherId"]
     },

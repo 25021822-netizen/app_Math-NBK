@@ -240,6 +240,17 @@ export interface CheatLog {
 export interface ClassroomRankingConfig {
   pointsPerExam: number;
   pointsPerLesson: number;
+  examScoreBonusMax?: number;
+}
+
+export interface ClassroomBonusPointLog {
+  id: string;
+  studentId: string;
+  studentName: string;
+  delta: number;
+  note?: string;
+  awardedBy: string;
+  createdAt: string;
 }
 
 export interface Classroom {
@@ -255,6 +266,8 @@ export interface Classroom {
   visibility?: 'public' | 'private'; // 'public': Nhóm lớp công khai, 'private': Nhóm lớp cá nhân (chỉ thành viên trong nhóm mới nhìn thấy)
   assignedExamIds: string[];
   rankingConfig?: ClassroomRankingConfig;
+  bonusPointsByStudent?: Record<string, number>;
+  bonusPointLogs?: ClassroomBonusPointLog[];
   createdAt: string;
   description?: string;
 }

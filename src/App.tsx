@@ -32,6 +32,7 @@ import {
   getExamScaleInfo,
   regradeSubmissionForExam,
 } from './lib/scoringEngine';
+import { applyStudentBonusPointDelta } from './utils/classroomRanking';
 import { pickPreferredImageUrl } from './services/examImageService';
 import {
   fetchDbState,
@@ -1522,6 +1523,30 @@ export default function App() {
     handleUpdateClassrooms(updated);
   };
 
+  const handleAdjustStudentBonusPoints = async (
+    classId: string,
+    student: { id: string; name: string },
+    delta: number,
+    note?: string
+  ) => {
+    if (userProfile.role !== 'teacher' && userProfile.role !== 'admin') return;
+    if (userProfile.role === 'teacher' && !teacherOwnedClassIdSet.has(classId)) return;
+
+    const updated = classrooms.map((c) =>
+      c.id === classId
+        ? applyStudentBonusPointDelta(c, {
+            studentId: student.id,
+            studentName: student.name,
+            delta,
+            note,
+            awardedBy: userProfile.name || 'Giáo viên',
+            allUsers,
+          })
+        : c
+    );
+    handleUpdateClassrooms(updated);
+  };
+
   // Cập nhật bài học đồng bộ lên Server & Firestore
   const handleUpdateLessons = (updated: ClassroomLesson[]) => {
     setClassroomLessons(updated);
@@ -1993,34 +2018,50 @@ export default function App() {
     return regradedCount;
   };
 
-  // Xử lý nộp bài thi của học sinh: tự động ghi nhận vào submissions & cộng XP & phát thông báo kết quả & sync DB
+  // Xử lý nộp bài thi của học sinh: tự động ghi nhận vào submissions & cộng XP (chỉ cộng 1 lần duy nhất cho lần làm đầu tiên mỗi đề) & phát thông báo kết quả & sync DB
   const handleAddSubmission = (submission: StudentExamSubmission) => {
+    const normStudentId = (submission.studentId || '').trim().toLowerCase();
+    const normStudentEmail = (submission.studentEmail || '').trim().toLowerCase();
+    const isFirstAttemptForExam = !submissionsRef.current.some((s) => {
+      if (s.examId !== submission.examId) return false;
+      const sid = (s.studentId || '').trim().toLowerCase();
+      const semail = (s.studentEmail || '').trim().toLowerCase();
+      return (
+        (normStudentId && (sid === normStudentId || semail === normStudentId)) ||
+        (normStudentEmail && (sid === normStudentEmail || semail === normStudentEmail))
+      );
+    });
+
+    submissionsRef.current = [submission, ...submissionsRef.current];
     setSubmissions((prev) => [submission, ...prev]);
     dbSaveSubmission(submission).catch(console.error);
 
-    const currUser = userProfileRef.current;
-    const updatedUser: UserProfile = {
-      ...currUser,
-      xp: currUser.xp + Math.round(submission.score * 15),
-      streakDays: currUser.streakDays + 1,
-    };
-    setUserProfile(updatedUser);
-    setAllUsers((all) => all.map((u) => (u.id === updatedUser.id ? { ...u, ...updatedUser } : u)));
-    if (updatedUser.role !== 'admin') {
-      try {
-        if (rememberSessionRef.current) {
-          localStorage.setItem('math_nbk_auth_user', JSON.stringify(updatedUser));
-        } else {
-          sessionStorage.setItem('math_nbk_auth_session', JSON.stringify(updatedUser));
-        }
-      } catch {}
+    if (isFirstAttemptForExam) {
+      const currUser = userProfileRef.current;
+      const updatedUser: UserProfile = {
+        ...currUser,
+        xp: currUser.xp + Math.round(submission.score * 15),
+        streakDays: currUser.streakDays + 1,
+      };
+      setUserProfile(updatedUser);
+      setAllUsers((all) => all.map((u) => (u.id === updatedUser.id ? { ...u, ...updatedUser } : u)));
+      if (updatedUser.role !== 'admin') {
+        try {
+          if (rememberSessionRef.current) {
+            localStorage.setItem('math_nbk_auth_user', JSON.stringify(updatedUser));
+          } else {
+            sessionStorage.setItem('math_nbk_auth_session', JSON.stringify(updatedUser));
+          }
+        } catch {}
+      }
+      dbUpdateUser(updatedUser).catch(console.error);
     }
-    dbUpdateUser(updatedUser).catch(console.error);
 
     // Kích hoạt thông báo đẩy điểm thi hoặc xác nhận đã nộp bài (tôn trọng scoreVisibility của giáo viên)
     const targetExam = examsListRef.current.find((e) => e.id === submission.examId);
     const canViewScore = targetExam ? canStudentViewExamScore(targetExam) : true;
     const answersCount = Object.keys(submission.answers || {}).length;
+    const repeatNote = !isFirstAttemptForExam ? ' (Lần làm lại: điểm xếp hạng chỉ tính ở lần làm đầu tiên)' : '';
 
     if (canViewScore) {
       const examScale = getExamScaleInfo(targetExam, submission.score);
@@ -2031,7 +2072,7 @@ export default function App() {
           rankInfo.key === 'excellent'
             ? 'Thành tích xuất sắc! 🎉'
             : 'Đã lưu học bạ. Nhấn để xem chi tiết lời giải.'
-        }`,
+        }${repeatNote}`,
         type: 'exam_graded',
         targetTab: 'student_history',
         examId: submission.examId,
@@ -2043,7 +2084,7 @@ export default function App() {
           targetExam?.scoreVisibility === 'after_close'
             ? 'Điểm sẽ được công bố sau khi kết thúc đợt thi.'
             : 'Giáo viên đang ẩn điểm cho đề thi này.'
-        }`,
+        }${repeatNote}`,
         type: 'exam_graded',
         targetTab: 'student_history',
         examId: submission.examId,
@@ -2197,6 +2238,7 @@ export default function App() {
             classroomLessons={classroomLessons}
             submissions={submissions}
             onSaveRankingConfig={handleSaveClassroomRankingConfig}
+            onAdjustStudentBonusPoints={handleAdjustStudentBonusPoints}
             onNavigateToClassroom={() => setCurrentTab('classroom')}
           />
         );

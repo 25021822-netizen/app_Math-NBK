@@ -1,15 +1,25 @@
 import {
   Classroom,
+  ClassroomBonusPointLog,
   ClassroomLesson,
   ClassroomRankingConfig,
   Exam,
   StudentExamSubmission,
   UserProfile,
+  canStudentViewExamScore,
 } from '../types/math';
+import { getSubmissionScalePoints } from '../lib/scoringEngine';
 import { compareVietnamesePersonNames } from './sortUtils';
 
 export const DEFAULT_POINTS_PER_EXAM = 50;
+export const DEFAULT_EXAM_SCORE_BONUS_MAX = 50;
 export const DEFAULT_POINTS_PER_LESSON = 25;
+
+export interface ResolvedClassroomRankingConfig {
+  pointsPerExam: number;
+  examScoreBonusMax: number;
+  pointsPerLesson: number;
+}
 
 export interface StudentClassroomRankEntry {
   rank: number;
@@ -22,22 +32,29 @@ export interface StudentClassroomRankEntry {
   submissionAttemptsCount: number;
   lessonsCompletedCount: number;
   totalClassLessons: number;
+  examBasePoints: number;
+  examScoreBonusPoints: number;
   examPoints: number;
   lessonPoints: number;
+  teacherBonusPoints: number;
   totalPoints: number;
+  averageVisibleScore10: number | null;
 }
 
 export interface ClassroomRankingSummary {
   classroom: Classroom;
-  config: ClassroomRankingConfig;
+  config: ResolvedClassroomRankingConfig;
   totalAssignedExams: number;
   totalClassLessons: number;
   entries: StudentClassroomRankEntry[];
   topEntry: StudentClassroomRankEntry | null;
 }
 
-export function getClassroomRankingConfig(cls?: Classroom | null): ClassroomRankingConfig {
+export function getClassroomRankingConfig(
+  cls?: Classroom | null
+): ResolvedClassroomRankingConfig {
   const rawExam = cls?.rankingConfig?.pointsPerExam;
+  const rawBonus = cls?.rankingConfig?.examScoreBonusMax;
   const rawLesson = cls?.rankingConfig?.pointsPerLesson;
 
   const pointsPerExam =
@@ -45,12 +62,37 @@ export function getClassroomRankingConfig(cls?: Classroom | null): ClassroomRank
       ? Math.min(10000, Math.round(rawExam))
       : DEFAULT_POINTS_PER_EXAM;
 
+  const examScoreBonusMax =
+    typeof rawBonus === 'number' && Number.isFinite(rawBonus) && rawBonus >= 0
+      ? Math.min(10000, Math.round(rawBonus))
+      : DEFAULT_EXAM_SCORE_BONUS_MAX;
+
   const pointsPerLesson =
     typeof rawLesson === 'number' && Number.isFinite(rawLesson) && rawLesson >= 0
       ? Math.min(10000, Math.round(rawLesson))
       : DEFAULT_POINTS_PER_LESSON;
 
-  return { pointsPerExam, pointsPerLesson };
+  return { pointsPerExam, examScoreBonusMax, pointsPerLesson };
+}
+
+export function normalizeRankingConfigForSave(
+  config: ClassroomRankingConfig
+): ResolvedClassroomRankingConfig {
+  return {
+    pointsPerExam: Math.max(0, Math.min(10000, Math.round(Number(config.pointsPerExam) || 0))),
+    examScoreBonusMax: Math.max(
+      0,
+      Math.min(
+        10000,
+        Math.round(
+          config.examScoreBonusMax !== undefined
+            ? Number(config.examScoreBonusMax) || 0
+            : DEFAULT_EXAM_SCORE_BONUS_MAX
+        )
+      )
+    ),
+    pointsPerLesson: Math.max(0, Math.min(10000, Math.round(Number(config.pointsPerLesson) || 0))),
+  };
 }
 
 export function getClassroomAssignedExamIds(cls: Classroom, examsList: Exam[]): string[] {
@@ -92,6 +134,94 @@ export function getClassroomLessonsList(
   return Array.from(uniqueMap.values());
 }
 
+function getSubmissionTimestampMs(submittedAt?: string): number {
+  if (!submittedAt) return Number.MAX_SAFE_INTEGER;
+  const parsed = new Date(submittedAt).getTime();
+  return Number.isFinite(parsed) ? parsed : Number.MAX_SAFE_INTEGER;
+}
+
+export function resolveStudentTeacherBonusPoints(
+  cls: Classroom,
+  identities: Set<string>
+): number {
+  const bonusMap = cls.bonusPointsByStudent;
+  if (!bonusMap || typeof bonusMap !== 'object') return 0;
+
+  let total = 0;
+  for (const [key, val] of Object.entries(bonusMap)) {
+    if (identities.has(key.trim().toLowerCase())) {
+      const num = Number(val);
+      if (Number.isFinite(num)) {
+        total += Math.round(num);
+      }
+    }
+  }
+  return total;
+}
+
+export function applyStudentBonusPointDelta(
+  cls: Classroom,
+  params: {
+    studentId: string;
+    studentName: string;
+    delta: number;
+    note?: string;
+    awardedBy: string;
+    allUsers?: UserProfile[];
+  }
+): Classroom {
+  const roundedDelta = Math.round(Number(params.delta));
+  if (!Number.isFinite(roundedDelta) || roundedDelta === 0) return cls;
+
+  const canonicalKey = params.studentId.trim().toLowerCase();
+  if (!canonicalKey) return cls;
+
+  const matchedUser = params.allUsers?.find(
+    (u) =>
+      (u.id || '').trim().toLowerCase() === canonicalKey ||
+      (u.email || '').trim().toLowerCase() === canonicalKey
+  );
+  const aliasKeys = new Set<string>([canonicalKey]);
+  if (matchedUser?.id) aliasKeys.add(matchedUser.id.trim().toLowerCase());
+  if (matchedUser?.email) aliasKeys.add(matchedUser.email.trim().toLowerCase());
+
+  const existingMap: Record<string, number> = { ...(cls.bonusPointsByStudent || {}) };
+  let currentPoints = 0;
+  for (const [k, v] of Object.entries(existingMap)) {
+    if (aliasKeys.has(k.trim().toLowerCase())) {
+      const num = Number(v);
+      if (Number.isFinite(num)) {
+        currentPoints += Math.round(num);
+      }
+      delete existingMap[k];
+    }
+  }
+
+  const nextPoints = currentPoints + roundedDelta;
+  if (nextPoints !== 0) {
+    existingMap[canonicalKey] = nextPoints;
+  }
+
+  const trimmedNote = params.note?.trim().slice(0, 140);
+  const newLog: ClassroomBonusPointLog = {
+    id: `bonus_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    studentId: params.studentId,
+    studentName: params.studentName,
+    delta: roundedDelta,
+    ...(trimmedNote ? { note: trimmedNote } : {}),
+    awardedBy: params.awardedBy || 'Giáo viên',
+    createdAt: new Date().toISOString(),
+  };
+
+  const nextLogs = [newLog, ...(cls.bonusPointLogs || [])].slice(0, 150);
+
+  return {
+    ...cls,
+    bonusPointsByStudent: existingMap,
+    bonusPointLogs: nextLogs,
+  };
+}
+
 export function computeClassroomRanking(
   cls: Classroom,
   options: {
@@ -99,9 +229,10 @@ export function computeClassroomRanking(
     examsList: Exam[];
     classroomLessons: ClassroomLesson[];
     submissions: StudentExamSubmission[];
+    isTeacherOrAdmin?: boolean;
   }
 ): ClassroomRankingSummary {
-  const { allUsers, examsList, classroomLessons, submissions } = options;
+  const { allUsers, examsList, classroomLessons, submissions, isTeacherOrAdmin = false } = options;
   const config = getClassroomRankingConfig(cls);
 
   const examById = new Map<string, Exam>();
@@ -168,8 +299,11 @@ export function computeClassroomRanking(
       }
     });
 
-    // 2. Đếm số lượng đề thi (duy nhất) thuộc lớp mà học sinh đã nộp bài
-    const completedExamIds = new Set<string>();
+    // 2. Mỗi đề thi CHỈ ĐƯỢC CỘNG ĐIỂM 1 LẦN DUY NHẤT (lấy theo lần nộp đầu tiên của đề đó)
+    const firstAttemptByExamId = new Map<
+      string,
+      { submittedAtMs: number; ratio: number; canViewScore: boolean }
+    >();
     let submissionAttemptsCount = 0;
 
     submissions.forEach((sub) => {
@@ -192,13 +326,45 @@ export function computeClassroomRanking(
       if (!belongsToClass) return;
 
       submissionAttemptsCount += 1;
-      completedExamIds.add(sub.examId);
+
+      const scale = getSubmissionScalePoints(sub, examsList);
+      const rawScore = Number.isFinite(Number(sub.score)) ? Number(sub.score) : 0;
+      const ratio = scale > 0 ? Math.max(0, Math.min(1, rawScore / scale)) : 0;
+      const subTimeMs = getSubmissionTimestampMs(sub.submittedAt);
+      const canViewScore = isTeacherOrAdmin || !examObj || canStudentViewExamScore(examObj);
+
+      const prevFirst = firstAttemptByExamId.get(sub.examId);
+      if (!prevFirst || subTimeMs < prevFirst.submittedAtMs) {
+        firstAttemptByExamId.set(sub.examId, {
+          submittedAtMs: subTimeMs,
+          ratio,
+          canViewScore,
+        });
+      }
     });
 
-    const examsCompletedCount = completedExamIds.size;
-    const examPoints = examsCompletedCount * config.pointsPerExam;
+    const examsCompletedCount = firstAttemptByExamId.size;
+    const examBasePoints = examsCompletedCount * config.pointsPerExam;
+
+    let examScoreBonusPoints = 0;
+    let visibleScoreSum = 0;
+    let visibleScoreCount = 0;
+
+    firstAttemptByExamId.forEach((attempt) => {
+      examScoreBonusPoints += Math.round(attempt.ratio * config.examScoreBonusMax);
+      if (attempt.canViewScore) {
+        visibleScoreSum += attempt.ratio;
+        visibleScoreCount += 1;
+      }
+    });
+
+    const examPoints = examBasePoints + examScoreBonusPoints;
     const lessonPoints = lessonsCompletedCount * config.pointsPerLesson;
-    const totalPoints = examPoints + lessonPoints;
+    const teacherBonusPoints = resolveStudentTeacherBonusPoints(cls, st.identities);
+    const totalPoints = examPoints + lessonPoints + teacherBonusPoints;
+
+    const averageVisibleScore10 =
+      visibleScoreCount > 0 ? Number(((visibleScoreSum / visibleScoreCount) * 10).toFixed(2)) : null;
 
     return {
       rank: 0,
@@ -211,33 +377,45 @@ export function computeClassroomRanking(
       submissionAttemptsCount,
       lessonsCompletedCount,
       totalClassLessons: classLessons.length,
+      examBasePoints,
+      examScoreBonusPoints,
       examPoints,
       lessonPoints,
+      teacherBonusPoints,
       totalPoints,
+      averageVisibleScore10,
     };
   });
 
-  // Sắp xếp theo tổng điểm giảm dần -> số đề giảm dần -> số bài học giảm dần -> tên A-Z
+  // Sắp xếp theo tổng điểm giảm dần -> điểm thưởng bài thi -> số đề -> số bài học -> điểm GV cộng -> tên A-Z
   rawEntries.sort((a, b) => {
     if (b.totalPoints !== a.totalPoints) return b.totalPoints - a.totalPoints;
+    if (b.examScoreBonusPoints !== a.examScoreBonusPoints) {
+      return b.examScoreBonusPoints - a.examScoreBonusPoints;
+    }
     if (b.examsCompletedCount !== a.examsCompletedCount) {
       return b.examsCompletedCount - a.examsCompletedCount;
     }
     if (b.lessonsCompletedCount !== a.lessonsCompletedCount) {
       return b.lessonsCompletedCount - a.lessonsCompletedCount;
     }
+    if (b.teacherBonusPoints !== a.teacherBonusPoints) {
+      return b.teacherBonusPoints - a.teacherBonusPoints;
+    }
     return compareVietnamesePersonNames(a.studentName, b.studentName, 'asc');
   });
 
-  // Gán thứ hạng (đồng hạng khi bằng tổng điểm, số đề và số bài học)
+  // Gán thứ hạng
   let currentRank = 1;
   const entries = rawEntries.map((entry, idx) => {
     if (idx > 0) {
       const prev = rawEntries[idx - 1];
       const isTied =
         entry.totalPoints === prev.totalPoints &&
+        entry.examScoreBonusPoints === prev.examScoreBonusPoints &&
         entry.examsCompletedCount === prev.examsCompletedCount &&
-        entry.lessonsCompletedCount === prev.lessonsCompletedCount;
+        entry.lessonsCompletedCount === prev.lessonsCompletedCount &&
+        entry.teacherBonusPoints === prev.teacherBonusPoints;
       if (!isTied) {
         currentRank = idx + 1;
       }
