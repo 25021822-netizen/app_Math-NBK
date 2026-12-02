@@ -5000,33 +5000,10 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
                 rose: { fill: `rgba(244, 63, 94, ${plane.opacity})`, stroke: '#e11d48' },
               };
               const active = themeColors[plane.colorTheme] || themeColors.amber;
-              const cX = pts.reduce((s, p) => s + p.x, 0) / pts.length;
-              const cY = pts.reduce((s, p) => s + p.y, 0) / pts.length;
 
               return (
                 <g key={plane.id}>
                   <polygon points={polyPoints} fill={active.fill} stroke={active.stroke} strokeWidth="2.2" />
-                  <rect
-                    x={cX - 24}
-                    y={cY - 9}
-                    width="48"
-                    height="18"
-                    rx="4"
-                    fill="#ffffff"
-                    fillOpacity="0.88"
-                    stroke={active.stroke}
-                    strokeWidth="1"
-                  />
-                  <text
-                    x={cX}
-                    y={cY + 4}
-                    fill={active.stroke}
-                    fontSize="10"
-                    fontWeight="bold"
-                    textAnchor="middle"
-                  >
-                    {plane.name}
-                  </text>
                 </g>
               );
             })}

@@ -2714,8 +2714,6 @@ export const GeometryCanvasView: React.FC<GeometryCanvasViewProps> = ({
                     cyan: { fill: `rgba(6, 182, 212, ${plane.opacity || planeOpacity})`, stroke: '#0891b2' },
                   };
                   const activeTheme = themeColorsMap[plane.colorTheme] || themeColorsMap.amber;
-                  const centerX = pts.reduce((sum, p) => sum + p.x, 0) / pts.length;
-                  const centerY = pts.reduce((sum, p) => sum + p.y, 0) / pts.length;
 
                   return (
                     <g key={plane.id}>
@@ -2725,27 +2723,6 @@ export const GeometryCanvasView: React.FC<GeometryCanvasViewProps> = ({
                         stroke={activeTheme.stroke}
                         strokeWidth="2.4"
                       />
-                      <rect
-                        x={centerX - 24}
-                        y={centerY - 10}
-                        width="48"
-                        height="18"
-                        rx="4"
-                        fill="#ffffff"
-                        fillOpacity="0.9"
-                        stroke={activeTheme.stroke}
-                        strokeWidth="1"
-                      />
-                      <text
-                        x={centerX}
-                        y={centerY + 3}
-                        fill={activeTheme.stroke}
-                        fontSize="10"
-                        fontWeight="bold"
-                        textAnchor="middle"
-                      >
-                        {plane.name}
-                      </text>
                     </g>
                   );
                 })}
