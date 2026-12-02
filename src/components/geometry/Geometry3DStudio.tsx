@@ -24,7 +24,18 @@ import {
   MousePointerClick,
   Crosshair,
   Target,
+  Pencil,
+  X,
+  Lock,
 } from 'lucide-react';
+import {
+  solveProportionalShape,
+  getShapeEdgeDescriptors,
+  makeEdgeKey,
+  dist3D,
+  EdgeDescriptor,
+  Vec3,
+} from './geometryLengthSolver';
 
 // ==========================================
 // TYPES
@@ -38,11 +49,18 @@ export type Shape3DType =
   | 'cylinder';    // Khối trụ tròn xoay
 
 export type QuadBaseType = 'parallelogram' | 'trapezoid' | 'quadrilateral';
+export type TrapezoidVariant = 'normal' | 'isosceles' | 'right';
 
 const QUAD_BASE_META: Record<QuadBaseType, { label: string; shortDesc: string }> = {
   parallelogram: { label: 'Hình bình hành', shortDesc: 'AB // CD, AD // BC' },
   trapezoid: { label: 'Hình thang', shortDesc: 'AB // CD (AB > CD)' },
   quadrilateral: { label: 'Tứ giác', shortDesc: 'Tứ giác lồi bất kỳ' },
+};
+
+const TRAPEZOID_VARIANT_META: Record<TrapezoidVariant, { label: string; shortDesc: string }> = {
+  normal: { label: 'Thang thường', shortDesc: 'AB // CD, AD ≠ BC' },
+  isosceles: { label: 'Thang cân', shortDesc: 'AB // CD, AD = BC' },
+  right: { label: 'Thang vuông', shortDesc: 'AB // CD, AD ⊥ AB' },
 };
 
 const POINT_NAME_PREFERENCES = {
@@ -91,6 +109,7 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
   // Chọn hình khối không gian & dạng đáy cho hình chóp tứ giác
   const [selectedShape, setSelectedShape] = useState<Shape3DType>('pyramid_quad');
   const [quadBaseType, setQuadBaseType] = useState<QuadBaseType>('parallelogram');
+  const [trapezoidVariant, setTrapezoidVariant] = useState<TrapezoidVariant>('normal');
 
   // Góc xoay và camera
   const [rotX, setRotX] = useState<number>(20);
@@ -113,11 +132,23 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
   const [customLines, setCustomLines] = useState<Line3D[]>([]);
   const [customPlanes, setCustomPlanes] = useState<Plane3D[]>([]);
 
-  // Điểm đang được chọn để di chuyển hoặc tinh chỉnh tọa độ
+  // Điểm đang được chọn để di chuyển, tinh chỉnh tọa độ hoặc đổi tên
   const [selectedPointName, setSelectedPointName] = useState<string | null>(null);
+  const [isRenamingPoint, setIsRenamingPoint] = useState<boolean>(false);
+  const [renameDraft, setRenameDraft] = useState<string>('');
+  const [renameError, setRenameError] = useState<string | null>(null);
+
+  // Ràng buộc độ dài từng đoạn thẳng & tự căn chỉnh tỷ lệ đỉnh
+  const [constrainedLengths, setConstrainedLengths] = useState<Record<string, number>>({});
+  const [lengthDrafts, setLengthDrafts] = useState<Record<string, string>>({});
+  const [lengthUnitScale, setLengthUnitScale] = useState<number>(45);
+  const [lengthWarning, setLengthWarning] = useState<string | null>(null);
+  const [showEdgeLengths, setShowEdgeLengths] = useState<boolean>(false);
+  const [editingEdgeKey, setEditingEdgeKey] = useState<string | null>(null);
+  const [editingEdgeDraft, setEditingEdgeDraft] = useState<string>('');
 
   // Phân chia danh mục công cụ 3D rõ ràng theo yêu cầu
-  const [activeCategory, setActiveCategory] = useState<'points' | 'lines' | 'planes' | 'move'>('points');
+  const [activeCategory, setActiveCategory] = useState<'points' | 'lines' | 'planes' | 'lengths' | 'move'>('points');
 
   // Trạng thái thao tác Tạo Điểm
   const [pointCreationMode, setPointCreationMode] = useState<
@@ -194,6 +225,7 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
   // Kéo thả chuột trực tiếp trên điểm
   const [draggingPointName, setDraggingPointName] = useState<string | null>(null);
   const dragStartRef = useRef<{ clientX: number; clientY: number; origCoord: Point3D } | null>(null);
+  const dragMovedRef = useRef<boolean>(false);
 
   // ==========================================
   // KHỞI TẠO TỌA ĐỘ ĐỈNH CHUẨN KHI ĐỔI HÌNH
@@ -203,20 +235,41 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
     shape: Shape3DType,
     h = heightParam,
     r = radiusParam,
-    baseType: QuadBaseType = quadBaseType
+    baseType: QuadBaseType = quadBaseType,
+    trapVariant: TrapezoidVariant = trapezoidVariant
   ) => {
     let base: Record<string, Point3D> = {};
 
     if (shape === 'pyramid_quad') {
       if (baseType === 'trapezoid') {
-        // Hình thang ABCD: Đáy lớn AB // Đáy nhỏ CD (AD và BC cắt nhau khi kéo dài)
-        base = {
-          S: { name: 'S', x: 0, y: h, z: 0, label: 'S' },
-          A: { name: 'A', x: -105, y: 0, z: 70, label: 'A' },
-          B: { name: 'B', x: 105, y: 0, z: 70, label: 'B' },
-          C: { name: 'C', x: 50, y: 0, z: -70, label: 'C' },
-          D: { name: 'D', x: -60, y: 0, z: -70, label: 'D' },
-        };
+        if (trapVariant === 'isosceles') {
+          // Hình thang cân ABCD: AB // CD, AD = BC
+          base = {
+            S: { name: 'S', x: 0, y: h, z: 0, label: 'S' },
+            A: { name: 'A', x: -105, y: 0, z: 70, label: 'A' },
+            B: { name: 'B', x: 105, y: 0, z: 70, label: 'B' },
+            C: { name: 'C', x: 55, y: 0, z: -70, label: 'C' },
+            D: { name: 'D', x: -55, y: 0, z: -70, label: 'D' },
+          };
+        } else if (trapVariant === 'right') {
+          // Hình thang vuông ABCD: AB // CD, AD ⊥ AB (góc A = góc D = 90°)
+          base = {
+            S: { name: 'S', x: 0, y: h, z: 0, label: 'S' },
+            A: { name: 'A', x: -90, y: 0, z: 70, label: 'A' },
+            B: { name: 'B', x: 110, y: 0, z: 70, label: 'B' },
+            C: { name: 'C', x: 35, y: 0, z: -70, label: 'C' },
+            D: { name: 'D', x: -90, y: 0, z: -70, label: 'D' },
+          };
+        } else {
+          // Hình thang thường ABCD: AB // CD, AD ≠ BC
+          base = {
+            S: { name: 'S', x: 0, y: h, z: 0, label: 'S' },
+            A: { name: 'A', x: -110, y: 0, z: 70, label: 'A' },
+            B: { name: 'B', x: 95, y: 0, z: 70, label: 'B' },
+            C: { name: 'C', x: 55, y: 0, z: -70, label: 'C' },
+            D: { name: 'D', x: -45, y: 0, z: -70, label: 'D' },
+          };
+        }
       } else if (baseType === 'quadrilateral') {
         // Tứ giác lồi ABCD bất kỳ: Các cặp cạnh đối không song song
         base = {
@@ -293,8 +346,8 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
 
   // Khởi tạo lần đầu và khi đổi hình / dạng đáy
   useEffect(() => {
-    setVertexCoords(initDefaultVertices(selectedShape, heightParam, radiusParam, quadBaseType));
-  }, [selectedShape, quadBaseType]);
+    setVertexCoords(initDefaultVertices(selectedShape, heightParam, radiusParam, quadBaseType, trapezoidVariant));
+  }, [selectedShape, quadBaseType, trapezoidVariant]);
 
   // Cập nhật khi đổi chiều cao hoặc bán kính
   const handleHeightChange = (newH: number) => {
@@ -312,6 +365,14 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
     });
   };
 
+  const resetLengthConstraints = () => {
+    setConstrainedLengths({});
+    setLengthDrafts({});
+    setLengthUnitScale(45);
+    setLengthWarning(null);
+    setEditingEdgeKey(null);
+  };
+
   // Chuyển hình khối và reset đối tượng người dùng
   const handleSelectShape = (shape: Shape3DType) => {
     setSelectedShape(shape);
@@ -319,7 +380,10 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
     setCustomLines([]);
     setCustomPlanes([]);
     setSelectedPointName(null);
-    setStatusMessage(`Đã chuyển sang hình: ${getShapeTitle(shape, quadBaseType)} (Giao diện chuẩn sạch)`);
+    setIsRenamingPoint(false);
+    setRenameError(null);
+    resetLengthConstraints();
+    setStatusMessage(`Đã chuyển sang hình: ${getShapeTitle(shape, quadBaseType, trapezoidVariant)} (Giao diện chuẩn sạch)`);
     setTimeout(() => setStatusMessage(null), 3000);
   };
 
@@ -333,15 +397,50 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
     setCustomLines([]);
     setCustomPlanes([]);
     setSelectedPointName(null);
-    setStatusMessage(`Đã chọn Chóp Tứ Giác S.ABCD — Đáy ${QUAD_BASE_META[baseType].label}`);
+    setIsRenamingPoint(false);
+    setRenameError(null);
+    resetLengthConstraints();
+    const labelText =
+      baseType === 'trapezoid'
+        ? TRAPEZOID_VARIANT_META[trapezoidVariant].label
+        : QUAD_BASE_META[baseType].label;
+    setStatusMessage(`Đã chọn Chóp Tứ Giác — Đáy ${labelText}`);
+    setTimeout(() => setStatusMessage(null), 3000);
+  };
+
+  // Chuyển loại hình thang (thường / cân / vuông)
+  const handleSelectTrapezoidVariant = (variant: TrapezoidVariant) => {
+    setTrapezoidVariant(variant);
+    if (selectedShape !== 'pyramid_quad') {
+      setSelectedShape('pyramid_quad');
+    }
+    if (quadBaseType !== 'trapezoid') {
+      setQuadBaseType('trapezoid');
+    }
+    setCustomPoints([]);
+    setCustomLines([]);
+    setCustomPlanes([]);
+    setSelectedPointName(null);
+    setIsRenamingPoint(false);
+    setRenameError(null);
+    resetLengthConstraints();
+    setStatusMessage(`Đã chọn Chóp đáy ${TRAPEZOID_VARIANT_META[variant].label.toLowerCase()}`);
     setTimeout(() => setStatusMessage(null), 3000);
   };
 
   // Tên tiêu đề tiếng Việt của hình
-  const getShapeTitle = (shape: Shape3DType, baseType: QuadBaseType = quadBaseType) => {
+  const getShapeTitle = (
+    shape: Shape3DType,
+    baseType: QuadBaseType = quadBaseType,
+    trapVariant: TrapezoidVariant = trapezoidVariant
+  ) => {
     switch (shape) {
       case 'pyramid_quad':
-        return `Hình Chóp Tứ Giác S.ABCD (Đáy ${QUAD_BASE_META[baseType].label.toLowerCase()})`;
+        return `Hình Chóp Tứ Giác (Đáy ${
+          baseType === 'trapezoid'
+            ? `hình ${TRAPEZOID_VARIANT_META[trapVariant].label.toLowerCase()}`
+            : QUAD_BASE_META[baseType].label.toLowerCase()
+        })`;
       case 'pyramid_tri':
         return 'Hình Chóp Tam Giác S.ABC (Tứ Diện)';
       case 'cone':
@@ -440,63 +539,277 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
       addEdge(l.p1, l.p2, `${kind} ${allPointsMap[l.p1]?.name || l.p1}${allPointsMap[l.p2]?.name || l.p2}`);
     });
 
+    const disp = (k: string) => allPointsMap[k]?.name || k;
+
     if (selectedShape === 'pyramid_quad') {
-      addEdge('S', 'A', 'Cạnh SA');
-      addEdge('S', 'B', 'Cạnh SB');
-      addEdge('S', 'C', 'Cạnh SC');
-      addEdge('S', 'D', 'Cạnh SD');
-      addEdge('A', 'B', 'Cạnh AB');
-      addEdge('B', 'C', 'Cạnh BC');
-      addEdge('C', 'D', 'Cạnh CD');
-      addEdge('D', 'A', 'Cạnh DA');
-      addEdge('A', 'C', 'Đường chéo AC');
-      addEdge('B', 'D', 'Đường chéo BD');
+      addEdge('S', 'A', `Cạnh ${disp('S')}${disp('A')}`);
+      addEdge('S', 'B', `Cạnh ${disp('S')}${disp('B')}`);
+      addEdge('S', 'C', `Cạnh ${disp('S')}${disp('C')}`);
+      addEdge('S', 'D', `Cạnh ${disp('S')}${disp('D')}`);
+      addEdge('A', 'B', `Cạnh ${disp('A')}${disp('B')}`);
+      addEdge('B', 'C', `Cạnh ${disp('B')}${disp('C')}`);
+      addEdge('C', 'D', `Cạnh ${disp('C')}${disp('D')}`);
+      addEdge('D', 'A', `Cạnh ${disp('D')}${disp('A')}`);
+      addEdge('A', 'C', `Đường chéo ${disp('A')}${disp('C')}`);
+      addEdge('B', 'D', `Đường chéo ${disp('B')}${disp('D')}`);
     } else if (selectedShape === 'pyramid_tri') {
-      addEdge('S', 'A', 'Cạnh SA');
-      addEdge('S', 'B', 'Cạnh SB');
-      addEdge('S', 'C', 'Cạnh SC');
-      addEdge('A', 'B', 'Cạnh AB');
-      addEdge('B', 'C', 'Cạnh BC');
-      addEdge('C', 'A', 'Cạnh CA');
+      addEdge('S', 'A', `Cạnh ${disp('S')}${disp('A')}`);
+      addEdge('S', 'B', `Cạnh ${disp('S')}${disp('B')}`);
+      addEdge('S', 'C', `Cạnh ${disp('S')}${disp('C')}`);
+      addEdge('A', 'B', `Cạnh ${disp('A')}${disp('B')}`);
+      addEdge('B', 'C', `Cạnh ${disp('B')}${disp('C')}`);
+      addEdge('C', 'A', `Cạnh ${disp('C')}${disp('A')}`);
     } else if (selectedShape === 'cone') {
-      addEdge('S', 'A', 'Đường sinh SA');
-      addEdge('S', 'B', 'Đường sinh SB');
-      addEdge('S', 'O', 'Đường cao SO');
-      addEdge('A', 'B', 'Đường kính AB');
+      addEdge('S', 'A', `Đường sinh ${disp('S')}${disp('A')}`);
+      addEdge('S', 'B', `Đường sinh ${disp('S')}${disp('B')}`);
+      addEdge('S', 'O', `Đường cao ${disp('S')}${disp('O')}`);
+      addEdge('A', 'B', `Đường kính ${disp('A')}${disp('B')}`);
     } else if (selectedShape === 'cube') {
-      addEdge('A', 'B', 'Cạnh AB');
-      addEdge('B', 'C', 'Cạnh BC');
-      addEdge('C', 'D', 'Cạnh CD');
-      addEdge('D', 'A', 'Cạnh DA');
-      addEdge('A1', 'B1', "Cạnh A'B'");
-      addEdge('B1', 'C1', "Cạnh B'C'");
-      addEdge('C1', 'D1', "Cạnh C'D'");
-      addEdge('D1', 'A1', "Cạnh D'A'");
-      addEdge('A', 'A1', "Cạnh AA'");
-      addEdge('B', 'B1', "Cạnh BB'");
-      addEdge('C', 'C1', "Cạnh CC'");
-      addEdge('D', 'D1', "Cạnh DD'");
-      addEdge('A', 'C', 'Đường chéo AC');
-      addEdge('B', 'D', 'Đường chéo BD');
+      addEdge('A', 'B', `Cạnh ${disp('A')}${disp('B')}`);
+      addEdge('B', 'C', `Cạnh ${disp('B')}${disp('C')}`);
+      addEdge('C', 'D', `Cạnh ${disp('C')}${disp('D')}`);
+      addEdge('D', 'A', `Cạnh ${disp('D')}${disp('A')}`);
+      addEdge('A1', 'B1', `Cạnh ${disp('A1')}${disp('B1')}`);
+      addEdge('B1', 'C1', `Cạnh ${disp('B1')}${disp('C1')}`);
+      addEdge('C1', 'D1', `Cạnh ${disp('C1')}${disp('D1')}`);
+      addEdge('D1', 'A1', `Cạnh ${disp('D1')}${disp('A1')}`);
+      addEdge('A', 'A1', `Cạnh ${disp('A')}${disp('A1')}`);
+      addEdge('B', 'B1', `Cạnh ${disp('B')}${disp('B1')}`);
+      addEdge('C', 'C1', `Cạnh ${disp('C')}${disp('C1')}`);
+      addEdge('D', 'D1', `Cạnh ${disp('D')}${disp('D1')}`);
+      addEdge('A', 'C', `Đường chéo ${disp('A')}${disp('C')}`);
+      addEdge('B', 'D', `Đường chéo ${disp('B')}${disp('D')}`);
     } else if (selectedShape === 'prism') {
-      addEdge('A', 'B', 'Cạnh AB');
-      addEdge('B', 'C', 'Cạnh BC');
-      addEdge('C', 'A', 'Cạnh CA');
-      addEdge('A1', 'B1', "Cạnh A'B'");
-      addEdge('B1', 'C1', "Cạnh B'C'");
-      addEdge('C1', 'A1', "Cạnh C'A'");
-      addEdge('A', 'A1', "Cạnh AA'");
-      addEdge('B', 'B1', "Cạnh BB'");
-      addEdge('C', 'C1', "Cạnh CC'");
+      addEdge('A', 'B', `Cạnh ${disp('A')}${disp('B')}`);
+      addEdge('B', 'C', `Cạnh ${disp('B')}${disp('C')}`);
+      addEdge('C', 'A', `Cạnh ${disp('C')}${disp('A')}`);
+      addEdge('A1', 'B1', `Cạnh ${disp('A1')}${disp('B1')}`);
+      addEdge('B1', 'C1', `Cạnh ${disp('B1')}${disp('C1')}`);
+      addEdge('C1', 'A1', `Cạnh ${disp('C1')}${disp('A1')}`);
+      addEdge('A', 'A1', `Cạnh ${disp('A')}${disp('A1')}`);
+      addEdge('B', 'B1', `Cạnh ${disp('B')}${disp('B1')}`);
+      addEdge('C', 'C1', `Cạnh ${disp('C')}${disp('C1')}`);
     } else if (selectedShape === 'cylinder') {
-      addEdge('A', 'A1', "Đường sinh AA'");
-      addEdge('B', 'B1', "Đường sinh BB'");
-      addEdge('O', 'O1', "Trục OO'");
-      addEdge('A', 'B', 'Đường kính đáy AB');
+      addEdge('A', 'A1', `Đường sinh ${disp('A')}${disp('A1')}`);
+      addEdge('B', 'B1', `Đường sinh ${disp('B')}${disp('B1')}`);
+      addEdge('O', 'O1', `Trục ${disp('O')}${disp('O1')}`);
+      addEdge('A', 'B', `Đường kính đáy ${disp('A')}${disp('B')}`);
     }
 
     return list;
   }, [allPointsMap, customLines, selectedShape]);
+
+  // Danh sách toàn bộ các đoạn thẳng có thể chỉnh độ dài (cạnh hình + đoạn tự dựng)
+  const editableLengthEdges = useMemo<(EdgeDescriptor & { disp1: string; disp2: string; currentUnitLen: number })[]>(() => {
+    const baseDescs = getShapeEdgeDescriptors(selectedShape);
+    const seen = new Set<string>(baseDescs.map((d) => d.key));
+    const combined: EdgeDescriptor[] = [...baseDescs];
+
+    customLines.forEach((l) => {
+      if (l.type !== 'segment' && l.type !== 'perpendicular') return;
+      const k = makeEdgeKey(l.p1, l.p2);
+      if (!seen.has(k)) {
+        seen.add(k);
+        combined.push({
+          key: k,
+          p1: l.p1,
+          p2: l.p2,
+          category: l.type === 'perpendicular' ? 'Đường cao' : 'Đoạn tự dựng',
+          isCustom: true,
+        });
+      }
+    });
+
+    const scale = lengthUnitScale > 1e-4 ? lengthUnitScale : 45;
+    return combined
+      .filter((d) => allPointsMap[d.p1] && allPointsMap[d.p2])
+      .map((d) => {
+        const p1 = allPointsMap[d.p1];
+        const p2 = allPointsMap[d.p2];
+        const pxDist = dist3D(p1, p2);
+        return {
+          ...d,
+          disp1: p1.name || d.p1,
+          disp2: p2.name || d.p2,
+          currentUnitLen: pxDist / scale,
+        };
+      });
+  }, [selectedShape, customLines, allPointsMap, lengthUnitScale]);
+
+  const formatEdgeUnitLength = (val: number) => {
+    if (!Number.isFinite(val)) return '0';
+    const rounded = Math.round(val * 100) / 100;
+    return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(2).replace(/\.?0+$/, '');
+  };
+
+  // Áp dụng ràng buộc độ dài & tự động cân chỉnh lại toàn bộ tọa độ đỉnh theo tỷ lệ hợp lý
+  const applyLengthConstraints = (
+    nextConstraints: Record<string, number>,
+    options?: { silent?: boolean }
+  ) => {
+    const activeEntries = Object.entries(nextConstraints).filter(
+      ([, v]) => Number.isFinite(v) && v > 0
+    );
+
+    if (activeEntries.length === 0) {
+      setConstrainedLengths({});
+      setLengthWarning(null);
+      return;
+    }
+
+    const currentVerts: Record<string, Vec3> = {};
+    Object.entries(allPointsMap).forEach(([k, pt]) => {
+      currentVerts[k] = { x: pt.x, y: pt.y, z: pt.z };
+    });
+
+    const customEdges = customLines
+      .filter((l) => l.type === 'segment' || l.type === 'perpendicular')
+      .map((l) => ({ p1: l.p1, p2: l.p2 }));
+
+    // Nếu đây là ràng buộc đầu tiên được nhập, hiệu chỉnh scale sao cho kích thước hình ổn định ban đầu
+    let startScale = lengthUnitScale;
+    if (Object.keys(constrainedLengths).length === 0 && activeEntries.length === 1) {
+      const [firstKey, firstVal] = activeEntries[0];
+      const match = editableLengthEdges.find((e) => e.key === firstKey);
+      const pA = match ? currentVerts[match.p1] : undefined;
+      const pB = match ? currentVerts[match.p2] : undefined;
+      const d0 = pA && pB ? dist3D(pA, pB) : 140;
+      startScale = (d0 > 1e-4 ? d0 : 140) / firstVal;
+    }
+
+    const solved = solveProportionalShape({
+      shape: selectedShape,
+      quadBase: quadBaseType,
+      trapVariant: trapezoidVariant,
+      currentVerts,
+      constrainedLengths: nextConstraints,
+      currentScale: startScale,
+      maxExtent: 155,
+      minExtent: 70,
+      minHeight: 12,
+      customEdges,
+    });
+
+    const round2 = (n: number) => Math.round(n * 100) / 100;
+
+    setVertexCoords((prev) => {
+      const updated: Record<string, Point3D> = { ...prev };
+      Object.keys(prev).forEach((k) => {
+        const sv = solved.verts[k];
+        if (sv) {
+          updated[k] = {
+            ...prev[k],
+            x: round2(sv.x),
+            y: round2(sv.y),
+            z: round2(sv.z),
+          };
+        }
+      });
+      return updated;
+    });
+
+    setCustomPoints((prev) =>
+      prev.map((pt) => {
+        const sv = solved.verts[pt.name];
+        return sv
+          ? { ...pt, x: round2(sv.x), y: round2(sv.y), z: round2(sv.z) }
+          : pt;
+      })
+    );
+
+    // Đồng bộ radiusParam và heightParam với kết quả vừa giải
+    if (selectedShape === 'cone' && solved.verts.O && solved.verts.B && solved.verts.S) {
+      setRadiusParam(Math.max(25, Math.round(dist3D(solved.verts.O, solved.verts.B))));
+      setHeightParam(Math.max(40, Math.round(solved.verts.S.y)));
+    } else if (selectedShape === 'cylinder' && solved.verts.O && solved.verts.B && solved.verts.O1) {
+      setRadiusParam(Math.max(25, Math.round(dist3D(solved.verts.O, solved.verts.B))));
+      setHeightParam(Math.max(40, Math.round(solved.verts.O1.y / 0.8)));
+    } else if (selectedShape === 'pyramid_quad' || selectedShape === 'pyramid_tri') {
+      if (solved.verts.S) {
+        setHeightParam(Math.max(40, Math.round(solved.verts.S.y)));
+      }
+    } else if (selectedShape === 'cube' && solved.verts.A1) {
+      setHeightParam(Math.max(40, Math.round(solved.verts.A1.y / 0.75)));
+    } else if (selectedShape === 'prism' && solved.verts.A1) {
+      setHeightParam(Math.max(40, Math.round(solved.verts.A1.y / 0.8)));
+    }
+
+    setConstrainedLengths(nextConstraints);
+    setLengthUnitScale(solved.scale);
+    setLengthWarning(solved.warning);
+    setShowEdgeLengths(true);
+
+    if (!options?.silent) {
+      setStatusMessage(
+        solved.warning
+          ? 'Đã điều chỉnh đỉnh gần đúng theo độ dài vừa nhập (có lưu ý hình học).'
+          : 'Đã tự động điều chỉnh tọa độ đỉnh theo đúng tỷ lệ độ dài!'
+      );
+      setTimeout(() => setStatusMessage(null), 3200);
+    }
+  };
+
+  const handleCommitSingleEdgeLength = (edgeKey: string, rawValue: string) => {
+    const trimmed = rawValue.trim().replace(',', '.');
+    if (!trimmed) {
+      // Nếu để trống -> mở khóa đoạn này
+      const next = { ...constrainedLengths };
+      delete next[edgeKey];
+      setLengthDrafts((prev) => {
+        const copy = { ...prev };
+        delete copy[edgeKey];
+        return copy;
+      });
+      if (Object.keys(next).length > 0) {
+        applyLengthConstraints(next, { silent: true });
+      } else {
+        setConstrainedLengths({});
+        setLengthWarning(null);
+      }
+      return;
+    }
+
+    const parsed = parseFloat(trimmed);
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      setStatusMessage('Độ dài đoạn thẳng phải là số dương lớn hơn 0.');
+      setTimeout(() => setStatusMessage(null), 3000);
+      return;
+    }
+
+    const next = { ...constrainedLengths, [edgeKey]: parsed };
+    setLengthDrafts((prev) => ({ ...prev, [edgeKey]: String(parsed) }));
+    applyLengthConstraints(next);
+  };
+
+  const handleApplyAllLengthDrafts = () => {
+    const next: Record<string, number> = { ...constrainedLengths };
+    Object.entries(lengthDrafts).forEach(([k, raw]) => {
+      const trimmed = raw.trim().replace(',', '.');
+      if (!trimmed) {
+        delete next[k];
+        return;
+      }
+      const val = parseFloat(trimmed);
+      if (Number.isFinite(val) && val > 0) {
+        next[k] = val;
+      }
+    });
+    if (Object.keys(next).length === 0) {
+      setStatusMessage('Hãy nhập ít nhất 1 độ dài đoạn thẳng hợp lệ (> 0).');
+      setTimeout(() => setStatusMessage(null), 3000);
+      return;
+    }
+    applyLengthConstraints(next);
+  };
+
+  const handleResetAllEdgeLengths = () => {
+    resetLengthConstraints();
+    setVertexCoords(
+      initDefaultVertices(selectedShape, heightParam, radiusParam, quadBaseType, trapezoidVariant)
+    );
+    setStatusMessage('Đã khôi phục hình và độ dài mặc định.');
+    setTimeout(() => setStatusMessage(null), 2800);
+  };
 
   // ==========================================
   // HÀM CHIẾU 3D TOÁN HỌC (3D PROJECTION)
@@ -1594,11 +1907,137 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
     );
   };
 
-  // Bắt đầu kéo rê điểm trực tiếp bằng chuột
+  // Đổi tên đỉnh / điểm bất kỳ trên hình
+  const handleRenamePoint = (targetKey: string, rawNewName: string): boolean => {
+    const newName = rawNewName.trim().slice(0, 10);
+    if (!newName) {
+      setRenameError('Tên đỉnh không được để trống.');
+      return false;
+    }
+
+    const currentDisplay = allPointsMap[targetKey]?.name || targetKey;
+    if (newName === currentDisplay) {
+      setIsRenamingPoint(false);
+      setRenameError(null);
+      return true;
+    }
+
+    const isDuplicate = Object.entries(allPointsMap).some(
+      ([k, pt]) => k !== targetKey && (pt.name || k).trim().toUpperCase() === newName.toUpperCase()
+    );
+    if (isDuplicate) {
+      setRenameError(`Tên "${newName}" đã được dùng cho đỉnh khác.`);
+      return false;
+    }
+
+    const resolveNameForMap = (k: string) =>
+      k === targetKey ? newName : allPointsMap[k]?.name || k;
+
+    if (vertexCoords[targetKey]) {
+      setVertexCoords((prev) => ({
+        ...prev,
+        [targetKey]: {
+          ...prev[targetKey],
+          name: newName,
+          label: newName,
+        },
+      }));
+      setCustomLines((prev) =>
+        prev.map((l) => {
+          if (l.p1 !== targetKey && l.p2 !== targetKey) return l;
+          const d1 = resolveNameForMap(l.p1);
+          const d2 = resolveNameForMap(l.p2);
+          return {
+            ...l,
+            label: l.type === 'perpendicular' ? `${d1}${d2} ⊥ Đáy` : `${d1}${d2}`,
+          };
+        })
+      );
+      setCustomPlanes((prev) =>
+        prev.map((pl) => {
+          if (!pl.pointNames.includes(targetKey)) return pl;
+          return {
+            ...pl,
+            name: `(${pl.pointNames.map(resolveNameForMap).join('')})`,
+          };
+        })
+      );
+    } else {
+      // Điểm tự tạo (customPoints được định danh bằng pt.name)
+      setCustomPoints((prev) =>
+        prev.map((pt) =>
+          pt.name === targetKey
+            ? {
+                ...pt,
+                name: newName,
+                label: pt.label ? pt.label.replace(targetKey, newName) : newName,
+              }
+            : pt
+        )
+      );
+      setCustomLines((prev) =>
+        prev.map((l) => {
+          if (l.p1 !== targetKey && l.p2 !== targetKey) return l;
+          const nextP1 = l.p1 === targetKey ? newName : l.p1;
+          const nextP2 = l.p2 === targetKey ? newName : l.p2;
+          const d1 = nextP1 === newName ? newName : allPointsMap[nextP1]?.name || nextP1;
+          const d2 = nextP2 === newName ? newName : allPointsMap[nextP2]?.name || nextP2;
+          return {
+            ...l,
+            p1: nextP1,
+            p2: nextP2,
+            footPointName: l.footPointName === targetKey ? newName : l.footPointName,
+            label: l.type === 'perpendicular' ? `${d1}${d2} ⊥ Đáy` : `${d1}${d2}`,
+          };
+        })
+      );
+      setCustomPlanes((prev) =>
+        prev.map((pl) => {
+          if (!pl.pointNames.includes(targetKey)) return pl;
+          const nextPointNames = pl.pointNames.map((n) => (n === targetKey ? newName : n));
+          return {
+            ...pl,
+            pointNames: nextPointNames,
+            name: `(${nextPointNames.map((k) => (k === newName ? newName : allPointsMap[k]?.name || k)).join('')})`,
+          };
+        })
+      );
+      setSelectedPointName(newName);
+      if (ratioPointA === targetKey) setRatioPointA(newName);
+      if (ratioPointB === targetKey) setRatioPointB(newName);
+      if (linePointA === targetKey) setLinePointA(newName);
+      if (linePointB === targetKey) setLinePointB(newName);
+      if (planePoint1 === targetKey) setPlanePoint1(newName);
+      if (planePoint2 === targetKey) setPlanePoint2(newName);
+      if (planePoint3 === targetKey) setPlanePoint3(newName);
+      if (centroidA === targetKey) setCentroidA(newName);
+      if (centroidB === targetKey) setCentroidB(newName);
+      if (centroidC === targetKey) setCentroidC(newName);
+      if (seg1PointA === targetKey) setSeg1PointA(newName);
+      if (seg1PointB === targetKey) setSeg1PointB(newName);
+      if (seg2PointA === targetKey) setSeg2PointA(newName);
+      if (seg2PointB === targetKey) setSeg2PointB(newName);
+      if (lpLinePointA === targetKey) setLpLinePointA(newName);
+      if (lpLinePointB === targetKey) setLpLinePointB(newName);
+      if (lpPlanePoint1 === targetKey) setLpPlanePoint1(newName);
+      if (lpPlanePoint2 === targetKey) setLpPlanePoint2(newName);
+      if (lpPlanePoint3 === targetKey) setLpPlanePoint3(newName);
+    }
+
+    setIsRenamingPoint(false);
+    setRenameError(null);
+    setStatusMessage(`Đã đổi tên đỉnh [${currentDisplay}] → [${newName}]`);
+    setTimeout(() => setStatusMessage(null), 3000);
+    return true;
+  };
+
+  // Bắt đầu kéo rê hoặc chọn để đổi tên điểm trực tiếp trên hình
   const handlePointMouseDown = (ptName: string, e: React.MouseEvent) => {
     e.stopPropagation();
+    setEditingEdgeKey(null);
     setSelectedPointName(ptName);
     setDraggingPointName(ptName);
+    dragMovedRef.current = false;
 
     const cur = allPointsMap[ptName];
     if (cur) {
@@ -1619,6 +2058,10 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
     if (draggingPointName && dragStartRef.current) {
       const dx = e.clientX - dragStartRef.current.clientX;
       const dy = e.clientY - dragStartRef.current.clientY;
+      if (Math.hypot(dx, dy) > 4) {
+        dragMovedRef.current = true;
+      }
+      if (!dragMovedRef.current) return;
 
       const radY = (rotY * Math.PI) / 180;
       const radX = (rotX * Math.PI) / 180;
@@ -1672,8 +2115,15 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
   };
 
   const handleSvgMouseUp = () => {
+    if (draggingPointName && !dragMovedRef.current) {
+      const disp = allPointsMap[draggingPointName]?.name || draggingPointName;
+      setRenameDraft(disp);
+      setRenameError(null);
+      setIsRenamingPoint(true);
+    }
     setDraggingPointName(null);
     dragStartRef.current = null;
+    dragMovedRef.current = false;
   };
 
   // Xuất ảnh Canvas hiện tại
@@ -1808,11 +2258,13 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
           </div>
 
           {selectedShape === 'pyramid_quad' && (
-            <div className="pt-2 border-t border-slate-100 space-y-1.5">
+            <div className="pt-2 border-t border-slate-100 space-y-2">
               <div className="flex items-center justify-between text-[10.5px] font-bold text-slate-700">
                 <span>Chọn Dạng Đáy Chóp S.ABCD:</span>
                 <span className="text-[10px] font-semibold text-blue-700">
-                  {QUAD_BASE_META[quadBaseType].shortDesc}
+                  {quadBaseType === 'trapezoid'
+                    ? TRAPEZOID_VARIANT_META[trapezoidVariant].shortDesc
+                    : QUAD_BASE_META[quadBaseType].shortDesc}
                 </span>
               </div>
               <div className="grid grid-cols-3 gap-1.5">
@@ -1831,63 +2283,103 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
                   </button>
                 ))}
               </div>
+
+              {quadBaseType === 'trapezoid' && (
+                <div className="pt-1.5 border-t border-slate-100 space-y-1">
+                  <span className="text-[10px] font-bold text-slate-600 block">
+                    Loại hình thang:
+                  </span>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(['normal', 'isosceles', 'right'] as const).map((variant) => (
+                      <button
+                        key={variant}
+                        type="button"
+                        onClick={() => handleSelectTrapezoidVariant(variant)}
+                        className={`py-1.5 px-1.5 rounded-xl border text-[10.5px] font-bold transition-all cursor-pointer ${
+                          trapezoidVariant === variant
+                            ? 'bg-amber-500 text-white border-amber-500 shadow-2xs'
+                            : 'bg-amber-50/50 text-amber-900 border-amber-200 hover:bg-amber-100/70'
+                        }`}
+                      >
+                        {TRAPEZOID_VARIANT_META[variant].label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>
 
         {/* 2. THANH ĐIỀU HƯỚNG CÁC MỤC CHỨC NĂNG (TẠO ĐIỂM / TẠO ĐƯỜNG / TẠO MẶT / DI CHUYỂN) */}
         <div className="bg-white rounded-3xl border border-slate-200 p-4 sm:p-5 space-y-4 shadow-xs">
-          <div className="flex bg-slate-100 p-1 rounded-2xl border border-slate-200 font-extrabold text-[11px]">
+          <div className="grid grid-cols-5 bg-slate-100 p-1 rounded-2xl border border-slate-200 font-extrabold text-[10.5px] gap-0.5">
             <button
               type="button"
               onClick={() => setActiveCategory('points')}
-              className={`flex-1 py-2 rounded-xl transition-all flex items-center justify-center gap-1 ${
+              className={`py-2 rounded-xl transition-all flex items-center justify-center gap-1 cursor-pointer ${
                 activeCategory === 'points'
                   ? 'bg-blue-600 text-white shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              <Circle size={13} />
-              <span>Tạo Điểm</span>
+              <Circle size={12} />
+              <span>Điểm</span>
             </button>
 
             <button
               type="button"
               onClick={() => setActiveCategory('lines')}
-              className={`flex-1 py-2 rounded-xl transition-all flex items-center justify-center gap-1 ${
+              className={`py-2 rounded-xl transition-all flex items-center justify-center gap-1 cursor-pointer ${
                 activeCategory === 'lines'
                   ? 'bg-blue-600 text-white shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              <Ruler size={13} />
-              <span>Tạo Đường</span>
+              <Compass size={12} />
+              <span>Đường</span>
             </button>
 
             <button
               type="button"
               onClick={() => setActiveCategory('planes')}
-              className={`flex-1 py-2 rounded-xl transition-all flex items-center justify-center gap-1 ${
+              className={`py-2 rounded-xl transition-all flex items-center justify-center gap-1 cursor-pointer ${
                 activeCategory === 'planes'
                   ? 'bg-blue-600 text-white shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              <Layers size={13} />
-              <span>Tạo Mặt</span>
+              <Layers size={12} />
+              <span>Mặt</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setActiveCategory('lengths');
+                setShowEdgeLengths(true);
+              }}
+              className={`py-2 rounded-xl transition-all flex items-center justify-center gap-1 cursor-pointer ${
+                activeCategory === 'lengths'
+                  ? 'bg-blue-600 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Ruler size={12} />
+              <span>Độ Dài</span>
             </button>
 
             <button
               type="button"
               onClick={() => setActiveCategory('move')}
-              className={`flex-1 py-2 rounded-xl transition-all flex items-center justify-center gap-1 ${
+              className={`py-2 rounded-xl transition-all flex items-center justify-center gap-1 cursor-pointer ${
                 activeCategory === 'move'
                   ? 'bg-blue-600 text-white shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              <Move size={13} />
-              <span>Di Chuyển</span>
+              <Move size={12} />
+              <span>Đỉnh</span>
             </button>
           </div>
 
@@ -2890,6 +3382,173 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
           )}
 
           {/* ========================================================= */}
+          {/* NỘI DUNG MỤC 3.5: NHẬP ĐỘ DÀI ĐOẠN THẲNG & TỰ CĂN TỶ LỆ   */}
+          {/* ========================================================= */}
+          {activeCategory === 'lengths' && (
+            <div className="space-y-3 animate-in fade-in">
+              <div className="p-3.5 rounded-2xl bg-sky-50/70 border border-sky-200 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-extrabold text-sky-950 flex items-center gap-1.5">
+                    <Ruler size={13} className="text-sky-600" />
+                    <span>Nhập độ dài từng đoạn thẳng</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleResetAllEdgeLengths}
+                    className="text-[10px] font-bold text-slate-600 hover:text-rose-600 underline cursor-pointer"
+                  >
+                    Đặt lại gốc
+                  </button>
+                </div>
+
+                <p className="text-[10.5px] text-sky-900/80 leading-relaxed">
+                  Nhập số đo (ví dụ <span className="font-mono font-bold">3, 4, 5</span>), các đỉnh sẽ tự điều chỉnh để giữ đúng tỷ lệ hình học.
+                </p>
+
+                {lengthWarning && (
+                  <div className="px-2.5 py-1.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-[10px] font-semibold">
+                    {lengthWarning}
+                  </div>
+                )}
+
+                <div className="space-y-1.5 max-h-64 overflow-y-auto pr-1">
+                  {editableLengthEdges.map((edge) => {
+                    const isLocked = constrainedLengths[edge.key] !== undefined;
+                    const draftVal =
+                      lengthDrafts[edge.key] !== undefined
+                        ? lengthDrafts[edge.key]
+                        : isLocked
+                        ? String(constrainedLengths[edge.key])
+                        : '';
+                    return (
+                      <div
+                        key={edge.key}
+                        className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl border transition-colors ${
+                          isLocked
+                            ? 'bg-white border-sky-400 shadow-2xs'
+                            : 'bg-white/80 border-slate-200'
+                        }`}
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1">
+                            {isLocked && <Lock size={10} className="text-sky-600 shrink-0" />}
+                            <span className="font-extrabold text-xs text-slate-900 font-mono">
+                              {edge.disp1}
+                              {edge.disp2}
+                            </span>
+                            <span className="text-[10px] text-slate-500 truncate">
+                              · {edge.category}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1 shrink-0">
+                          <input
+                            type="number"
+                            step="any"
+                            min="0.01"
+                            value={draftVal}
+                            placeholder={formatEdgeUnitLength(edge.currentUnitLen)}
+                            onChange={(e) =>
+                              setLengthDrafts((prev) => ({
+                                ...prev,
+                                [edge.key]: e.target.value,
+                              }))
+                            }
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                handleCommitSingleEdgeLength(edge.key, draftVal);
+                              }
+                            }}
+                            onBlur={() => {
+                              const trimmed = draftVal.trim();
+                              if (!trimmed && !isLocked) return;
+                              const num = parseFloat(trimmed.replace(',', '.'));
+                              if (isLocked && num === constrainedLengths[edge.key]) return;
+                              handleCommitSingleEdgeLength(edge.key, draftVal);
+                            }}
+                            className={`w-16 h-7 px-1.5 rounded-lg border text-xs font-mono text-center focus:outline-none ${
+                              isLocked
+                                ? 'border-sky-400 bg-sky-50/50 text-sky-900 font-bold'
+                                : 'border-slate-300 bg-white text-slate-700 placeholder:text-slate-400'
+                            }`}
+                          />
+                          {isLocked ? (
+                            <button
+                              type="button"
+                              onClick={() => handleCommitSingleEdgeLength(edge.key, '')}
+                              title="Bỏ khóa độ dài đoạn này"
+                              className="w-6 h-7 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 flex items-center justify-center cursor-pointer"
+                            >
+                              <X size={12} />
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (draftVal.trim()) {
+                                  handleCommitSingleEdgeLength(edge.key, draftVal);
+                                }
+                              }}
+                              title="Áp dụng độ dài đoạn này"
+                              className="w-6 h-7 rounded-lg text-sky-600 hover:bg-sky-100 flex items-center justify-center cursor-pointer"
+                            >
+                              <Check size={12} />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {selectedShape === 'cube' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const sampleVal =
+                        constrainedLengths[makeEdgeKey('A', 'B')] ??
+                        constrainedLengths[makeEdgeKey('B', 'C')] ??
+                        constrainedLengths[makeEdgeKey('A', 'A1')] ??
+                        parseFloat(
+                          (lengthDrafts[makeEdgeKey('A', 'B')] || '').replace(',', '.')
+                        );
+                      const edgeLen = Number.isFinite(sampleVal) && sampleVal > 0 ? sampleVal : 4;
+                      const k1 = makeEdgeKey('A', 'B');
+                      const k2 = makeEdgeKey('B', 'C');
+                      const k3 = makeEdgeKey('A', 'A1');
+                      setLengthDrafts((prev) => ({
+                        ...prev,
+                        [k1]: String(edgeLen),
+                        [k2]: String(edgeLen),
+                        [k3]: String(edgeLen),
+                      }));
+                      applyLengthConstraints({
+                        [k1]: edgeLen,
+                        [k2]: edgeLen,
+                        [k3]: edgeLen,
+                      });
+                    }}
+                    className="w-full py-1.5 rounded-xl bg-white hover:bg-sky-100 text-sky-800 border border-sky-300 text-[10.5px] font-bold transition-colors cursor-pointer"
+                  >
+                    Đặt tất cả cạnh bằng nhau (Hình lập phương đều)
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={handleApplyAllLengthDrafts}
+                  className="w-full h-8 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-extrabold text-xs shadow-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <Check size={14} />
+                  <span>Cân chỉnh đỉnh theo độ dài đã nhập</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* ========================================================= */}
           {/* NỘI DUNG MỤC 4: DI CHUYỂN & TINH CHỈNH TỌA ĐỘ ĐIỂM        */}
           {/* ========================================================= */}
           {activeCategory === 'move' && (
@@ -2915,8 +3574,22 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
 
                 {selectedPointName && allPointsMap[selectedPointName] && (
                   <div className="space-y-2.5 pt-2 border-t border-slate-200">
-                    <div className="flex items-center justify-between text-xs font-bold text-blue-900">
-                      <span>Điểm: [{allPointsMap[selectedPointName]?.name || selectedPointName}]</span>
+                    <div className="flex items-center justify-between gap-2 text-xs font-bold text-blue-900">
+                      <div className="flex items-center gap-1.5">
+                        <span>Điểm: [{allPointsMap[selectedPointName]?.name || selectedPointName}]</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRenameDraft(allPointsMap[selectedPointName]?.name || selectedPointName);
+                            setRenameError(null);
+                            setIsRenamingPoint(true);
+                          }}
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-blue-100 hover:bg-blue-200 text-blue-800 text-[10px] font-bold cursor-pointer"
+                        >
+                          <Pencil size={10} />
+                          <span>Đổi tên</span>
+                        </button>
+                      </div>
                       <button
                         type="button"
                         onClick={() => {
@@ -2924,10 +3597,18 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
                             selectedShape,
                             heightParam,
                             radiusParam,
-                            quadBaseType
+                            quadBaseType,
+                            trapezoidVariant
                           )[selectedPointName];
                           if (def) {
-                            setVertexCoords((prev) => ({ ...prev, [selectedPointName]: def }));
+                            setVertexCoords((prev) => ({
+                              ...prev,
+                              [selectedPointName]: {
+                                ...def,
+                                name: prev[selectedPointName]?.name || def.name,
+                                label: prev[selectedPointName]?.label || def.label,
+                              },
+                            }));
                           }
                         }}
                         className="text-[10px] text-slate-500 hover:text-blue-600 underline"
@@ -3151,6 +3832,16 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
               />
               <span>Tô bóng mặt khối 3D mềm mại</span>
             </label>
+
+            <label className="flex items-center gap-2 cursor-pointer font-bold text-slate-700">
+              <input
+                type="checkbox"
+                checked={showEdgeLengths}
+                onChange={(e) => setShowEdgeLengths(e.target.checked)}
+                className="rounded text-blue-600 focus:ring-blue-500"
+              />
+              <span>Hiện số đo độ dài trên đoạn thẳng</span>
+            </label>
           </div>
 
           {/* Nút xoay 360 */}
@@ -3242,11 +3933,115 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
               </span>
             </span>
           </div>
-        ) : selectedPointName ? (
-          <div className="w-full max-w-[500px] mb-2 px-3 py-1 rounded-xl bg-blue-50 border border-blue-200 text-blue-800 text-[11px] font-bold flex items-center justify-end">
-            <span>Đang chọn điểm [{allPointsMap[selectedPointName]?.name || selectedPointName}]</span>
+        ) : editingEdgeKey && editableLengthEdges.find((ed) => ed.key === editingEdgeKey) ? (() => {
+          const ed = editableLengthEdges.find((item) => item.key === editingEdgeKey)!;
+          return (
+            <div className="w-full max-w-[520px] mb-2 px-3 py-1.5 rounded-xl bg-sky-50 border border-sky-300 text-sky-950 text-[11px] font-bold flex flex-wrap items-center justify-between gap-2 shadow-2xs">
+              <span>
+                Độ dài đoạn <strong className="font-mono text-sky-700">{ed.disp1}{ed.disp2}</strong>:
+              </span>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  handleCommitSingleEdgeLength(ed.key, editingEdgeDraft);
+                  setEditingEdgeKey(null);
+                }}
+                className="flex items-center gap-1.5"
+              >
+                <input
+                  type="number"
+                  step="any"
+                  min="0.01"
+                  autoFocus
+                  value={editingEdgeDraft}
+                  onChange={(e) => setEditingEdgeDraft(e.target.value)}
+                  placeholder={formatEdgeUnitLength(ed.currentUnitLen)}
+                  className="w-20 h-7 px-2 rounded-lg border border-sky-300 bg-white text-slate-900 font-mono font-bold text-xs text-center focus:outline-none focus:border-sky-600"
+                />
+                <button
+                  type="submit"
+                  className="h-7 px-2.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                >
+                  <Check size={12} />
+                  <span>Áp dụng</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEditingEdgeKey(null)}
+                  className="h-7 px-2 rounded-lg bg-white hover:bg-slate-100 text-slate-600 border border-slate-200 text-[11px] font-bold flex items-center cursor-pointer"
+                >
+                  <X size={12} />
+                </button>
+              </form>
+            </div>
+          );
+        })() : selectedPointName && allPointsMap[selectedPointName] ? (
+          <div className="w-full max-w-[520px] mb-2 px-3 py-1.5 rounded-xl bg-blue-50 border border-blue-200 text-blue-900 text-[11px] font-bold flex flex-wrap items-center justify-between gap-2 shadow-2xs">
+            <span>
+              Đang chọn đỉnh: <strong className="text-blue-700">[{allPointsMap[selectedPointName]?.name || selectedPointName}]</strong>
+            </span>
+
+            {isRenamingPoint ? (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  handleRenamePoint(selectedPointName, renameDraft);
+                }}
+                className="flex items-center gap-1.5 flex-wrap"
+              >
+                <input
+                  type="text"
+                  autoFocus
+                  maxLength={10}
+                  value={renameDraft}
+                  onChange={(e) => {
+                    setRenameDraft(e.target.value);
+                    setRenameError(null);
+                  }}
+                  placeholder="Tên đỉnh mới..."
+                  className="w-24 h-7 px-2 rounded-lg border border-blue-300 bg-white text-slate-900 font-bold text-xs focus:outline-none focus:border-blue-600"
+                />
+                <button
+                  type="submit"
+                  className="h-7 px-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                >
+                  <Check size={12} />
+                  <span>Lưu</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsRenamingPoint(false);
+                    setRenameError(null);
+                  }}
+                  className="h-7 px-2 rounded-lg bg-white hover:bg-slate-100 text-slate-600 border border-slate-200 text-[11px] font-bold flex items-center cursor-pointer"
+                >
+                  <X size={12} />
+                </button>
+                {renameError && (
+                  <span className="w-full text-[10px] text-rose-600 font-semibold">{renameError}</span>
+                )}
+              </form>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setRenameDraft(allPointsMap[selectedPointName]?.name || selectedPointName);
+                  setRenameError(null);
+                  setIsRenamingPoint(true);
+                }}
+                className="px-2.5 py-1 rounded-lg bg-white hover:bg-blue-100 text-blue-700 border border-blue-300 text-[11px] font-extrabold flex items-center gap-1 cursor-pointer transition-colors"
+              >
+                <Pencil size={11} />
+                <span>Đổi tên đỉnh</span>
+              </button>
+            )}
           </div>
-        ) : null}
+        ) : (
+          <div className="w-full max-w-[520px] mb-2 px-3 py-1 rounded-xl bg-slate-50 border border-slate-200 text-slate-500 text-[11px] font-medium text-center">
+            Mẹo: Nhấp vào đỉnh để đổi tên, hoặc mở thẻ <strong>Độ Dài</strong> để nhập kích thước cạnh theo tỷ lệ.
+          </div>
+        )}
 
         {/* Canvas SVG 3D Container */}
         <div className="w-full max-w-[520px] aspect-5/4 relative flex items-center justify-center select-none overflow-hidden rounded-3xl border border-slate-200 bg-gradient-to-b from-slate-50/70 to-white shadow-inner">
@@ -3470,7 +4265,46 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
                     );
                   })}
 
-                  {/* Nhãn và đỉnh gốc: S, A, B, C, D */}
+                  {/* Ký hiệu góc vuông tại A và D khi đáy là hình thang vuông */}
+                  {quadBaseType === 'trapezoid' && trapezoidVariant === 'right' && (() => {
+                    const makeRightAngleMark = (
+                      v: { x: number; y: number; z: number },
+                      u1Target: { x: number; y: number; z: number },
+                      u2Target: { x: number; y: number; z: number },
+                      size = 16
+                    ) => {
+                      const d1 = { x: u1Target.x - v.x, y: u1Target.y - v.y, z: u1Target.z - v.z };
+                      const d2 = { x: u2Target.x - v.x, y: u2Target.y - v.y, z: u2Target.z - v.z };
+                      const l1 = Math.hypot(d1.x, d1.y, d1.z) || 1;
+                      const l2 = Math.hypot(d2.x, d2.y, d2.z) || 1;
+                      const p1 = project3D(v.x + (d1.x / l1) * size, v.y + (d1.y / l1) * size, v.z + (d1.z / l1) * size);
+                      const p3 = project3D(v.x + (d2.x / l2) * size, v.y + (d2.y / l2) * size, v.z + (d2.z / l2) * size);
+                      const p2 = project3D(
+                        v.x + (d1.x / l1) * size + (d2.x / l2) * size,
+                        v.y + (d1.y / l1) * size + (d2.y / l2) * size,
+                        v.z + (d1.z / l1) * size + (d2.z / l2) * size
+                      );
+                      return `${p1.x},${p1.y} ${p2.x},${p2.y} ${p3.x},${p3.y}`;
+                    };
+                    return (
+                      <g className="pointer-events-none">
+                        <polyline
+                          points={makeRightAngleMark(A_pt, B_pt, D_pt)}
+                          fill="none"
+                          stroke="#ef4444"
+                          strokeWidth="1.3"
+                        />
+                        <polyline
+                          points={makeRightAngleMark(D_pt, A_pt, C_pt)}
+                          fill="none"
+                          stroke="#ef4444"
+                          strokeWidth="1.3"
+                        />
+                      </g>
+                    );
+                  })()}
+
+                  {/* Nhãn và đỉnh gốc: S, A, B, C, D (hiển thị tên đã đổi nếu có) */}
                   {(['S', 'A', 'B', 'C', 'D'] as const).map((keyName) => {
                     const pt = proj[keyName];
                     const vx = pt.x - center2D.x;
@@ -3478,6 +4312,7 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
                     const len = Math.hypot(vx, vy) || 1;
                     const dx = (vx / len) * 14;
                     const dy = (vy / len) * 14 + 3;
+                    const displayLabel = vertexCoords[keyName]?.name || keyName;
                     return (
                       <g
                         key={keyName}
@@ -3487,13 +4322,13 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
                         <circle
                           cx={pt.x}
                           cy={pt.y}
-                          r={selectedPointName === keyName ? 5 : 3.5}
+                          r={selectedPointName === keyName ? 5.5 : 3.8}
                           fill={selectedPointName === keyName ? '#f59e0b' : '#2563eb'}
                           stroke="#ffffff"
                           strokeWidth="1.5"
                         />
                         <text x={pt.x + dx} y={pt.y + dy} textAnchor="middle" fill="#0f172a" fontSize="11">
-                          {keyName}
+                          {displayLabel}
                         </text>
                       </g>
                     );
@@ -3592,6 +4427,7 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
                     const len = Math.hypot(vx, vy) || 1;
                     const dx = (vx / len) * 14;
                     const dy = (vy / len) * 14 + 3;
+                    const displayLabel = vertexCoords[keyName]?.name || keyName;
                     return (
                       <g
                         key={keyName}
@@ -3601,13 +4437,13 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
                         <circle
                           cx={pt.x}
                           cy={pt.y}
-                          r={selectedPointName === keyName ? 5 : 3.5}
+                          r={selectedPointName === keyName ? 5.5 : 3.8}
                           fill={selectedPointName === keyName ? '#f59e0b' : '#6366f1'}
                           stroke="#ffffff"
                           strokeWidth="1.5"
                         />
                         <text x={pt.x + dx} y={pt.y + dy} textAnchor="middle" fill="#0f172a" fontSize="11">
-                          {keyName}
+                          {displayLabel}
                         </text>
                       </g>
                     );
@@ -3724,28 +4560,28 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
                   <g onMouseDown={(e) => handlePointMouseDown('S', e)} className="cursor-pointer">
                     <circle cx={S.x} cy={S.y} r={selectedPointName === 'S' ? 5 : 3.5} fill="#2563eb" stroke="#ffffff" strokeWidth="1.5" />
                     <text x={S.x} y={S.y - 9} textAnchor="middle" fill="#0f172a" fontSize="11">
-                      S
+                      {vertexCoords.S?.name || 'S'}
                     </text>
                   </g>
 
                   <g onMouseDown={(e) => handlePointMouseDown('O', e)} className="cursor-pointer">
                     <circle cx={O.x} cy={O.y} r={selectedPointName === 'O' ? 4.5 : 3} fill="#ef4444" stroke="#ffffff" strokeWidth="1.5" />
                     <text x={O.x - 12} y={O.y + 4} fill="#ef4444" fontSize="11">
-                      O
+                      {vertexCoords.O?.name || 'O'}
                     </text>
                   </g>
 
                   <g onMouseDown={(e) => handlePointMouseDown('A', e)} className="cursor-pointer">
                     <circle cx={A_end.x} cy={A_end.y} r={selectedPointName === 'A' ? 4.5 : 3} fill="#2563eb" stroke="#ffffff" strokeWidth="1.5" />
                     <text x={A_end.x - 10} y={A_end.y + 12} fill="#0f172a" fontSize="10.5">
-                      A
+                      {vertexCoords.A?.name || 'A'}
                     </text>
                   </g>
 
                   <g onMouseDown={(e) => handlePointMouseDown('B', e)} className="cursor-pointer">
                     <circle cx={B_end.x} cy={B_end.y} r={selectedPointName === 'B' ? 4.5 : 3} fill="#2563eb" stroke="#ffffff" strokeWidth="1.5" />
                     <text x={B_end.x + 8} y={B_end.y + 12} fill="#0f172a" fontSize="10.5">
-                      B
+                      {vertexCoords.B?.name || 'B'}
                     </text>
                   </g>
                 </g>
@@ -3886,7 +4722,7 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
                           strokeWidth="1.5"
                         />
                         <text x={pt.x + dx} y={pt.y + dy} textAnchor="middle" fill="#0f172a" fontSize="10">
-                          {item.display}
+                          {vertexCoords[item.keyName]?.name || item.display}
                         </text>
                       </g>
                     );
@@ -4018,7 +4854,7 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
                           strokeWidth="1.5"
                         />
                         <text x={pt.x + dx} y={pt.y + dy} textAnchor="middle" fill="#0f172a" fontSize="10">
-                          {item.display}
+                          {vertexCoords[item.keyName]?.name || item.display}
                         </text>
                       </g>
                     );
@@ -4136,7 +4972,7 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
                         strokeWidth="1.2"
                       />
                       <text x={item.pt.x + item.dx} y={item.pt.y + item.dy} fill={item.color} fontSize="10.5">
-                        {item.display}
+                        {vertexCoords[item.keyName]?.name || item.display}
                       </text>
                     </g>
                   ))}
@@ -4273,6 +5109,69 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
                 );
               }
             })}
+
+            {/* 2.5. NHÃN ĐỘ DÀI ĐOẠN THẲNG TƯƠNG TÁC TRÊN HÌNH */}
+            {showEdgeLengths &&
+              editableLengthEdges
+                .filter((ed) => {
+                  const isLocked = constrainedLengths[ed.key] !== undefined;
+                  if (isLocked) return true;
+                  // Ẩn bớt đường chéo khi chưa khóa để hình thoáng gọn
+                  return !ed.category.startsWith('Đường chéo') && !ed.category.startsWith('Chéo');
+                })
+                .map((ed) => {
+                  const p1 = allPointsMap[ed.p1];
+                  const p2 = allPointsMap[ed.p2];
+                  if (!p1 || !p2) return null;
+                  const s1 = project3D(p1.x, p1.y, p1.z);
+                  const s2 = project3D(p2.x, p2.y, p2.z);
+                  const mx = (s1.x + s2.x) / 2;
+                  const my = (s1.y + s2.y) / 2;
+                  const isLocked = constrainedLengths[ed.key] !== undefined;
+                  const labelText = isLocked
+                    ? formatEdgeUnitLength(constrainedLengths[ed.key])
+                    : formatEdgeUnitLength(ed.currentUnitLen);
+                  const pillWidth = Math.max(24, labelText.length * 6.5 + 10);
+
+                  return (
+                    <g
+                      key={`len-${ed.key}`}
+                      onMouseDown={(e) => {
+                        e.stopPropagation();
+                        setEditingEdgeKey(ed.key);
+                        setEditingEdgeDraft(
+                          constrainedLengths[ed.key] !== undefined
+                            ? String(constrainedLengths[ed.key])
+                            : formatEdgeUnitLength(ed.currentUnitLen)
+                        );
+                      }}
+                      className="cursor-pointer select-none"
+                    >
+                      <rect
+                        x={mx - pillWidth / 2}
+                        y={my - 8}
+                        width={pillWidth}
+                        height={16}
+                        rx={6}
+                        fill={isLocked ? '#0284c7' : '#ffffff'}
+                        fillOpacity={isLocked ? 0.94 : 0.88}
+                        stroke={isLocked ? '#0369a1' : '#94a3b8'}
+                        strokeWidth={1}
+                      />
+                      <text
+                        x={mx}
+                        y={my + 3}
+                        textAnchor="middle"
+                        fontSize="9.5"
+                        fontWeight="bold"
+                        className="font-mono"
+                        fill={isLocked ? '#ffffff' : '#334155'}
+                      >
+                        {labelText}
+                      </text>
+                    </g>
+                  );
+                })}
 
             {/* 3. CÁC ĐIỂM TỰ TẠO (TRUNG ĐIỂM, TỈ LỆ, TRỌNG TÂM, MỚI) */}
             {customPoints.map((pt) => {

@@ -11,7 +11,20 @@ import {
   Minimize2,
   Play,
   Pause,
+  Check,
+  X,
+  Pencil,
+  Ruler,
+  Lock,
 } from 'lucide-react';
+import {
+  solveProportionalShape,
+  getShapeEdgeDescriptors,
+  makeEdgeKey,
+  dist3D,
+  SolverShapeKind,
+  Vec3,
+} from './geometryLengthSolver';
 
 export type ThreeShapeType =
   | 'pyramid_s_abcd'
@@ -24,6 +37,7 @@ export type ThreeShapeType =
   | 'surface_saddle';
 
 export type PyramidBaseType = 'parallelogram' | 'trapezoid' | 'quadrilateral';
+export type TrapezoidVariant = 'normal' | 'isosceles' | 'right';
 
 interface Three3DSceneViewProps {
   onExportSnapshot?: (dataUrl: string, title: string) => void;
@@ -33,6 +47,12 @@ const PYRAMID_BASE_LABELS: Record<PyramidBaseType, string> = {
   parallelogram: 'Hình bình hành',
   trapezoid: 'Hình thang',
   quadrilateral: 'Tứ giác',
+};
+
+const TRAPEZOID_VARIANT_LABELS: Record<TrapezoidVariant, string> = {
+  normal: 'Thang thường',
+  isosceles: 'Thang cân',
+  right: 'Thang vuông',
 };
 
 const disposeMaterialResources = (mat: THREE.Material) => {
@@ -86,6 +106,12 @@ export const Three3DSceneView: React.FC<Three3DSceneViewProps> = ({ onExportSnap
   // UI Control states
   const [currentShape, setCurrentShape] = useState<ThreeShapeType>('pyramid_s_abcd');
   const [pyramidBaseType, setPyramidBaseType] = useState<PyramidBaseType>('parallelogram');
+  const [trapezoidVariant, setTrapezoidVariant] = useState<TrapezoidVariant>('normal');
+  const [customVertexNames, setCustomVertexNames] = useState<Record<string, string>>({});
+  const [editingVertex, setEditingVertex] = useState<{ key: string; currentName: string } | null>(null);
+  const [vertexNameDraft, setVertexNameDraft] = useState<string>('');
+  const [vertexRenameError, setVertexRenameError] = useState<string | null>(null);
+  const [isHoveringVertex, setIsHoveringVertex] = useState<boolean>(false);
   const [wireframeMode, setWireframeMode] = useState<boolean>(false);
   const [showSectionPlane, setShowSectionPlane] = useState<boolean>(true);
   const [showCoordinateAxes, setShowCoordinateAxes] = useState<boolean>(true);
@@ -95,16 +121,29 @@ export const Three3DSceneView: React.FC<Three3DSceneViewProps> = ({ onExportSnap
   const [opacityVal, setOpacityVal] = useState<number>(0.75);
   const [isDockCollapsed, setIsDockCollapsed] = useState<boolean>(false);
   const [snapshotSuccess, setSnapshotSuccess] = useState<boolean>(false);
+  const [showLengthPanel, setShowLengthPanel] = useState<boolean>(false);
+  const [constrainedLengths, setConstrainedLengths] = useState<Record<string, number>>({});
+  const [lengthDrafts, setLengthDrafts] = useState<Record<string, string>>({});
+  const [lengthUnitScale, setLengthUnitScale] = useState<number>(0.75);
+  const [lengthWarning, setLengthWarning] = useState<string | null>(null);
+  const [solvedVerts, setSolvedVerts] = useState<Record<string, Vec3> | null>(null);
 
   // References for live 3D mutations without React re-renders
   const sceneRef = useRef<THREE.Scene | null>(null);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const subjectGroupRef = useRef<THREE.Group | null>(null);
+  const clickableVerticesRef = useRef<THREE.Object3D[]>([]);
+  const raycasterRef = useRef<THREE.Raycaster>(new THREE.Raycaster());
+  const mouseVecRef = useRef<THREE.Vector2>(new THREE.Vector2());
+  const lastHoverCheckRef = useRef<number>(0);
+  const customVertexNamesRef = useRef<Record<string, string>>(customVertexNames);
   const animFrameIdRef = useRef<number | null>(null);
   const isSoftwareGlRef = useRef<boolean>(false);
   const autoRotateRef = useRef<boolean>(autoRotate);
   const isDraggingRef = useRef<boolean>(false);
+  const hasDraggedRef = useRef<boolean>(false);
+  const pointerDownPosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const prevMousePosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const sphericalRef = useRef<THREE.Spherical>(new THREE.Spherical(7.6, Math.PI / 3, Math.PI / 4));
   const targetSphericalRef = useRef<THREE.Spherical>(new THREE.Spherical(7.6, Math.PI / 3, Math.PI / 4));
@@ -112,6 +151,10 @@ export const Three3DSceneView: React.FC<Three3DSceneViewProps> = ({ onExportSnap
   useEffect(() => {
     autoRotateRef.current = autoRotate;
   }, [autoRotate]);
+
+  useEffect(() => {
+    customVertexNamesRef.current = customVertexNames;
+  }, [customVertexNames]);
 
   // Procedural Contact Shadow Texture Generator (Zero external 404 dependencies)
   const createContactShadowTexture = () => {
@@ -200,12 +243,143 @@ export const Three3DSceneView: React.FC<Three3DSceneViewProps> = ({ onExportSnap
     group.add(new THREE.LineSegments(geo, mat));
   };
 
+  const mapToSolverShape = (shape: ThreeShapeType): SolverShapeKind | null => {
+    switch (shape) {
+      case 'pyramid_s_abcd':
+        return 'pyramid_quad';
+      case 'pyramid_s_abc':
+        return 'pyramid_tri';
+      case 'prism_tri':
+        return 'prism';
+      case 'cube_poly':
+        return 'cube';
+      case 'cone_revolution':
+        return 'cone';
+      case 'cylinder_revolution':
+        return 'cylinder';
+      default:
+        return null;
+    }
+  };
+
+  const getDefaultBaseVerts = (
+    shapeType: ThreeShapeType,
+    baseVariant: PyramidBaseType,
+    trapVariant: TrapezoidVariant
+  ): Record<string, Vec3> => {
+    if (shapeType === 'pyramid_s_abcd') {
+      const h = 2.72;
+      const baseCorners: [number, number][] =
+        baseVariant === 'trapezoid'
+          ? trapVariant === 'isosceles'
+            ? [
+                [-1.75, 1.15],
+                [1.75, 1.15],
+                [0.9, -1.15],
+                [-0.9, -1.15],
+              ]
+            : trapVariant === 'right'
+            ? [
+                [-1.55, 1.15],
+                [1.8, 1.15],
+                [0.65, -1.15],
+                [-1.55, -1.15],
+              ]
+            : [
+                [-1.8, 1.15],
+                [1.55, 1.15],
+                [0.95, -1.15],
+                [-0.75, -1.15],
+              ]
+          : baseVariant === 'quadrilateral'
+          ? [
+              [-1.65, 1.15],
+              [1.35, 1.45],
+              [1.85, -0.85],
+              [-0.85, -1.35],
+            ]
+          : [
+              [-1.55, 1.15],
+              [1.15, 1.15],
+              [1.55, -1.15],
+              [-1.15, -1.15],
+            ];
+      return {
+        S: { x: 0, y: h, z: 0 },
+        A: { x: baseCorners[0][0], y: 0, z: baseCorners[0][1] },
+        B: { x: baseCorners[1][0], y: 0, z: baseCorners[1][1] },
+        C: { x: baseCorners[2][0], y: 0, z: baseCorners[2][1] },
+        D: { x: baseCorners[3][0], y: 0, z: baseCorners[3][1] },
+      };
+    }
+    if (shapeType === 'pyramid_s_abc') {
+      return {
+        S: { x: 0, y: 2.72, z: 0.15 },
+        A: { x: -1.65, y: 0, z: 1.05 },
+        B: { x: 1.65, y: 0, z: 1.05 },
+        C: { x: 0.15, y: 0, z: -1.55 },
+      };
+    }
+    if (shapeType === 'prism_tri') {
+      const h = 2.37;
+      return {
+        A: { x: -1.45, y: 0, z: 1.0 },
+        B: { x: 1.45, y: 0, z: 1.0 },
+        C: { x: 0.1, y: 0, z: -1.35 },
+        A1: { x: -1.45, y: h, z: 1.0 },
+        B1: { x: 1.45, y: h, z: 1.0 },
+        C1: { x: 0.1, y: h, z: -1.35 },
+      };
+    }
+    if (shapeType === 'cube_poly') {
+      const s = 1.1;
+      const h = 2.2;
+      return {
+        A: { x: -s, y: 0, z: s },
+        B: { x: s, y: 0, z: s },
+        C: { x: s, y: 0, z: -s },
+        D: { x: -s, y: 0, z: -s },
+        A1: { x: -s, y: h, z: s },
+        B1: { x: s, y: h, z: s },
+        C1: { x: s, y: h, z: -s },
+        D1: { x: -s, y: h, z: -s },
+      };
+    }
+    if (shapeType === 'cone_revolution') {
+      const r = 1.75;
+      const h = 3.0;
+      return {
+        S: { x: 0, y: h, z: 0 },
+        O: { x: 0, y: 0, z: 0 },
+        A: { x: -r, y: 0, z: 0 },
+        B: { x: r, y: 0, z: 0 },
+      };
+    }
+    if (shapeType === 'cylinder_revolution') {
+      const r = 1.45;
+      const h = 2.55;
+      return {
+        O: { x: 0, y: 0, z: 0 },
+        O1: { x: 0, y: h, z: 0 },
+        A: { x: -r, y: 0, z: 0 },
+        B: { x: r, y: 0, z: 0 },
+        A1: { x: -r, y: h, z: 0 },
+        B1: { x: r, y: h, z: 0 },
+      };
+    }
+    return {};
+  };
+
   // Build Procedural Composite Subjects
   const buildSubject = (
     shapeType: ThreeShapeType,
     baseVariant: PyramidBaseType,
-    group: THREE.Group
+    trapVariant: TrapezoidVariant,
+    group: THREE.Group,
+    vertexOverrides: Record<string, string> = customVertexNamesRef.current,
+    vertsOverride: Record<string, Vec3> | null = solvedVerts
   ) => {
+    clickableVerticesRef.current = [];
     disposeObjectTree(group);
 
     const shadowTex = createContactShadowTexture();
@@ -320,57 +494,65 @@ export const Three3DSceneView: React.FC<Three3DSceneViewProps> = ({ onExportSnap
       depthWrite: false,
     });
 
+    const getDisplayName = (defaultLabel: string) =>
+      vertexOverrides[defaultLabel]?.trim() || defaultLabel;
+
     const addVertexMarker = (
       pos: THREE.Vector3,
-      label: string,
+      defaultLabel: string,
       offset: THREE.Vector3,
       isApex = false
     ) => {
+      const displayLabel = getDisplayName(defaultLabel);
       const dot = new THREE.Mesh(
         new THREE.SphereGeometry(isApex ? 0.1 : 0.065, 20, 20),
         isApex ? accentMat : vertexDotMat
       );
       dot.position.copy(pos);
+      dot.userData = { vertexKey: defaultLabel, currentName: displayLabel };
       group.add(dot);
 
+      // Hitbox vô hình rộng hơn để dễ bấm trúng đỉnh trong không gian 3D
+      const hitMesh = new THREE.Mesh(
+        new THREE.SphereGeometry(0.28, 12, 12),
+        new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false })
+      );
+      hitMesh.position.copy(pos);
+      hitMesh.userData = { vertexKey: defaultLabel, currentName: displayLabel };
+      group.add(hitMesh);
+
       const sprite = createVertexLabelSprite(
-        label,
+        displayLabel,
         isApex ? '#fef3c7' : '#f8fafc',
         isApex ? 'rgba(180, 83, 9, 0.9)' : 'rgba(15, 23, 42, 0.88)',
         isApex ? '#f59e0b' : 'rgba(56, 189, 248, 0.7)'
       );
       sprite.position.copy(pos).add(offset);
+      sprite.userData = { vertexKey: defaultLabel, currentName: displayLabel };
       group.add(sprite);
+
+      clickableVerticesRef.current.push(hitMesh, sprite);
     };
 
     if (shapeType === 'pyramid_s_abcd') {
       const yBase = 0.08;
-      const h = 2.8;
+      const activeVerts =
+        vertsOverride && vertsOverride.S && vertsOverride.A && vertsOverride.B && vertsOverride.C && vertsOverride.D
+          ? vertsOverride
+          : getDefaultBaseVerts(shapeType, baseVariant, trapVariant);
 
-      const baseCorners: [number, number][] =
-        baseVariant === 'trapezoid'
-          ? [
-              [-1.75, 1.15], // A
-              [1.75, 1.15], // B  (AB // CD, AB > CD)
-              [0.9, -1.15], // C
-              [-1.0, -1.15], // D
-            ]
-          : baseVariant === 'quadrilateral'
-          ? [
-              [-1.65, 1.15], // A
-              [1.35, 1.45], // B
-              [1.85, -0.85], // C
-              [-0.85, -1.35], // D
-            ]
-          : [
-              [-1.55, 1.15], // A (Hình bình hành)
-              [1.15, 1.15], // B
-              [1.55, -1.15], // C
-              [-1.15, -1.15], // D
-            ];
+      const baseCorners: [number, number][] = [
+        [activeVerts.A.x, activeVerts.A.z],
+        [activeVerts.B.x, activeVerts.B.z],
+        [activeVerts.C.x, activeVerts.C.z],
+        [activeVerts.D.x, activeVerts.D.z],
+      ];
 
-      const [A, B, C, D] = baseCorners.map(([bx, bz]) => new THREE.Vector3(bx, yBase, bz));
-      const S = new THREE.Vector3(0, h, 0);
+      const A = new THREE.Vector3(activeVerts.A.x, yBase + activeVerts.A.y, activeVerts.A.z);
+      const B = new THREE.Vector3(activeVerts.B.x, yBase + activeVerts.B.y, activeVerts.B.z);
+      const C = new THREE.Vector3(activeVerts.C.x, yBase + activeVerts.C.y, activeVerts.C.z);
+      const D = new THREE.Vector3(activeVerts.D.x, yBase + activeVerts.D.y, activeVerts.D.z);
+      const S = new THREE.Vector3(activeVerts.S.x, yBase + activeVerts.S.y, activeVerts.S.z);
 
       // 1. Extruded polygonal base slab aligned flush with top at yBase
       const baseShape = new THREE.Shape();
@@ -442,13 +624,14 @@ export const Three3DSceneView: React.FC<Three3DSceneViewProps> = ({ onExportSnap
 
       // 4. Height Pillar SO
       if (showHeightPillar) {
-        const pillarGeo = new THREE.CylinderGeometry(0.028, 0.028, h - yBase, 16);
+        const pillarH = Math.max(0.15, S.y - yBase);
+        const pillarGeo = new THREE.CylinderGeometry(0.028, 0.028, pillarH, 16);
         const pillar = new THREE.Mesh(pillarGeo, heightPillarMat);
-        pillar.position.set(0, (h + yBase) / 2, 0);
+        pillar.position.set(S.x, (S.y + yBase) / 2, S.z);
         const footMark = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.02, 16), heightPillarMat);
-        footMark.position.set(0, yBase + 0.01, 0);
+        footMark.position.set(S.x, yBase + 0.01, S.z);
         const footLabel = createVertexLabelSprite('O', '#fecaca', 'rgba(127, 29, 29, 0.9)', '#ef4444');
-        footLabel.position.set(0.24, yBase + 0.2, 0.24);
+        footLabel.position.set(S.x + 0.24, yBase + 0.2, S.z + 0.24);
         footLabel.scale.set(0.42, 0.42, 1);
         group.add(pillar, footMark, footLabel);
       }
@@ -469,11 +652,14 @@ export const Three3DSceneView: React.FC<Three3DSceneViewProps> = ({ onExportSnap
       }
     } else if (shapeType === 'pyramid_s_abc') {
       const yBase = 0.08;
-      const h = 2.8;
-      const A = new THREE.Vector3(-1.65, yBase, 1.05);
-      const B = new THREE.Vector3(1.65, yBase, 1.05);
-      const C = new THREE.Vector3(0.15, yBase, -1.55);
-      const S = new THREE.Vector3(0, h, 0.15);
+      const activeVerts =
+        vertsOverride && vertsOverride.S && vertsOverride.A && vertsOverride.B && vertsOverride.C
+          ? vertsOverride
+          : getDefaultBaseVerts(shapeType, baseVariant, trapVariant);
+      const A = new THREE.Vector3(activeVerts.A.x, yBase + activeVerts.A.y, activeVerts.A.z);
+      const B = new THREE.Vector3(activeVerts.B.x, yBase + activeVerts.B.y, activeVerts.B.z);
+      const C = new THREE.Vector3(activeVerts.C.x, yBase + activeVerts.C.y, activeVerts.C.z);
+      const S = new THREE.Vector3(activeVerts.S.x, yBase + activeVerts.S.y, activeVerts.S.z);
 
       const baseShape = new THREE.Shape();
       baseShape.moveTo(A.x, A.z);
@@ -531,8 +717,9 @@ export const Three3DSceneView: React.FC<Three3DSceneViewProps> = ({ onExportSnap
 
       if (showHeightPillar) {
         const H = new THREE.Vector3(S.x, yBase, S.z);
-        const pillar = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, h - yBase, 16), heightPillarMat);
-        pillar.position.set(H.x, (h + yBase) / 2, H.z);
+        const pillarH = Math.max(0.15, S.y - yBase);
+        const pillar = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, pillarH, 16), heightPillarMat);
+        pillar.position.set(H.x, (S.y + yBase) / 2, H.z);
         const footMark = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.02, 16), heightPillarMat);
         footMark.position.set(H.x, yBase + 0.01, H.z);
         const footLabel = createVertexLabelSprite('H', '#fecaca', 'rgba(127, 29, 29, 0.9)', '#ef4444');
@@ -556,13 +743,17 @@ export const Three3DSceneView: React.FC<Three3DSceneViewProps> = ({ onExportSnap
       }
     } else if (shapeType === 'prism_tri') {
       const yBase = 0.08;
-      const h = 2.45;
-      const A = new THREE.Vector3(-1.45, yBase, 1.0);
-      const B = new THREE.Vector3(1.45, yBase, 1.0);
-      const C = new THREE.Vector3(0.1, yBase, -1.35);
-      const A1 = new THREE.Vector3(A.x, h, A.z);
-      const B1 = new THREE.Vector3(B.x, h, B.z);
-      const C1 = new THREE.Vector3(C.x, h, C.z);
+      const activeVerts =
+        vertsOverride && vertsOverride.A && vertsOverride.B && vertsOverride.C && vertsOverride.A1
+          ? vertsOverride
+          : getDefaultBaseVerts(shapeType, baseVariant, trapVariant);
+      const A = new THREE.Vector3(activeVerts.A.x, yBase + activeVerts.A.y, activeVerts.A.z);
+      const B = new THREE.Vector3(activeVerts.B.x, yBase + activeVerts.B.y, activeVerts.B.z);
+      const C = new THREE.Vector3(activeVerts.C.x, yBase + activeVerts.C.y, activeVerts.C.z);
+      const A1 = new THREE.Vector3(activeVerts.A1.x, yBase + activeVerts.A1.y, activeVerts.A1.z);
+      const B1 = new THREE.Vector3(activeVerts.B1.x, yBase + activeVerts.B1.y, activeVerts.B1.z);
+      const C1 = new THREE.Vector3(activeVerts.C1.x, yBase + activeVerts.C1.y, activeVerts.C1.z);
+      const h = A1.y;
 
       const baseShape = new THREE.Shape();
       baseShape.moveTo(A.x, A.z);
@@ -647,8 +838,12 @@ export const Three3DSceneView: React.FC<Three3DSceneViewProps> = ({ onExportSnap
         group.add(secMesh);
       }
     } else if (shapeType === 'cone_revolution') {
-      const r = 1.75;
-      const h = 3.0;
+      const activeVerts =
+        vertsOverride && vertsOverride.S && vertsOverride.O && vertsOverride.B
+          ? vertsOverride
+          : getDefaultBaseVerts(shapeType, baseVariant, trapVariant);
+      const r = Math.max(0.25, dist3D(activeVerts.O, activeVerts.B));
+      const h = Math.max(0.3, activeVerts.S.y - activeVerts.O.y);
 
       const baseRim = new THREE.Mesh(new THREE.TorusGeometry(r, 0.045, 16, 48), accentMat);
       baseRim.rotation.x = Math.PI / 2;
@@ -688,8 +883,12 @@ export const Three3DSceneView: React.FC<Three3DSceneViewProps> = ({ onExportSnap
         group.add(secMesh);
       }
     } else if (shapeType === 'cylinder_revolution') {
-      const r = 1.45;
-      const h = 2.55;
+      const activeVerts =
+        vertsOverride && vertsOverride.O && vertsOverride.O1 && vertsOverride.B
+          ? vertsOverride
+          : getDefaultBaseVerts(shapeType, baseVariant, trapVariant);
+      const r = Math.max(0.25, dist3D(activeVerts.O, activeVerts.B));
+      const h = Math.max(0.3, activeVerts.O1.y - activeVerts.O.y);
 
       const cylGeo = new THREE.CylinderGeometry(r, r, h, 48, 1, false);
       const cylMesh = new THREE.Mesh(cylGeo, glassPBR);
@@ -766,10 +965,16 @@ export const Three3DSceneView: React.FC<Three3DSceneViewProps> = ({ onExportSnap
       group.add(surfMesh);
     } else {
       // Cube ABCD.A'B'C'D'
-      const s = 1.1;
       const y0 = 0.08;
-      const y1 = 2.28;
-      const boxGeo = new THREE.BoxGeometry(s * 2, y1 - y0, s * 2);
+      const activeVerts =
+        vertsOverride && vertsOverride.A && vertsOverride.B && vertsOverride.C && vertsOverride.A1
+          ? vertsOverride
+          : getDefaultBaseVerts(shapeType, baseVariant, trapVariant);
+      const boxW = Math.max(0.25, Math.abs(activeVerts.B.x - activeVerts.A.x));
+      const boxD = Math.max(0.25, Math.abs(activeVerts.A.z - activeVerts.D.z));
+      const boxH = Math.max(0.25, Math.abs(activeVerts.A1.y - activeVerts.A.y));
+      const y1 = y0 + boxH;
+      const boxGeo = new THREE.BoxGeometry(boxW, boxH, boxD);
       const boxMesh = new THREE.Mesh(boxGeo, glassPBR);
       boxMesh.position.y = (y0 + y1) / 2;
       boxMesh.renderOrder = 4;
@@ -781,14 +986,16 @@ export const Three3DSceneView: React.FC<Three3DSceneViewProps> = ({ onExportSnap
       edges.position.y = (y0 + y1) / 2;
       group.add(boxMesh, edges);
 
-      const A = new THREE.Vector3(-s, y0, s);
-      const B = new THREE.Vector3(s, y0, s);
-      const C = new THREE.Vector3(s, y0, -s);
-      const D = new THREE.Vector3(-s, y0, -s);
-      const A1 = new THREE.Vector3(-s, y1, s);
-      const B1 = new THREE.Vector3(s, y1, s);
-      const C1 = new THREE.Vector3(s, y1, -s);
-      const D1 = new THREE.Vector3(-s, y1, -s);
+      const hw = boxW * 0.5;
+      const hd = boxD * 0.5;
+      const A = new THREE.Vector3(-hw, y0, hd);
+      const B = new THREE.Vector3(hw, y0, hd);
+      const C = new THREE.Vector3(hw, y0, -hd);
+      const D = new THREE.Vector3(-hw, y0, -hd);
+      const A1 = new THREE.Vector3(-hw, y1, hd);
+      const B1 = new THREE.Vector3(hw, y1, hd);
+      const C1 = new THREE.Vector3(hw, y1, -hd);
+      const D1 = new THREE.Vector3(-hw, y1, -hd);
 
       addVertexMarker(A, 'A', new THREE.Vector3(-0.24, 0.14, 0.24));
       addVertexMarker(B, 'B', new THREE.Vector3(0.24, 0.14, 0.24));
@@ -887,7 +1094,7 @@ export const Three3DSceneView: React.FC<Three3DSceneViewProps> = ({ onExportSnap
     subjectGroupRef.current = subjectGroup;
     scene.add(subjectGroup);
 
-    buildSubject(currentShape, pyramidBaseType, subjectGroup);
+    buildSubject(currentShape, pyramidBaseType, trapezoidVariant, subjectGroup, customVertexNamesRef.current);
 
     // 7. Render Loop with Software-WebGL Pacing & Smooth Damping
     let disposed = false;
@@ -978,11 +1185,21 @@ export const Three3DSceneView: React.FC<Three3DSceneViewProps> = ({ onExportSnap
   // Update subject when options change
   useEffect(() => {
     if (subjectGroupRef.current) {
-      buildSubject(currentShape, pyramidBaseType, subjectGroupRef.current);
+      buildSubject(
+        currentShape,
+        pyramidBaseType,
+        trapezoidVariant,
+        subjectGroupRef.current,
+        customVertexNames,
+        solvedVerts
+      );
     }
   }, [
     currentShape,
     pyramidBaseType,
+    trapezoidVariant,
+    customVertexNames,
+    solvedVerts,
     wireframeMode,
     showSectionPlane,
     showCoordinateAxes,
@@ -991,15 +1208,124 @@ export const Three3DSceneView: React.FC<Three3DSceneViewProps> = ({ onExportSnap
     opacityVal,
   ]);
 
+  const solverKind = mapToSolverShape(currentShape);
+  const currentActiveVerts =
+    solvedVerts || getDefaultBaseVerts(currentShape, pyramidBaseType, trapezoidVariant);
+
+  const resetLengths3D = () => {
+    setConstrainedLengths({});
+    setLengthDrafts({});
+    setLengthUnitScale(0.75);
+    setLengthWarning(null);
+    setSolvedVerts(null);
+  };
+
+  const applyLengths3D = (nextConstraints: Record<string, number>) => {
+    if (!solverKind) return;
+    const activeEntries = Object.entries(nextConstraints).filter(
+      ([, v]) => Number.isFinite(v) && v > 0
+    );
+    if (activeEntries.length === 0) {
+      resetLengths3D();
+      return;
+    }
+
+    const descriptors = getShapeEdgeDescriptors(solverKind);
+    let startScale = lengthUnitScale;
+    if (Object.keys(constrainedLengths).length === 0 && activeEntries.length === 1) {
+      const [firstKey, firstVal] = activeEntries[0];
+      const match = descriptors.find((d) => d.key === firstKey);
+      const pA = match ? currentActiveVerts[match.p1] : undefined;
+      const pB = match ? currentActiveVerts[match.p2] : undefined;
+      const d0 = pA && pB ? dist3D(pA, pB) : 2.3;
+      startScale = (d0 > 1e-4 ? d0 : 2.3) / firstVal;
+    }
+
+    const res = solveProportionalShape({
+      shape: solverKind,
+      quadBase: pyramidBaseType,
+      trapVariant: trapezoidVariant,
+      currentVerts: currentActiveVerts,
+      constrainedLengths: nextConstraints,
+      currentScale: startScale,
+      maxExtent: 2.35,
+      minExtent: 1.15,
+      minHeight: 0.25,
+    });
+
+    setConstrainedLengths(nextConstraints);
+    setLengthUnitScale(res.scale);
+    setLengthWarning(res.warning);
+    setSolvedVerts(res.verts);
+  };
+
+  const commitSingleEdge3D = (edgeKey: string, rawVal: string) => {
+    const trimmed = rawVal.trim().replace(',', '.');
+    if (!trimmed) {
+      const next = { ...constrainedLengths };
+      delete next[edgeKey];
+      setLengthDrafts((prev) => {
+        const copy = { ...prev };
+        delete copy[edgeKey];
+        return copy;
+      });
+      applyLengths3D(next);
+      return;
+    }
+    const parsed = parseFloat(trimmed);
+    if (!Number.isFinite(parsed) || parsed <= 0) return;
+    const next = { ...constrainedLengths, [edgeKey]: parsed };
+    setLengthDrafts((prev) => ({ ...prev, [edgeKey]: String(parsed) }));
+    applyLengths3D(next);
+  };
+
+  const pickVertexAtClientPos = (clientX: number, clientY: number) => {
+    if (!canvasRef.current || !cameraRef.current || clickableVerticesRef.current.length === 0) {
+      return null;
+    }
+    const rect = canvasRef.current.getBoundingClientRect();
+    mouseVecRef.current.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    mouseVecRef.current.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+    raycasterRef.current.setFromCamera(mouseVecRef.current, cameraRef.current);
+    const hits = raycasterRef.current.intersectObjects(clickableVerticesRef.current, false);
+    if (hits.length > 0) {
+      const ud = hits[0].object.userData as { vertexKey?: string; currentName?: string };
+      if (ud?.vertexKey) {
+        return {
+          key: ud.vertexKey,
+          currentName: ud.currentName || ud.vertexKey,
+        };
+      }
+    }
+    return null;
+  };
+
   // Mouse & Touch Orbit Event Handlers
   const handlePointerDown = (e: React.PointerEvent) => {
     isDraggingRef.current = true;
+    hasDraggedRef.current = false;
+    pointerDownPosRef.current = { x: e.clientX, y: e.clientY };
     prevMousePosRef.current = { x: e.clientX, y: e.clientY };
     (e.target as HTMLElement).setPointerCapture(e.pointerId);
   };
 
   const handlePointerMove = (e: React.PointerEvent) => {
-    if (!isDraggingRef.current) return;
+    if (!isDraggingRef.current) {
+      const now = Date.now();
+      if (now - lastHoverCheckRef.current > 50) {
+        lastHoverCheckRef.current = now;
+        const hovered = pickVertexAtClientPos(e.clientX, e.clientY);
+        setIsHoveringVertex(Boolean(hovered));
+      }
+      return;
+    }
+    const totalDist = Math.hypot(
+      e.clientX - pointerDownPosRef.current.x,
+      e.clientY - pointerDownPosRef.current.y
+    );
+    if (totalDist > 5) {
+      hasDraggedRef.current = true;
+    }
     const dx = e.clientX - prevMousePosRef.current.x;
     const dy = e.clientY - prevMousePosRef.current.y;
     prevMousePosRef.current = { x: e.clientX, y: e.clientY };
@@ -1009,10 +1335,36 @@ export const Three3DSceneView: React.FC<Three3DSceneViewProps> = ({ onExportSnap
   };
 
   const handlePointerUp = (e: React.PointerEvent) => {
+    const wasCleanClick = isDraggingRef.current && !hasDraggedRef.current;
     isDraggingRef.current = false;
     try {
       (e.target as HTMLElement).releasePointerCapture(e.pointerId);
     } catch {}
+
+    if (wasCleanClick) {
+      const hitVertex = pickVertexAtClientPos(e.clientX, e.clientY);
+      if (hitVertex) {
+        setEditingVertex(hitVertex);
+        setVertexNameDraft(hitVertex.currentName);
+        setVertexRenameError(null);
+      }
+    }
+  };
+
+  const handleSaveVertexRename = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingVertex) return;
+    const newName = vertexNameDraft.trim().slice(0, 8);
+    if (!newName) {
+      setVertexRenameError('Tên đỉnh không được để trống.');
+      return;
+    }
+    setCustomVertexNames((prev) => ({
+      ...prev,
+      [editingVertex.key]: newName,
+    }));
+    setEditingVertex(null);
+    setVertexRenameError(null);
   };
 
   const handleWheel = (e: React.WheelEvent) => {
@@ -1038,7 +1390,10 @@ export const Three3DSceneView: React.FC<Three3DSceneViewProps> = ({ onExportSnap
     if (!canvasRef.current || !rendererRef.current || !sceneRef.current || !cameraRef.current) return;
     rendererRef.current.render(sceneRef.current, cameraRef.current);
     const dataUrl = canvasRef.current.toDataURL('image/png');
-    const suffix = currentShape === 'pyramid_s_abcd' ? `_${pyramidBaseType}` : '';
+    const suffix =
+      currentShape === 'pyramid_s_abcd'
+        ? `_${pyramidBaseType}${pyramidBaseType === 'trapezoid' ? `_${trapezoidVariant}` : ''}`
+        : '';
     if (onExportSnapshot) {
       onExportSnapshot(dataUrl, `Hinh_3D_${currentShape}${suffix}.png`);
     } else {
@@ -1076,13 +1431,61 @@ export const Three3DSceneView: React.FC<Three3DSceneViewProps> = ({ onExportSnap
       {/* 3D WebGL Canvas Container */}
       <div
         ref={mountRef}
-        className="w-full h-full relative cursor-grab active:cursor-grabbing touch-none"
+        className={`w-full h-full relative touch-none ${
+          isHoveringVertex ? 'cursor-pointer' : 'cursor-grab active:cursor-grabbing'
+        }`}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onWheel={handleWheel}
       >
         <canvas ref={canvasRef} className="w-full h-full block" />
+
+        {/* Click-to-rename Vertex Popover (Solid background, no backdrop-blur over WebGL) */}
+        {editingVertex && (
+          <div
+            className="absolute top-4 left-4 z-20 bg-slate-900 border border-amber-400/70 rounded-2xl p-3 shadow-2xl w-64 space-y-2"
+            onPointerDown={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between text-xs font-bold text-amber-300">
+              <span className="inline-flex items-center gap-1.5">
+                <Pencil size={12} />
+                <span>Đổi tên đỉnh [{editingVertex.currentName}]</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setEditingVertex(null)}
+                className="text-slate-400 hover:text-white p-0.5 rounded cursor-pointer"
+              >
+                <X size={14} />
+              </button>
+            </div>
+            <form onSubmit={handleSaveVertexRename} className="flex items-center gap-1.5">
+              <input
+                type="text"
+                autoFocus
+                maxLength={8}
+                value={vertexNameDraft}
+                onChange={(e) => {
+                  setVertexNameDraft(e.target.value);
+                  setVertexRenameError(null);
+                }}
+                placeholder="Tên đỉnh..."
+                className="flex-1 h-8 px-2.5 rounded-lg bg-slate-800 border border-slate-600 text-white text-xs font-bold focus:outline-none focus:border-amber-400"
+              />
+              <button
+                type="submit"
+                className="h-8 px-2.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs flex items-center gap-1 cursor-pointer"
+              >
+                <Check size={13} />
+                <span>Lưu</span>
+              </button>
+            </form>
+            {vertexRenameError && (
+              <p className="text-[10px] text-rose-400 font-semibold">{vertexRenameError}</p>
+            )}
+          </div>
+        )}
 
         {/* Quick Toolbar (Top-Right) */}
         <div className="absolute top-4 right-4 z-10 flex items-center gap-1.5 bg-slate-900/95 border border-slate-700/80 p-1.5 rounded-2xl shadow-lg">
@@ -1159,7 +1562,12 @@ export const Three3DSceneView: React.FC<Three3DSceneViewProps> = ({ onExportSnap
                     <button
                       key={item.id}
                       type="button"
-                      onClick={() => setCurrentShape(item.id)}
+                      onClick={() => {
+                        setCurrentShape(item.id);
+                        setCustomVertexNames({});
+                        setEditingVertex(null);
+                        resetLengths3D();
+                      }}
                       className={`py-1 px-2 rounded-xl text-[11px] font-bold text-left transition-all cursor-pointer ${
                         currentShape === item.id
                           ? 'bg-blue-600 text-white shadow'
@@ -1174,26 +1582,191 @@ export const Three3DSceneView: React.FC<Three3DSceneViewProps> = ({ onExportSnap
 
               {/* Pyramid Base Sub-Selector */}
               {currentShape === 'pyramid_s_abcd' && (
-                <div className="pt-1.5 border-t border-slate-800">
-                  <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block mb-1">
-                    Dạng đáy chóp S.ABCD:
-                  </label>
-                  <div className="grid grid-cols-3 gap-1">
-                    {(['parallelogram', 'trapezoid', 'quadrilateral'] as PyramidBaseType[]).map((base) => (
-                      <button
-                        key={base}
-                        type="button"
-                        onClick={() => setPyramidBaseType(base)}
-                        className={`py-1 px-1.5 rounded-lg text-[10px] font-bold text-center transition-all cursor-pointer ${
-                          pyramidBaseType === base
-                            ? 'bg-amber-500 text-slate-950 shadow'
-                            : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
-                        }`}
-                      >
-                        {PYRAMID_BASE_LABELS[base]}
-                      </button>
-                    ))}
+                <div className="pt-1.5 border-t border-slate-800 space-y-1.5">
+                  <div>
+                    <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block mb-1">
+                      Dạng đáy chóp S.ABCD:
+                    </label>
+                    <div className="grid grid-cols-3 gap-1">
+                      {(['parallelogram', 'trapezoid', 'quadrilateral'] as PyramidBaseType[]).map((base) => (
+                        <button
+                          key={base}
+                          type="button"
+                          onClick={() => {
+                            setPyramidBaseType(base);
+                            resetLengths3D();
+                          }}
+                          className={`py-1 px-1.5 rounded-lg text-[10px] font-bold text-center transition-all cursor-pointer ${
+                            pyramidBaseType === base
+                              ? 'bg-amber-500 text-slate-950 shadow'
+                              : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                          }`}
+                        >
+                          {PYRAMID_BASE_LABELS[base]}
+                        </button>
+                      ))}
+                    </div>
                   </div>
+
+                  {pyramidBaseType === 'trapezoid' && (
+                    <div>
+                      <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block mb-1">
+                        Loại hình thang:
+                      </label>
+                      <div className="grid grid-cols-3 gap-1">
+                        {(['normal', 'isosceles', 'right'] as TrapezoidVariant[]).map((variant) => (
+                          <button
+                            key={variant}
+                            type="button"
+                            onClick={() => {
+                              setTrapezoidVariant(variant);
+                              resetLengths3D();
+                            }}
+                            className={`py-1 px-1.5 rounded-lg text-[10px] font-bold text-center transition-all cursor-pointer ${
+                              trapezoidVariant === variant
+                                ? 'bg-cyan-500 text-slate-950 shadow'
+                                : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                            }`}
+                          >
+                            {TRAPEZOID_VARIANT_LABELS[variant]}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Segment Length Proportional Editor */}
+              {solverKind && (
+                <div className="pt-1.5 border-t border-slate-800 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowLengthPanel(!showLengthPanel)}
+                      className={`flex-1 py-1 px-2 rounded-lg text-[10px] font-bold flex items-center justify-between transition-colors cursor-pointer ${
+                        showLengthPanel
+                          ? 'bg-sky-900/70 text-sky-200 border border-sky-500/40'
+                          : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                      }`}
+                    >
+                      <span className="inline-flex items-center gap-1.5">
+                        <Ruler size={12} className="text-sky-400" />
+                        <span>Độ dài cạnh &amp; tỷ lệ đỉnh</span>
+                      </span>
+                      <span>{showLengthPanel ? 'ẨN' : 'NHẬP'}</span>
+                    </button>
+                    {Object.keys(constrainedLengths).length > 0 && (
+                      <button
+                        type="button"
+                        onClick={resetLengths3D}
+                        className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-rose-950 text-slate-300 hover:text-rose-300 text-[10px] font-bold cursor-pointer"
+                      >
+                        Đặt lại
+                      </button>
+                    )}
+                  </div>
+
+                  {showLengthPanel && (
+                    <div
+                      className="bg-slate-950/90 border border-slate-800 rounded-xl p-2 space-y-1.5 max-h-40 overflow-y-auto"
+                      onPointerDown={(e) => e.stopPropagation()}
+                    >
+                      {lengthWarning && (
+                        <p className="text-[10px] text-amber-300 bg-amber-950/60 border border-amber-500/30 rounded-lg px-2 py-1">
+                          {lengthWarning}
+                        </p>
+                      )}
+                      {getShapeEdgeDescriptors(solverKind).map((ed) => {
+                        const p1 = currentActiveVerts[ed.p1];
+                        const p2 = currentActiveVerts[ed.p2];
+                        if (!p1 || !p2) return null;
+                        const k1Label = customVertexNames[ed.p1 === 'A1' ? "A'" : ed.p1] || (ed.p1 === 'A1' ? "A'" : ed.p1);
+                        const k2Label =
+                          customVertexNames[
+                            ed.p2 === 'A1'
+                              ? "A'"
+                              : ed.p2 === 'B1'
+                              ? "B'"
+                              : ed.p2 === 'C1'
+                              ? "C'"
+                              : ed.p2 === 'O1'
+                              ? "O'"
+                              : ed.p2
+                          ] ||
+                          (ed.p2 === 'A1'
+                            ? "A'"
+                            : ed.p2 === 'B1'
+                            ? "B'"
+                            : ed.p2 === 'C1'
+                            ? "C'"
+                            : ed.p2 === 'O1'
+                            ? "O'"
+                            : ed.p2);
+                        const curUnit =
+                          Math.round((dist3D(p1, p2) / (lengthUnitScale || 0.75)) * 100) / 100;
+                        const isLocked = constrainedLengths[ed.key] !== undefined;
+                        const draftVal =
+                          lengthDrafts[ed.key] !== undefined
+                            ? lengthDrafts[ed.key]
+                            : isLocked
+                            ? String(constrainedLengths[ed.key])
+                            : '';
+                        return (
+                          <div key={ed.key} className="flex items-center justify-between gap-2 text-[10.5px]">
+                            <span className="text-slate-300 font-mono font-bold inline-flex items-center gap-1">
+                              {isLocked && <Lock size={9} className="text-sky-400" />}
+                              <span>
+                                {k1Label}
+                                {k2Label}
+                              </span>
+                              <span className="text-[9.5px] font-sans font-normal text-slate-500">
+                                ({ed.category})
+                              </span>
+                            </span>
+                            <div className="flex items-center gap-1">
+                              <input
+                                type="number"
+                                step="any"
+                                min="0.01"
+                                value={draftVal}
+                                placeholder={String(curUnit)}
+                                onChange={(e) =>
+                                  setLengthDrafts((prev) => ({
+                                    ...prev,
+                                    [ed.key]: e.target.value,
+                                  }))
+                                }
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    commitSingleEdge3D(ed.key, draftVal);
+                                  }
+                                }}
+                                onBlur={() => {
+                                  const t = draftVal.trim();
+                                  if (!t && !isLocked) return;
+                                  const n = parseFloat(t.replace(',', '.'));
+                                  if (isLocked && n === constrainedLengths[ed.key]) return;
+                                  commitSingleEdge3D(ed.key, draftVal);
+                                }}
+                                className="w-14 h-6 px-1 rounded bg-slate-800 border border-slate-700 text-white font-mono text-[10.5px] text-center focus:outline-none focus:border-sky-400"
+                              />
+                              {isLocked && (
+                                <button
+                                  type="button"
+                                  onClick={() => commitSingleEdge3D(ed.key, '')}
+                                  className="text-slate-400 hover:text-rose-400 p-0.5 cursor-pointer"
+                                >
+                                  <X size={11} />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               )}
 
