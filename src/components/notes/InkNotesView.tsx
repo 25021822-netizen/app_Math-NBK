@@ -848,44 +848,67 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
   }, [activeNotebook, activePage, activePageIndex]);
 
   // ==========================================
-  // APPEND PAGE (MANUAL BOTTOM BUTTON ONLY)
+  // INSERT / APPEND PAGE (BETWEEN PAGES OR AT BOTTOM)
   // ==========================================
+  const insertPageAtIndexAndScroll = useCallback(
+    (insertIndex: number) => {
+      if (!activeNotebook) return;
+
+      const clampedIndex = Math.max(0, Math.min(activeNotebook.pages.length, insertIndex));
+      const templatePage =
+        activeNotebook.pages[Math.max(0, clampedIndex - 1)] ||
+        activeNotebook.pages[clampedIndex] ||
+        activePage;
+      const newPageStyle: PaperStyle = templatePage.backgroundDataUrl
+        ? 'lined'
+        : templatePage.paperStyle;
+      const newPage = createBlankPage(newPageStyle, templatePage.paperTheme);
+      const nextPages = [
+        ...activeNotebook.pages.slice(0, clampedIndex),
+        newPage,
+        ...activeNotebook.pages.slice(clampedIndex),
+      ];
+
+      setSelectedIds([]);
+      setConfirmDeletePage(false);
+      setConfirmClearPage(false);
+      setNotebooks((prev) =>
+        prev.map((nb) =>
+          nb.id === activeNotebook.id
+            ? {
+                ...nb,
+                updatedAt: new Date().toISOString(),
+                pages: nextPages,
+                activePageIndex: clampedIndex,
+              }
+            : nb
+        )
+      );
+
+      if (clampedIndex > 0 && clampedIndex < nextPages.length - 1) {
+        showToast(`Đã thêm Trang ${clampedIndex + 1} vào giữa Trang ${clampedIndex} và Trang ${clampedIndex + 2}`);
+      } else {
+        showToast(`Đã thêm Trang ${clampedIndex + 1}`);
+      }
+
+      requestAnimationFrame(() => {
+        setTimeout(() => {
+          const vp = viewportRef.current;
+          if (!vp) return;
+          const targetEl = vp.querySelector(`[data-page-index="${clampedIndex}"]`) as HTMLElement | null;
+          if (targetEl) {
+            targetEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }
+        }, 40);
+      });
+    },
+    [activeNotebook, activePage, showToast]
+  );
+
   const appendPageAndScroll = useCallback(() => {
     if (!activeNotebook) return;
-
-    const templatePage =
-      activeNotebook.pages[activeNotebook.pages.length - 1] || activePage;
-    const newPage = createBlankPage(templatePage.paperStyle, templatePage.paperTheme);
-    const nextPages = [...activeNotebook.pages, newPage];
-    const nextIndex = nextPages.length - 1;
-
-    setSelectedIds([]);
-    setNotebooks((prev) =>
-      prev.map((nb) =>
-        nb.id === activeNotebook.id
-          ? {
-              ...nb,
-              updatedAt: new Date().toISOString(),
-              pages: nextPages,
-              activePageIndex: nextIndex,
-            }
-          : nb
-      )
-    );
-
-    showToast(`Đã thêm Trang ${nextPages.length}`);
-
-    requestAnimationFrame(() => {
-      setTimeout(() => {
-        const vp = viewportRef.current;
-        if (!vp) return;
-        const targetEl = vp.querySelector(`[data-page-index="${nextIndex}"]`) as HTMLElement | null;
-        if (targetEl) {
-          targetEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        }
-      }, 40);
-    });
-  }, [activeNotebook, activePage, showToast]);
+    insertPageAtIndexAndScroll(activeNotebook.pages.length);
+  }, [activeNotebook, insertPageAtIndexAndScroll]);
 
   const handleViewportScroll = useCallback(() => {
     const vp = viewportRef.current;
@@ -2099,6 +2122,16 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
 
               <button
                 type="button"
+                onClick={() => insertPageAtIndexAndScroll(activePageIndex + 1)}
+                title={`Chèn trang mới ngay sau Trang ${activePageIndex + 1}`}
+                className="h-8 px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-blue-50 hover:border-blue-300 hover:text-blue-700 text-slate-700 text-xs font-semibold flex items-center gap-1 cursor-pointer"
+              >
+                <Plus size={13} className="text-blue-600" />
+                <span>Chèn trang sau trang {activePageIndex + 1}</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={handleDuplicatePage}
                 className="h-8 px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold flex items-center gap-1 cursor-pointer"
               >
@@ -2457,6 +2490,7 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
                     onCommitElements={handleCommitElementsForPage}
                     onEraseElements={handleEraseElementsForPage}
                     onUpdatePageTitle={handleUpdatePageTitle}
+                    onInsertPageBefore={insertPageAtIndexAndScroll}
                     onDismissPopovers={() => {
                       setShowShapeMenu(false);
                       setShowSettingsMenu(false);

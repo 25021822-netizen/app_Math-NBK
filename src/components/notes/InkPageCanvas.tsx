@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Plus } from 'lucide-react';
 import {
   InkElement,
   InkPoint,
@@ -55,6 +56,7 @@ export interface InkPageCanvasProps {
   onCommitElements: (pageIndex: number, nextElements: InkElement[], recordHistory?: boolean) => void;
   onEraseElements: (pageIndex: number, erasedIds: Set<string>, pushHistoryOnce: boolean) => void;
   onUpdatePageTitle: (pageIndex: number, title: string) => void;
+  onInsertPageBefore?: (pageIndex: number) => void;
   onDismissPopovers: () => void;
 }
 
@@ -82,6 +84,7 @@ export const InkPageCanvas: React.FC<InkPageCanvasProps> = ({
   onCommitElements,
   onEraseElements,
   onUpdatePageTitle,
+  onInsertPageBefore,
   onDismissPopovers,
 }) => {
   const baseCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -776,15 +779,26 @@ export const InkPageCanvas: React.FC<InkPageCanvasProps> = ({
 
   return (
     <div data-page-index={pageIndex} className="flex flex-col items-center shrink-0">
-      {/* Subtle Page Separator for multi-page continuous scroll */}
+      {/* Subtle Page Separator + Insert New Page Between Two Pages */}
       {pageIndex > 0 && (
-        <div className="w-full flex items-center justify-center py-2.5 select-none">
-          <div className="flex items-center gap-3 text-[11px] font-semibold text-slate-400">
-            <span className="h-px w-16 bg-slate-300/80" />
+        <div className="w-full flex items-center justify-center py-3 select-none">
+          <div className="flex items-center gap-2.5 text-[11px] font-semibold text-slate-400">
+            <span className="h-px w-12 sm:w-20 bg-slate-300/80" />
             <span className="tabular-nums">
               Trang {pageIndex + 1} / {totalPages}
             </span>
-            <span className="h-px w-16 bg-slate-300/80" />
+            {onInsertPageBefore && (
+              <button
+                type="button"
+                onClick={() => onInsertPageBefore(pageIndex)}
+                title={`Thêm trang mới vào giữa Trang ${pageIndex} và Trang ${pageIndex + 1}`}
+                className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-blue-50 hover:border-blue-300 hover:text-blue-700 text-slate-600 text-[11px] font-semibold shadow-2xs flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Plus size={12} className="text-blue-600" />
+                <span>Thêm trang</span>
+              </button>
+            )}
+            <span className="h-px w-12 sm:w-20 bg-slate-300/80" />
           </div>
         </div>
       )}
