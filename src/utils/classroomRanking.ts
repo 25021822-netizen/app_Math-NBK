@@ -13,7 +13,7 @@ import { compareVietnamesePersonNames } from './sortUtils';
 
 export const DEFAULT_POINTS_PER_EXAM = 50;
 export const DEFAULT_EXAM_SCORE_BONUS_MAX = 50;
-export const DEFAULT_POINTS_PER_LESSON = 25;
+export const DEFAULT_POINTS_PER_LESSON = 0;
 
 export interface ResolvedClassroomRankingConfig {
   pointsPerExam: number;
@@ -55,7 +55,6 @@ export function getClassroomRankingConfig(
 ): ResolvedClassroomRankingConfig {
   const rawExam = cls?.rankingConfig?.pointsPerExam;
   const rawBonus = cls?.rankingConfig?.examScoreBonusMax;
-  const rawLesson = cls?.rankingConfig?.pointsPerLesson;
 
   const pointsPerExam =
     typeof rawExam === 'number' && Number.isFinite(rawExam) && rawExam >= 0
@@ -67,10 +66,8 @@ export function getClassroomRankingConfig(
       ? Math.min(10000, Math.round(rawBonus))
       : DEFAULT_EXAM_SCORE_BONUS_MAX;
 
-  const pointsPerLesson =
-    typeof rawLesson === 'number' && Number.isFinite(rawLesson) && rawLesson >= 0
-      ? Math.min(10000, Math.round(rawLesson))
-      : DEFAULT_POINTS_PER_LESSON;
+  // Không cộng điểm xếp hạng cho bài học đã đọc
+  const pointsPerLesson = 0;
 
   return { pointsPerExam, examScoreBonusMax, pointsPerLesson };
 }
@@ -91,7 +88,7 @@ export function normalizeRankingConfigForSave(
         )
       )
     ),
-    pointsPerLesson: Math.max(0, Math.min(10000, Math.round(Number(config.pointsPerLesson) || 0))),
+    pointsPerLesson: 0,
   };
 }
 
@@ -359,9 +356,9 @@ export function computeClassroomRanking(
     });
 
     const examPoints = examBasePoints + examScoreBonusPoints;
-    const lessonPoints = lessonsCompletedCount * config.pointsPerLesson;
+    const lessonPoints = 0;
     const teacherBonusPoints = resolveStudentTeacherBonusPoints(cls, st.identities);
-    const totalPoints = examPoints + lessonPoints + teacherBonusPoints;
+    const totalPoints = examPoints + teacherBonusPoints;
 
     const averageVisibleScore10 =
       visibleScoreCount > 0 ? Number(((visibleScoreSum / visibleScoreCount) * 10).toFixed(2)) : null;
@@ -387,7 +384,7 @@ export function computeClassroomRanking(
     };
   });
 
-  // Sắp xếp theo tổng điểm giảm dần -> điểm thưởng bài thi -> số đề -> số bài học -> điểm GV cộng -> tên A-Z
+  // Sắp xếp theo tổng điểm giảm dần -> điểm thưởng bài thi -> số đề -> điểm GV cộng -> tên A-Z
   rawEntries.sort((a, b) => {
     if (b.totalPoints !== a.totalPoints) return b.totalPoints - a.totalPoints;
     if (b.examScoreBonusPoints !== a.examScoreBonusPoints) {
@@ -395,9 +392,6 @@ export function computeClassroomRanking(
     }
     if (b.examsCompletedCount !== a.examsCompletedCount) {
       return b.examsCompletedCount - a.examsCompletedCount;
-    }
-    if (b.lessonsCompletedCount !== a.lessonsCompletedCount) {
-      return b.lessonsCompletedCount - a.lessonsCompletedCount;
     }
     if (b.teacherBonusPoints !== a.teacherBonusPoints) {
       return b.teacherBonusPoints - a.teacherBonusPoints;
@@ -414,7 +408,6 @@ export function computeClassroomRanking(
         entry.totalPoints === prev.totalPoints &&
         entry.examScoreBonusPoints === prev.examScoreBonusPoints &&
         entry.examsCompletedCount === prev.examsCompletedCount &&
-        entry.lessonsCompletedCount === prev.lessonsCompletedCount &&
         entry.teacherBonusPoints === prev.teacherBonusPoints;
       if (!isTied) {
         currentRank = idx + 1;
