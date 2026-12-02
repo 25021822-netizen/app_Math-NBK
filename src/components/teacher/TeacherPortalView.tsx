@@ -38,6 +38,8 @@ import {
   ClipboardPaste,
   Scissors,
   PenTool,
+  ChevronDown,
+  ChevronRight,
 } from 'lucide-react';
 import { DeleteConfirmationModal } from '../common/DeleteConfirmationModal';
 import { parseExamFromLatexOrText } from '../../lib/latexExamParser';
@@ -109,6 +111,11 @@ export const TeacherPortalView: React.FC<TeacherPortalViewProps> = ({
   const [assignScoreVisibility, setAssignScoreVisibility] = useState<ScoreVisibilityMode>('immediate');
   const [isSavingAssignment, setIsSavingAssignment] = useState<boolean>(false);
   const [syncingExamId, setSyncingExamId] = useState<string | null>(null);
+  const [collapsedRepoGrades, setCollapsedRepoGrades] = useState<Record<10 | 11 | 12, boolean>>({
+    10: false,
+    11: false,
+    12: false,
+  });
 
   // Modal & State Sửa Đề Thi & Chỉnh Đáp Án trong Kho Đề Thi
   const [examToEdit, setExamToEdit] = useState<Exam | null>(null);
@@ -3275,205 +3282,290 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
               </button>
             </div>
 
-            {examsList.length === 0 ? (
-              <div className="p-12 text-center space-y-3 bg-slate-50 rounded-2xl border border-dashed border-slate-300">
-                <FileText size={40} className="mx-auto text-slate-300" />
-                <h4 className="font-bold text-slate-700 text-sm">Chưa có đề thi nào trong kho!</h4>
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 gap-4">
-                {examsList.map((exam) => {
-                  const needsImageSync = examNeedsImageCloudSync(exam);
-                  return (
+            <div className="space-y-4">
+              {(
+                [
+                  {
+                    grade: 10 as const,
+                    title: 'Khối 10',
+                    badgeClass: 'bg-emerald-100 text-emerald-800 border-emerald-200',
+                    headerBgClass: 'bg-emerald-50/70 hover:bg-emerald-50',
+                    borderClass: 'border-emerald-200',
+                    exams: examsList.filter((ex) => Number(ex.grade) === 10),
+                  },
+                  {
+                    grade: 11 as const,
+                    title: 'Khối 11',
+                    badgeClass: 'bg-amber-100 text-amber-800 border-amber-200',
+                    headerBgClass: 'bg-amber-50/70 hover:bg-amber-50',
+                    borderClass: 'border-amber-200',
+                    exams: examsList.filter((ex) => Number(ex.grade) === 11),
+                  },
+                  {
+                    grade: 12 as const,
+                    title: 'Khối 12',
+                    badgeClass: 'bg-blue-100 text-blue-800 border-blue-200',
+                    headerBgClass: 'bg-blue-50/70 hover:bg-blue-50',
+                    borderClass: 'border-blue-200',
+                    exams: examsList.filter((ex) => Number(ex.grade) !== 10 && Number(ex.grade) !== 11),
+                  },
+                ]
+              ).map((section) => {
+                const isCollapsed = collapsedRepoGrades[section.grade];
+                return (
                   <div
-                    key={exam.id}
-                    className="p-5 rounded-2xl bg-slate-50 border border-slate-200 hover:border-blue-300 transition-all flex flex-col md:flex-row md:items-center justify-between gap-4 shadow-2xs"
+                    key={section.grade}
+                    className={`rounded-2xl border ${section.borderClass} bg-white overflow-hidden shadow-2xs`}
                   >
-                    <div className="space-y-1.5 flex-1 min-w-0">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase bg-blue-100 text-blue-800">
-                          Khối {exam.grade}
+                    <div
+                      onClick={() =>
+                        setCollapsedRepoGrades((prev) => ({
+                          ...prev,
+                          [section.grade]: !prev[section.grade],
+                        }))
+                      }
+                      className={`px-4 sm:px-5 py-3.5 ${section.headerBgClass} flex items-center justify-between gap-3 cursor-pointer select-none transition-colors`}
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span className="text-slate-500 shrink-0">
+                          {isCollapsed ? <ChevronRight size={18} /> : <ChevronDown size={18} />}
                         </span>
-                        <h4 className="font-extrabold text-sm text-slate-900 truncate">
-                          {exam.title}
+                        <h4 className="font-extrabold text-sm sm:text-base text-slate-900">
+                          {section.title}
                         </h4>
-                        <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-100 text-emerald-800">
-                          {exam.totalPoints} điểm
+                        <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${section.badgeClass}`}>
+                          {section.exams.length} đề thi
                         </span>
-                        {exam.maxAttempts && exam.maxAttempts > 0 && (
-                          <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 text-amber-800">
-                            Tối đa {exam.maxAttempts} lượt thi
-                          </span>
-                        )}
                       </div>
 
-                      <div className="flex items-center gap-3 text-xs text-slate-500 flex-wrap">
-                        <span>{exam.questions.length} câu hỏi</span>
-                        <span>·</span>
-                        <span>{exam.durationMinutes} phút</span>
-                        <span>·</span>
-                        <span>Người soạn: <strong className="text-slate-700">{exam.createdBy || 'Giáo viên'}</strong></span>
-                        {exam.year && <span>· Năm {exam.year}</span>}
-                      </div>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (editingExamMeta) {
+                            setEditingExamMeta(null);
+                            setManualTitle('');
+                            setManualQuestions([]);
+                            setManualValidationErrors([]);
+                          }
+                          setManualGrade(section.grade);
+                          setAiGrade(section.grade);
+                          setCreationMode('manual');
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 font-bold text-[11px] flex items-center gap-1 shadow-2xs transition-colors shrink-0 cursor-pointer"
+                        title={`Tạo đề thi mới cho ${section.title}`}
+                      >
+                        <Plus size={13} className="text-blue-600" />
+                        <span>Tạo đề {section.title}</span>
+                      </button>
+                    </div>
 
-                      {/* Thông tin trạng thái giao lớp */}
-                      <div className="text-[11px] text-slate-500 flex items-center gap-1.5 flex-wrap pt-0.5">
-                        <span className="font-semibold text-slate-600">Trạng thái:</span>
-                        {exam.targetClassIds && exam.targetClassIds.length > 0 && exam.distributionType !== 'repository' ? (
-                          <span className="px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 font-bold border border-indigo-200">
-                            Đã giao cho {exam.targetClassIds.length} nhóm lớp (
-                            {classrooms
-                              .filter((c) => exam.targetClassIds?.includes(c.id))
-                              .map((c) => c.name)
-                              .join(', ')}
-                            )
-                          </span>
+                    {!isCollapsed && (
+                      <div className="p-4 sm:p-5 border-t border-slate-100">
+                        {section.exams.length === 0 ? (
+                          <div className="py-6 px-4 text-center bg-slate-50 rounded-xl border border-dashed border-slate-200 text-xs text-slate-500 font-medium">
+                            Chưa có đề thi {section.title} nào trong kho.
+                          </div>
                         ) : (
-                          <span className="px-2 py-0.5 rounded-md bg-purple-50 text-purple-700 font-bold border border-purple-200">
-                            Trong Kho Đề Thi (chưa giao cho lớp)
-                          </span>
+                          <div className="grid grid-cols-1 gap-4">
+                            {section.exams.map((exam) => {
+                              const needsImageSync = examNeedsImageCloudSync(exam);
+                              return (
+                                <div
+                                  key={exam.id}
+                                  className="p-5 rounded-2xl bg-slate-50 border border-slate-200 hover:border-blue-300 transition-all flex flex-col md:flex-row md:items-center justify-between gap-4 shadow-2xs"
+                                >
+                                  <div className="space-y-1.5 flex-1 min-w-0">
+                                    <div className="flex items-center gap-2 flex-wrap">
+                                      <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase bg-blue-100 text-blue-800">
+                                        Khối {exam.grade}
+                                      </span>
+                                      <h4 className="font-extrabold text-sm text-slate-900 truncate">
+                                        {exam.title}
+                                      </h4>
+                                      <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-100 text-emerald-800">
+                                        {exam.totalPoints} điểm
+                                      </span>
+                                      {exam.maxAttempts && exam.maxAttempts > 0 && (
+                                        <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 text-amber-800">
+                                          Tối đa {exam.maxAttempts} lượt thi
+                                        </span>
+                                      )}
+                                    </div>
+
+                                    <div className="flex items-center gap-3 text-xs text-slate-500 flex-wrap">
+                                      <span>{exam.questions.length} câu hỏi</span>
+                                      <span>·</span>
+                                      <span>{exam.durationMinutes} phút</span>
+                                      <span>·</span>
+                                      <span>Người soạn: <strong className="text-slate-700">{exam.createdBy || 'Giáo viên'}</strong></span>
+                                      {exam.year && <span>· Năm {exam.year}</span>}
+                                    </div>
+
+                                    {/* Thông tin trạng thái giao lớp */}
+                                    <div className="text-[11px] text-slate-500 flex items-center gap-1.5 flex-wrap pt-0.5">
+                                      <span className="font-semibold text-slate-600">Trạng thái:</span>
+                                      {exam.targetClassIds && exam.targetClassIds.length > 0 && exam.distributionType !== 'repository' ? (
+                                        <span className="px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 font-bold border border-indigo-200">
+                                          Đã giao cho {exam.targetClassIds.length} nhóm lớp (
+                                          {classrooms
+                                            .filter((c) => exam.targetClassIds?.includes(c.id))
+                                            .map((c) => c.name)
+                                            .join(', ')}
+                                          )
+                                        </span>
+                                      ) : (
+                                        <span className="px-2 py-0.5 rounded-md bg-purple-50 text-purple-700 font-bold border border-purple-200">
+                                          Trong Kho Đề Thi (chưa giao cho lớp)
+                                        </span>
+                                      )}
+                                    </div>
+
+                                    {/* Nút chuyển nhanh chế độ cho biết điểm (Trước / Sau / Không cho biết) */}
+                                    <div className="flex items-center gap-1.5 flex-wrap pt-1.5">
+                                      <span className="text-[11px] font-semibold text-slate-600">Biết điểm khi nộp xong:</span>
+                                      {(
+                                        [
+                                          { mode: 'immediate', label: 'Biết ngay' },
+                                          { mode: 'after_close', label: 'Biết sau' },
+                                          { mode: 'hidden', label: 'Không cho biết' },
+                                        ] as const
+                                      ).map((opt) => {
+                                        const currentMode = exam.scoreVisibility || 'immediate';
+                                        const isActive = currentMode === opt.mode;
+                                        return (
+                                          <button
+                                            key={opt.mode}
+                                            type="button"
+                                            onClick={() => {
+                                              if (currentMode === opt.mode) return;
+                                              const updatedExam: Exam = { ...exam, scoreVisibility: opt.mode };
+                                              if (onSaveSingleExam) {
+                                                onSaveSingleExam(updatedExam);
+                                              } else if (onAssignExamToClasses) {
+                                                onAssignExamToClasses(
+                                                  exam.id,
+                                                  exam.targetClassIds || [],
+                                                  exam.targetClassIds && exam.targetClassIds.length > 0 ? 'classroom' : 'repository',
+                                                  exam.maxAttempts,
+                                                  exam.openTime,
+                                                  exam.closeTime,
+                                                  exam.enableScreenMonitoring,
+                                                  exam.maxInfractions,
+                                                  opt.mode
+                                                );
+                                              }
+                                              setPublishSuccessMessage(
+                                                `Đã chuyển "${exam.title}" sang chế độ: ${getExamScoreVisibilityLabel(opt.mode)}.`
+                                              );
+                                              setTimeout(() => setPublishSuccessMessage(null), 3500);
+                                            }}
+                                            className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border transition-all cursor-pointer ${
+                                              isActive
+                                                ? opt.mode === 'hidden'
+                                                  ? 'bg-rose-600 text-white border-rose-600 shadow-2xs'
+                                                  : opt.mode === 'after_close'
+                                                  ? 'bg-amber-600 text-white border-amber-600 shadow-2xs'
+                                                  : 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
+                                                : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+                                            }`}
+                                          >
+                                            {opt.label}
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                  </div>
+
+                                  <div className="flex items-center gap-2 shrink-0 self-end md:self-auto flex-wrap">
+                                    {needsImageSync && onPublishExam && (
+                                      <button
+                                        type="button"
+                                        disabled={syncingExamId === exam.id}
+                                        onClick={async () => {
+                                          setSyncingExamId(exam.id);
+                                          try {
+                                            const migrated = await persistExamImagesEverywhere(exam);
+                                            await onPublishExam(migrated.exam);
+                                            if (!examNeedsImageCloudSync(migrated.exam)) {
+                                              setPublishSuccessMessage(`Đã đồng bộ toàn bộ ảnh đề "${exam.title}" lên đám mây!`);
+                                            } else {
+                                              setPublishSuccessMessage(
+                                                `Đề "${exam.title}" vẫn còn ảnh cũ chưa có trên đám mây (tệp ảnh tạm cũ đã bị xóa khi máy chủ khởi động lại). Vui lòng cắt hoặc tải lại các ảnh bị thiếu rồi xuất bản lại.`
+                                              );
+                                            }
+                                            setTimeout(() => setPublishSuccessMessage(null), 7000);
+                                          } finally {
+                                            setSyncingExamId(null);
+                                          }
+                                        }}
+                                        className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-60 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs transition-colors"
+                                        title="Đồng bộ ảnh cắt đề thi lên đám mây để điện thoại xem được"
+                                      >
+                                        {syncingExamId === exam.id ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
+                                        <span>{syncingExamId === exam.id ? 'Đang đồng bộ...' : 'Đồng Bộ Ảnh'}</span>
+                                      </button>
+                                    )}
+                                    {onReviewExamInNotes && (
+                                      <button
+                                        type="button"
+                                        onClick={() => onReviewExamInNotes(exam)}
+                                        className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+                                        title="Chuyển toàn bộ câu hỏi của đề sang Ghi Chú để viết tay chữa đề"
+                                      >
+                                        <PenTool size={14} />
+                                        <span>Chữa Đề</span>
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => handleOpenEditExamModal(exam)}
+                                      className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs transition-colors"
+                                      title="Sửa thông tin đề, nội dung câu hỏi và chỉnh sửa đáp án"
+                                    >
+                                      <Edit2 size={14} />
+                                      <span>Sửa Đề & Đáp Án</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleOpenAssignModal(exam)}
+                                      className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs transition-colors"
+                                      title="Giao đề thi này cho các nhóm lớp học"
+                                    >
+                                      <Users size={14} />
+                                      <span>Giao Cho Lớp</span>
+                                    </button>
+                                    {onPreviewExam && (
+                                      <button
+                                        type="button"
+                                        onClick={() => onPreviewExam(exam)}
+                                        className="px-3.5 py-2 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 font-bold text-xs flex items-center gap-1.5 shadow-2xs transition-colors"
+                                      >
+                                        <Eye size={14} />
+                                        <span>Xem Thử Đề</span>
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => setExamToDelete(exam)}
+                                      className="px-3.5 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 font-bold text-xs flex items-center gap-1.5 shadow-2xs transition-colors"
+                                      title="Xóa đề thi này và toàn bộ dữ liệu liên quan"
+                                    >
+                                      <Trash2 size={14} />
+                                      <span>Xóa Đề</span>
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
                         )}
                       </div>
-
-                      {/* Nút chuyển nhanh chế độ cho biết điểm (Trước / Sau / Không cho biết) */}
-                      <div className="flex items-center gap-1.5 flex-wrap pt-1.5">
-                        <span className="text-[11px] font-semibold text-slate-600">Biết điểm khi nộp xong:</span>
-                        {(
-                          [
-                            { mode: 'immediate', label: 'Biết ngay' },
-                            { mode: 'after_close', label: 'Biết sau' },
-                            { mode: 'hidden', label: 'Không cho biết' },
-                          ] as const
-                        ).map((opt) => {
-                          const currentMode = exam.scoreVisibility || 'immediate';
-                          const isActive = currentMode === opt.mode;
-                          return (
-                            <button
-                              key={opt.mode}
-                              type="button"
-                              onClick={() => {
-                                if (currentMode === opt.mode) return;
-                                const updatedExam: Exam = { ...exam, scoreVisibility: opt.mode };
-                                if (onSaveSingleExam) {
-                                  onSaveSingleExam(updatedExam);
-                                } else if (onAssignExamToClasses) {
-                                  onAssignExamToClasses(
-                                    exam.id,
-                                    exam.targetClassIds || [],
-                                    exam.targetClassIds && exam.targetClassIds.length > 0 ? 'classroom' : 'repository',
-                                    exam.maxAttempts,
-                                    exam.openTime,
-                                    exam.closeTime,
-                                    exam.enableScreenMonitoring,
-                                    exam.maxInfractions,
-                                    opt.mode
-                                  );
-                                }
-                                setPublishSuccessMessage(
-                                  `Đã chuyển "${exam.title}" sang chế độ: ${getExamScoreVisibilityLabel(opt.mode)}.`
-                                );
-                                setTimeout(() => setPublishSuccessMessage(null), 3500);
-                              }}
-                              className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border transition-all cursor-pointer ${
-                                isActive
-                                  ? opt.mode === 'hidden'
-                                    ? 'bg-rose-600 text-white border-rose-600 shadow-2xs'
-                                    : opt.mode === 'after_close'
-                                    ? 'bg-amber-600 text-white border-amber-600 shadow-2xs'
-                                    : 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
-                                  : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
-                              }`}
-                            >
-                              {opt.label}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-2 shrink-0 self-end md:self-auto flex-wrap">
-                      {needsImageSync && onPublishExam && (
-                        <button
-                          type="button"
-                          disabled={syncingExamId === exam.id}
-                          onClick={async () => {
-                            setSyncingExamId(exam.id);
-                            try {
-                              const migrated = await persistExamImagesEverywhere(exam);
-                              await onPublishExam(migrated.exam);
-                              if (!examNeedsImageCloudSync(migrated.exam)) {
-                                setPublishSuccessMessage(`Đã đồng bộ toàn bộ ảnh đề "${exam.title}" lên đám mây!`);
-                              } else {
-                                setPublishSuccessMessage(
-                                  `Đề "${exam.title}" vẫn còn ảnh cũ chưa có trên đám mây (tệp ảnh tạm cũ đã bị xóa khi máy chủ khởi động lại). Vui lòng cắt hoặc tải lại các ảnh bị thiếu rồi xuất bản lại.`
-                                );
-                              }
-                              setTimeout(() => setPublishSuccessMessage(null), 7000);
-                            } finally {
-                              setSyncingExamId(null);
-                            }
-                          }}
-                          className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-60 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs transition-colors"
-                          title="Đồng bộ ảnh cắt đề thi lên đám mây để điện thoại xem được"
-                        >
-                          {syncingExamId === exam.id ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
-                          <span>{syncingExamId === exam.id ? 'Đang đồng bộ...' : 'Đồng Bộ Ảnh'}</span>
-                        </button>
-                      )}
-                      {onReviewExamInNotes && (
-                        <button
-                          type="button"
-                          onClick={() => onReviewExamInNotes(exam)}
-                          className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer"
-                          title="Chuyển toàn bộ câu hỏi của đề sang Ghi Chú để viết tay chữa đề"
-                        >
-                          <PenTool size={14} />
-                          <span>Chữa Đề</span>
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => handleOpenEditExamModal(exam)}
-                        className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs transition-colors"
-                        title="Sửa thông tin đề, nội dung câu hỏi và chỉnh sửa đáp án"
-                      >
-                        <Edit2 size={14} />
-                        <span>Sửa Đề & Đáp Án</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleOpenAssignModal(exam)}
-                        className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs transition-colors"
-                        title="Giao đề thi này cho các nhóm lớp học"
-                      >
-                        <Users size={14} />
-                        <span>Giao Cho Lớp</span>
-                      </button>
-                      {onPreviewExam && (
-                        <button
-                          type="button"
-                          onClick={() => onPreviewExam(exam)}
-                          className="px-3.5 py-2 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 font-bold text-xs flex items-center gap-1.5 shadow-2xs transition-colors"
-                        >
-                          <Eye size={14} />
-                          <span>Xem Thử Đề</span>
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => setExamToDelete(exam)}
-                        className="px-3.5 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 font-bold text-xs flex items-center gap-1.5 shadow-2xs transition-colors"
-                        title="Xóa đề thi này và toàn bộ dữ liệu liên quan"
-                      >
-                        <Trash2 size={14} />
-                        <span>Xóa Đề</span>
-                      </button>
-                    </div>
+                    )}
                   </div>
-                  );
-                })}
-              </div>
-            )}
+                );
+              })}
+            </div>
           </div>
         </div>
       )}
