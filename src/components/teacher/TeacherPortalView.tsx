@@ -112,9 +112,9 @@ export const TeacherPortalView: React.FC<TeacherPortalViewProps> = ({
   const [isSavingAssignment, setIsSavingAssignment] = useState<boolean>(false);
   const [syncingExamId, setSyncingExamId] = useState<string | null>(null);
   const [collapsedRepoGrades, setCollapsedRepoGrades] = useState<Record<10 | 11 | 12, boolean>>({
-    10: false,
-    11: false,
-    12: false,
+    10: true,
+    11: true,
+    12: true,
   });
 
   // Modal & State Sửa Đề Thi & Chỉnh Đáp Án trong Kho Đề Thi
