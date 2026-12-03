@@ -11,8 +11,8 @@ import {
   query,
   where,
   arrayUnion,
-  arrayRemove,
   writeBatch,
+  deleteField,
 } from 'firebase/firestore';
 import { db, auth } from '../lib/firebase';
 import {
@@ -210,6 +210,128 @@ export function isExamDeletedLocally(examId: string): boolean {
 export function isExamRecentlySaved(examId: string): boolean {
   const savedAt = recentlySavedExamIds.get(examId);
   return Boolean(savedAt && Date.now() - savedAt < 30000);
+}
+
+const REMOVED_CLASS_EXAMS_KEY = 'math_liki_removed_class_exams';
+const ASSIGNED_CLASS_EXAMS_KEY = 'math_liki_assigned_class_exams';
+const recentlyRemovedClassExamPairs: Map<string, number> = (() => {
+  const map = new Map<string, number>();
+  try {
+    const raw = typeof window !== 'undefined' ? localStorage.getItem(REMOVED_CLASS_EXAMS_KEY) : null;
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      const now = Date.now();
+      if (parsed && typeof parsed === 'object') {
+        Object.entries(parsed).forEach(([k, v]) => {
+          if (typeof v === 'number' && now - v < 60000) map.set(k, v);
+        });
+      }
+    }
+  } catch {}
+  return map;
+})();
+const recentlyAssignedClassExamPairs: Map<string, number> = (() => {
+  const map = new Map<string, number>();
+  try {
+    const raw = typeof window !== 'undefined' ? localStorage.getItem(ASSIGNED_CLASS_EXAMS_KEY) : null;
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      const now = Date.now();
+      if (parsed && typeof parsed === 'object') {
+        Object.entries(parsed).forEach(([k, v]) => {
+          if (typeof v === 'number' && now - v < 30000) map.set(k, v);
+        });
+      }
+    }
+  } catch {}
+  return map;
+})();
+
+function persistPairMap(map: Map<string, number>, storageKey: string, ttlMs: number) {
+  try {
+    if (typeof window === 'undefined') return;
+    const now = Date.now();
+    const obj: Record<string, number> = {};
+    map.forEach((ts, k) => {
+      if (now - ts < ttlMs) obj[k] = ts;
+      else map.delete(k);
+    });
+    localStorage.setItem(storageKey, JSON.stringify(obj));
+  } catch {}
+}
+
+export function markClassExamRemoved(classId: string, examId: string) {
+  if (!classId || !examId) return;
+  const key = `${classId}::${examId}`;
+  recentlyRemovedClassExamPairs.set(key, Date.now());
+  recentlyAssignedClassExamPairs.delete(key);
+  persistPairMap(recentlyRemovedClassExamPairs, REMOVED_CLASS_EXAMS_KEY, 60000);
+  persistPairMap(recentlyAssignedClassExamPairs, ASSIGNED_CLASS_EXAMS_KEY, 30000);
+}
+
+export function markClassExamAssigned(classId: string, examId: string) {
+  if (!classId || !examId) return;
+  const key = `${classId}::${examId}`;
+  recentlyAssignedClassExamPairs.set(key, Date.now());
+  recentlyRemovedClassExamPairs.delete(key);
+  persistPairMap(recentlyRemovedClassExamPairs, REMOVED_CLASS_EXAMS_KEY, 60000);
+  persistPairMap(recentlyAssignedClassExamPairs, ASSIGNED_CLASS_EXAMS_KEY, 30000);
+}
+
+export function isClassExamRecentlyRemoved(classId: string, examId: string): boolean {
+  const ts = recentlyRemovedClassExamPairs.get(`${classId}::${examId}`);
+  return Boolean(ts && Date.now() - ts < 60000);
+}
+
+export function isClassExamRecentlyAssigned(classId: string, examId: string): boolean {
+  const ts = recentlyAssignedClassExamPairs.get(`${classId}::${examId}`);
+  return Boolean(ts && Date.now() - ts < 30000);
+}
+
+function sanitizeClassroomLinksWithExams(
+  classes: Classroom[],
+  exams: Exam[]
+): { classrooms: Classroom[]; exams: Exam[] } {
+  const examMap = new Map<string, Exam>();
+  const cleanedExams = exams
+    .filter((ex) => ex && ex.id && ex.id !== 'exam_bgd_2025_01' && !deletedExamIdsSet.has(ex.id))
+    .map((ex) => {
+      let nextEx = ex;
+      if (Array.isArray(ex.targetClassIds)) {
+        const filteredTargets = ex.targetClassIds.filter(
+          (cid) => typeof cid === 'string' && cid && !isClassExamRecentlyRemoved(cid, ex.id)
+        );
+        if (filteredTargets.length !== ex.targetClassIds.length) {
+          nextEx = {
+            ...ex,
+            targetClassIds: filteredTargets,
+            distributionType: filteredTargets.length > 0 ? 'classroom' : 'repository',
+          };
+        }
+      }
+      examMap.set(nextEx.id, nextEx);
+      return nextEx;
+    });
+
+  const cleanedClassrooms = classes.map((cls) => {
+    const rawAssigned = Array.isArray(cls.assignedExamIds) ? cls.assignedExamIds : [];
+    const filteredAssigned = Array.from(new Set(rawAssigned)).filter((eid) => {
+      if (!eid || deletedExamIdsSet.has(eid) || isClassExamRecentlyRemoved(cls.id, eid)) return false;
+      const ex = examMap.get(eid);
+      if (!ex) return true;
+      if (ex.distributionType === 'repository') return false;
+      if (Array.isArray(ex.targetClassIds) && !ex.targetClassIds.includes(cls.id) && !isClassExamRecentlyAssigned(cls.id, eid)) {
+        return false;
+      }
+      return true;
+    });
+    return {
+      ...cls,
+      assignedExamIds: filteredAssigned,
+    };
+  });
+
+  return { classrooms: cleanedClassrooms, exams: cleanedExams };
 }
 
 export enum OperationType {
@@ -637,8 +759,9 @@ export async function dbDeleteUser(userId: string): Promise<boolean> {
  */
 export async function dbUpdateUser(user: UserProfile): Promise<boolean> {
   try {
-    let cloudUser = { ...user };
+    let cloudUser: Record<string, any> = { ...user };
     delete cloudUser.password;
+    let shouldDeleteLegacyPassword = false;
 
     try {
       const serverRes = await fetch('/api/db/user/update', {
@@ -653,11 +776,18 @@ export async function dbUpdateUser(user: UserProfile): Promise<boolean> {
             ...json.user,
             ...(json.passwordHash ? { passwordHash: json.passwordHash } : {}),
           };
+          if (json.passwordHash) {
+            shouldDeleteLegacyPassword = true;
+          }
         }
       }
     } catch {}
 
-    await setDoc(doc(db, 'users', user.id), cleanForFirestore(cloudUser), { merge: true });
+    const payload = cleanForFirestore(cloudUser);
+    if (shouldDeleteLegacyPassword && payload && typeof payload === 'object') {
+      payload.password = deleteField();
+    }
+    await setDoc(doc(db, 'users', user.id), payload, { merge: true });
     return true;
   } catch {
     return false;
@@ -691,18 +821,142 @@ export async function dbSaveClassrooms(classrooms: Classroom[]): Promise<boolean
     return null;
   });
 
-  // 3. Đồng thời lưu lên Firestore Real-time Database
-  const firestorePromise = (async () => {
-    try {
-      for (const c of cleanClasses) {
-        await setDoc(doc(db, 'classrooms', c.id), c, { merge: true });
-      }
-    } catch (err) {
-      console.warn('Lỗi dbSaveClassrooms Firestore:', err);
-    }
-  })();
+  // 3. Đồng thời lưu song song lên Firestore Real-time Database (tránh sequential gây race snapshot)
+  const firestorePromise = Promise.allSettled(
+    cleanClasses.map((c) => setDoc(doc(db, 'classrooms', c.id), c, { merge: true }))
+  ).catch((err) => {
+    console.warn('Lỗi dbSaveClassrooms Firestore:', err);
+  });
 
   await Promise.allSettled([serverPromise, firestorePromise]);
+  return true;
+}
+
+/**
+ * Gỡ 1 đề thi khỏi 1 nhóm lớp nguyên tử trên Server & Firestore (chống sync ngược trở lại lớp)
+ */
+export async function dbRemoveExamFromClassroom(
+  classId: string,
+  examId: string,
+  updatedClassroom: Classroom | null,
+  updatedExam: Exam | null
+): Promise<boolean> {
+  if (!classId || !examId) return false;
+
+  markClassExamRemoved(classId, examId);
+  markExamRecentlySaved(examId);
+  lastClassroomSaveAt = Date.now();
+
+  if (activeAccumulatorRef) {
+    if (updatedClassroom) {
+      activeAccumulatorRef.classrooms = activeAccumulatorRef.classrooms.map((c) =>
+        c.id === classId ? updatedClassroom : c
+      );
+    }
+    if (updatedExam) {
+      activeAccumulatorRef.exams = activeAccumulatorRef.exams.map((e) =>
+        e.id === examId ? updatedExam : e
+      );
+      writeExamsCacheSafe(activeAccumulatorRef.exams);
+    }
+    try {
+      localStorage.setItem('math_liki_classrooms', JSON.stringify(activeAccumulatorRef.classrooms));
+    } catch {}
+  }
+
+  const serverPromise = fetch('/api/db/classroom/remove-exam', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ classId, examId }),
+  }).catch((err) => {
+    console.warn('Lỗi dbRemoveExamFromClassroom Server API:', err);
+    return null;
+  });
+
+  const firestoreTasks: Promise<unknown>[] = [];
+  if (updatedClassroom) {
+    firestoreTasks.push(
+      setDoc(doc(db, 'classrooms', classId), cleanForFirestore(updatedClassroom), { merge: true }).catch((err) =>
+        console.warn('Lỗi cập nhật classroom khi gỡ đề Firestore:', err)
+      )
+    );
+  }
+  if (updatedExam && !deletedExamIdsSet.has(examId)) {
+    const cleanExam = ensureFirestoreDocSizeSafe(sanitizeExamForFirestore(updatedExam));
+    firestoreTasks.push(
+      setDoc(doc(db, 'exams', examId), cleanExam, { merge: true }).catch((err) =>
+        console.warn('Lỗi cập nhật exam targetClassIds khi gỡ đề Firestore:', err)
+      )
+    );
+  }
+
+  await Promise.allSettled([serverPromise, ...firestoreTasks]);
+  return true;
+}
+
+/**
+ * Giao / cập nhật phân phối 1 đề thi cho các nhóm lớp nguyên tử trên Server & Firestore
+ */
+export async function dbAssignExamAtomic(
+  updatedExam: Exam,
+  updatedClassrooms: Classroom[],
+  previousTargetClassIds: string[],
+  ownedClassIds?: string[]
+): Promise<boolean> {
+  if (!updatedExam || !updatedExam.id || deletedExamIdsSet.has(updatedExam.id)) return false;
+
+  const nextTargetSet = new Set(updatedExam.targetClassIds || []);
+  previousTargetClassIds.forEach((cid) => {
+    if (!nextTargetSet.has(cid)) markClassExamRemoved(cid, updatedExam.id);
+  });
+  nextTargetSet.forEach((cid) => markClassExamAssigned(cid, updatedExam.id));
+
+  markExamRecentlySaved(updatedExam.id);
+  lastClassroomSaveAt = Date.now();
+
+  const cleanExam = sanitizeExamForFirestore(updatedExam);
+  const cleanClasses = cleanForFirestore(updatedClassrooms) as Classroom[];
+
+  if (activeAccumulatorRef) {
+    activeAccumulatorRef.exams = activeAccumulatorRef.exams.map((e) =>
+      e.id === cleanExam.id ? cleanExam : e
+    );
+    activeAccumulatorRef.classrooms = cleanClasses;
+    writeExamsCacheSafe(activeAccumulatorRef.exams);
+    try {
+      localStorage.setItem('math_liki_classrooms', JSON.stringify(cleanClasses));
+    } catch {}
+  }
+
+  const changedIds = new Set([...previousTargetClassIds, ...Array.from(nextTargetSet)]);
+  const changedClasses = cleanClasses.filter((c) => changedIds.has(c.id));
+
+  const serverPromise = fetch('/api/db/exam/assign-classes', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      exam: cleanExam,
+      targetClassIds: cleanExam.targetClassIds || [],
+      ownedClassIds,
+    }),
+  }).catch((err) => {
+    console.warn('Lỗi dbAssignExamAtomic Server API:', err);
+    return null;
+  });
+
+  const firestoreExam = ensureFirestoreDocSizeSafe(cleanExam);
+  const firestoreTasks: Promise<unknown>[] = [
+    setDoc(doc(db, 'exams', cleanExam.id), firestoreExam, { merge: true }).catch((err) =>
+      console.warn('Lỗi dbAssignExamAtomic exam Firestore:', err)
+    ),
+    ...changedClasses.map((c) =>
+      setDoc(doc(db, 'classrooms', c.id), c, { merge: true }).catch((err) =>
+        console.warn('Lỗi dbAssignExamAtomic classroom Firestore:', err)
+      )
+    ),
+  ];
+
+  await Promise.allSettled([serverPromise, ...firestoreTasks]);
   return true;
 }
 
@@ -1287,8 +1541,19 @@ export async function dbFetchLessons(): Promise<ClassroomLesson[]> {
  * Chuẩn hóa và làm sạch cấu trúc đề thi trước khi lưu lên Firestore
  */
 function sanitizeExamForFirestore(exam: Exam): any {
+  const normalizedTargets =
+    exam.distributionType === 'repository'
+      ? []
+      : Array.isArray(exam.targetClassIds)
+      ? Array.from(new Set(exam.targetClassIds.filter((cid) => typeof cid === 'string' && cid.trim())))
+      : [];
+  const normalizedDistributionType: 'classroom' | 'repository' =
+    normalizedTargets.length > 0 && exam.distributionType !== 'repository' ? 'classroom' : 'repository';
+
   const sanitized = {
     ...exam,
+    targetClassIds: normalizedTargets,
+    distributionType: normalizedDistributionType,
     questions: (exam.questions || []).map((q, idx) => {
       const cleanQ: any = {
         id: q.id || `q_${idx + 1}_${Date.now()}`,
@@ -1495,9 +1760,9 @@ async function persistExamSnippets(exam: Exam): Promise<Exam> {
  */
 export async function dbSaveExam(exam: Exam): Promise<boolean> {
   if (!exam || !exam.id) return false;
+  if (deletedExamIdsSet.has(exam.id)) return false;
 
   // 0. Ghi nhận ngay tức thì vào bộ nhớ + localStorage trước mọi tác vụ bất đồng bộ
-  clearExamDeletedLocally(exam.id);
   markExamRecentlySaved(exam.id);
   backfilledExamIds.add(exam.id);
 
@@ -1505,7 +1770,7 @@ export async function dbSaveExam(exam: Exam): Promise<boolean> {
   if (activeAccumulatorRef) {
     activeAccumulatorRef.exams = [
       initialClean,
-      ...activeAccumulatorRef.exams.filter((e) => e.id !== initialClean.id),
+      ...activeAccumulatorRef.exams.filter((e) => e.id !== initialClean.id && !deletedExamIdsSet.has(e.id)),
     ];
   }
   saveExamToLocalStorageImmediate(initialClean);
@@ -1514,6 +1779,10 @@ export async function dbSaveExam(exam: Exam): Promise<boolean> {
   const hasInline = examHasInlineImages(exam);
   const needsImgSync = hasInline || examNeedsImageCloudSync(exam);
   const persistedExam = needsImgSync ? await persistExamSnippets(exam) : exam;
+
+  // Nếu người dùng vừa bấm Xóa đề trong lúc ảnh đang tải lên -> HỦY lưu ngay, tuyệt đối không hồi sinh đề
+  if (deletedExamIdsSet.has(exam.id)) return false;
+
   const cleanExam = sanitizeExamForFirestore(persistedExam);
   if (!cleanExam || !cleanExam.id) return false;
 
@@ -1521,7 +1790,7 @@ export async function dbSaveExam(exam: Exam): Promise<boolean> {
   if (activeAccumulatorRef) {
     activeAccumulatorRef.exams = [
       cleanExam,
-      ...activeAccumulatorRef.exams.filter((e) => e.id !== cleanExam.id),
+      ...activeAccumulatorRef.exams.filter((e) => e.id !== cleanExam.id && !deletedExamIdsSet.has(e.id)),
     ];
   }
 
@@ -1553,10 +1822,8 @@ export async function dbSaveExam(exam: Exam): Promise<boolean> {
   let firestoreSaved = false;
   const firestorePromise = (async () => {
     try {
-      await Promise.all([
-        setDoc(doc(db, 'exams', cleanExam.id), firestoreExam, { merge: true }),
-        setDoc(doc(db, 'meta', 'deleted_exams'), { ids: arrayRemove(cleanExam.id) }, { merge: true }).catch(() => {}),
-      ]);
+      if (deletedExamIdsSet.has(cleanExam.id)) return;
+      await setDoc(doc(db, 'exams', cleanExam.id), firestoreExam, { merge: true });
       firestoreSaved = true;
     } catch (err) {
       console.error('Lỗi dbSaveExam Firestore:', err);
@@ -1571,8 +1838,9 @@ export async function dbSaveExam(exam: Exam): Promise<boolean> {
  * Lưu riêng 1 đề thi vào mục 'published_exams' trên Firebase Firestore
  */
 export async function dbSavePublishedExam(exam: Exam): Promise<boolean> {
-  if (!exam || !exam.id) return false;
+  if (!exam || !exam.id || deletedExamIdsSet.has(exam.id)) return false;
   const persistedExam = await persistExamSnippets(exam);
+  if (deletedExamIdsSet.has(exam.id)) return false;
   const cleanExam = sanitizeExamForFirestore(persistedExam);
   if (!cleanExam || !cleanExam.id) return false;
   const firestoreExam = ensureFirestoreDocSizeSafe(cleanExam);
@@ -1592,7 +1860,21 @@ export async function dbSavePublishedExam(exam: Exam): Promise<boolean> {
  */
 export async function dbFetchPublishedExams(): Promise<Exam[]> {
   try {
-    const snap = await getDocs(collection(db, 'published_exams'));
+    const [delMetaSnap, snap] = await Promise.all([
+      getDoc(doc(db, 'meta', 'deleted_exams')).catch(() => null),
+      getDocs(collection(db, 'published_exams')),
+    ]);
+    if (delMetaSnap && delMetaSnap.exists()) {
+      const ids = Array.isArray(delMetaSnap.data()?.ids) ? delMetaSnap.data()?.ids : [];
+      let updatedDel = false;
+      ids.forEach((id: unknown) => {
+        if (typeof id === 'string' && id && !deletedExamIdsSet.has(id)) {
+          deletedExamIdsSet.add(id);
+          updatedDel = true;
+        }
+      });
+      if (updatedDel) persistDeletedExamIds();
+    }
     const list: Exam[] = [];
     snap.forEach((d) => {
       const data = d.data() as Exam;
@@ -1682,7 +1964,7 @@ export async function dbDeleteExam(examId: string): Promise<boolean> {
     if (raw) {
       const existingList: Exam[] = JSON.parse(raw);
       const nextList = existingList.filter((e) => e.id !== examId);
-      localStorage.setItem('math_liki_exams', JSON.stringify(nextList));
+      writeExamsCacheSafe(nextList);
     }
     const rawClasses = localStorage.getItem('math_liki_classrooms');
     if (rawClasses) {
@@ -2644,13 +2926,15 @@ export function startDbPolling(
   activeDispatchRef = dispatchUpdate;
 
   // 1. Lắng nghe thay đổi User trên Firestore Real-time (ẩn mật khẩu plaintext)
+  let hasFirestoreUsersSnapshot = false;
   const unsubUsers = onSnapshot(collection(db, 'users'), (snapshot) => {
+    hasFirestoreUsersSnapshot = true;
     const usersList: UserProfile[] = [];
     snapshot.forEach((d) => {
       const raw = d.data() as UserProfile;
       if (raw) {
-        const { password: _drop, ...safe } = raw;
-        usersList.push({ ...safe, hasPassword: Boolean(raw.passwordHash || _drop) });
+        const { password: _drop, passwordHash: _hash, ...safe } = raw as any;
+        usersList.push({ ...safe, hasPassword: Boolean(raw.hasPassword || _hash || _drop) });
       }
     });
 
@@ -2666,20 +2950,22 @@ export function startDbPolling(
   });
 
   // 2. Lắng nghe thay đổi Lớp học trên Firestore Real-time
+  let hasFirestoreExamsServerSnapshot = false;
+  let firestoreExamIdSet = new Set<string>();
+  let hasServerSyncCompleted = false;
+  let lastServerExamIdSet = new Set<string>();
+
   const unsubClassrooms = onSnapshot(collection(db, 'classrooms'), (snapshot) => {
     const list: Classroom[] = [];
     snapshot.forEach((d) => {
       const c = d.data() as Classroom;
       if (c && c.id) {
-        list.push({
-          ...c,
-          assignedExamIds: (c.assignedExamIds || []).filter((eid) => !deletedExamIdsSet.has(eid)),
-        });
+        list.push(c);
       }
     });
 
-    // Bỏ qua snapshot cũ từ server khi máy vừa thực hiện lưu lớp học (< 2.5s) và chưa phải local write
-    if (snapshot.metadata.hasPendingWrites === false && Date.now() - lastClassroomSaveAt < 2500) {
+    // Bỏ qua snapshot cũ từ server khi máy vừa thực hiện lưu lớp học (< 6s)
+    if (snapshot.metadata.hasPendingWrites === false && Date.now() - lastClassroomSaveAt < 6000) {
       return;
     }
 
@@ -2694,14 +2980,28 @@ export function startDbPolling(
       const classMap = new Map<string, Classroom>();
       stateAccumulator.classrooms.forEach((c) => {
         if (!removedClassIds.has(c.id)) {
-          classMap.set(c.id, {
-            ...c,
-            assignedExamIds: (c.assignedExamIds || []).filter((eid) => !deletedExamIdsSet.has(eid)),
-          });
+          classMap.set(c.id, c);
         }
       });
-      list.forEach((c) => classMap.set(c.id, c));
-      stateAccumulator.classrooms = Array.from(classMap.values());
+      list.forEach((c) => {
+        const existing = classMap.get(c.id);
+        // Nếu cặp (classId, examId) vừa được gỡ hoặc giao cục bộ thì giữ nguyên trạng thái mới nhất
+        const cleanedRemoteAssigned = (c.assignedExamIds || []).filter(
+          (eid) => !deletedExamIdsSet.has(eid) && !isClassExamRecentlyRemoved(c.id, eid)
+        );
+        const keptLocalAssigned = (existing?.assignedExamIds || []).filter(
+          (eid) => isClassExamRecentlyAssigned(c.id, eid) && !deletedExamIdsSet.has(eid)
+        );
+        classMap.set(c.id, {
+          ...c,
+          assignedExamIds: Array.from(new Set([...cleanedRemoteAssigned, ...keptLocalAssigned])),
+        });
+      });
+      const sanitized = sanitizeClassroomLinksWithExams(
+        Array.from(classMap.values()),
+        stateAccumulator.exams
+      );
+      stateAccumulator.classrooms = sanitized.classrooms;
       try {
         localStorage.setItem('math_liki_classrooms', JSON.stringify(stateAccumulator.classrooms));
       } catch {}
@@ -2813,12 +3113,14 @@ export function startDbPolling(
     if (addedNewDeletion) {
       persistDeletedExamIds();
       stateAccumulator.exams = stateAccumulator.exams.filter((e) => e && e.id && !deletedExamIdsSet.has(e.id));
+      stateAccumulator.submissions = stateAccumulator.submissions.filter((s) => !deletedExamIdsSet.has(s.examId));
+      stateAccumulator.cheatLogs = stateAccumulator.cheatLogs.filter((c) => !deletedExamIdsSet.has(c.examId));
       stateAccumulator.classrooms = stateAccumulator.classrooms.map((cls) => ({
         ...cls,
         assignedExamIds: (cls.assignedExamIds || []).filter((eid) => !deletedExamIdsSet.has(eid)),
       }));
+      writeExamsCacheSafe(stateAccumulator.exams);
       try {
-        localStorage.setItem('math_liki_exams', JSON.stringify(stateAccumulator.exams));
         localStorage.setItem('math_liki_classrooms', JSON.stringify(stateAccumulator.classrooms));
       } catch {}
       dispatchUpdate();
@@ -2834,7 +3136,7 @@ export function startDbPolling(
         migratedImageExamIds.add(ex.id);
         persistExamImagesEverywhere(ex)
           .then((res) => {
-            if (res.changed) {
+            if (res.changed && !deletedExamIdsSet.has(ex.id)) {
               return dbSaveExam(res.exam);
             }
           })
@@ -2848,45 +3150,82 @@ export function startDbPolling(
     scheduleExamImageCloudMigration(stateAccumulator.exams);
   }
 
-  // 5b. Lắng nghe Đề thi trên Firestore Real-time (Hợp nhất an toàn, không xóa nhầm đề mới tạo khi F5)
+  // 5b. Lắng nghe Đề thi trên Firestore Real-time (chống hồi sinh đề đã xóa và giữ sạch liên kết lớp học)
   const unsubExams = onSnapshot(collection(db, 'exams'), (snapshot) => {
+    let removedAnyExam = false;
     snapshot.docChanges().forEach((change) => {
       if (change.type === 'removed' && !isExamRecentlySaved(change.doc.id)) {
         deletedExamIdsSet.add(change.doc.id);
         recentlySavedExamIds.delete(change.doc.id);
+        removedAnyExam = true;
       }
     });
-    persistDeletedExamIds();
+    if (removedAnyExam) {
+      persistDeletedExamIds();
+    }
 
     const list: Exam[] = [];
+    const nextFirestoreIds = new Set<string>();
     snapshot.forEach((d) => {
       const data = d.data() as Exam;
       if (data && data.id && data.id !== 'exam_bgd_2025_01' && !deletedExamIdsSet.has(data.id)) {
         list.push(data);
+        nextFirestoreIds.add(data.id);
       }
     });
 
-    // Hợp nhất đề trên Firestore với danh sách hiện có trong cache/published_exams/server
-    // Tuyệt đối không ghi đè thành mảng rỗng khi đề vừa tạo chưa kịp đồng bộ xong lúc F5
-    stateAccumulator.exams = mergeNonDeletedExams(stateAccumulator.exams, list);
+    if (!snapshot.metadata.fromCache) {
+      hasFirestoreExamsServerSnapshot = true;
+      firestoreExamIdSet = nextFirestoreIds;
+    }
+
+    let merged = mergeNonDeletedExams(stateAccumulator.exams, list);
+    // Nếu cả Firestore Server và Express Server đều đã phản hồi và xác nhận đề không tồn tại ở cả 2 nơi -> xóa khỏi cache
+    if (hasFirestoreExamsServerSnapshot && hasServerSyncCompleted) {
+      merged = merged.filter((ex) => {
+        if (nextFirestoreIds.has(ex.id) || lastServerExamIdSet.has(ex.id) || isExamRecentlySaved(ex.id)) {
+          return true;
+        }
+        deletedExamIdsSet.add(ex.id);
+        return false;
+      });
+      persistDeletedExamIds();
+    }
+
+    const sanitized = sanitizeClassroomLinksWithExams(stateAccumulator.classrooms, merged);
+    stateAccumulator.exams = sanitized.exams;
+    stateAccumulator.classrooms = sanitized.classrooms;
 
     if (deletedExamIdsSet.size > 0) {
-      stateAccumulator.classrooms = stateAccumulator.classrooms.map((cls) => ({
-        ...cls,
-        assignedExamIds: (cls.assignedExamIds || []).filter((eid) => !deletedExamIdsSet.has(eid)),
-      }));
+      stateAccumulator.submissions = stateAccumulator.submissions.filter((s) => !deletedExamIdsSet.has(s.examId));
+      stateAccumulator.cheatLogs = stateAccumulator.cheatLogs.filter((c) => !deletedExamIdsSet.has(c.examId));
     }
 
     writeExamsCacheSafe(stateAccumulator.exams);
+    try {
+      localStorage.setItem('math_liki_classrooms', JSON.stringify(stateAccumulator.classrooms));
+    } catch {}
     dispatchUpdate();
     scheduleExamImageCloudMigration(stateAccumulator.exams);
   }, (err) => {
     console.warn('Lỗi Firestore exams onSnapshot:', err);
   });
 
-  // 5c. Đọc dự phòng 1 lần từ published_exams cũ nếu chưa có đề (không mở listener thứ hai để tiết kiệm 50% lượt đọc)
+  // 5c. Đọc dự phòng 1 lần từ published_exams cũ CHỈ khi cả Firestore exams & Server chưa có đề (không hồi sinh đề đã xóa)
   dbFetchPublishedExams().then((legacyPublished) => {
     if (legacyPublished.length === 0) return;
+    if (hasFirestoreExamsServerSnapshot || hasServerSyncCompleted) {
+      const liveIds = new Set([...firestoreExamIdSet, ...lastServerExamIdSet]);
+      const allowedLegacy = legacyPublished.filter((ex) => !deletedExamIdsSet.has(ex.id) && (liveIds.size === 0 || liveIds.has(ex.id)));
+      if (allowedLegacy.length === 0) return;
+      const merged = mergeNonDeletedExams(stateAccumulator.exams, allowedLegacy);
+      if (merged.length !== stateAccumulator.exams.length) {
+        stateAccumulator.exams = merged;
+        writeExamsCacheSafe(stateAccumulator.exams);
+        dispatchUpdate();
+      }
+      return;
+    }
     const merged = mergeNonDeletedExams(stateAccumulator.exams, legacyPublished);
     if (merged.length !== stateAccumulator.exams.length) {
       stateAccumulator.exams = merged;
@@ -3027,6 +3366,14 @@ export function startDbPolling(
             });
             if (deletedUpdated) {
               persistDeletedExamIds();
+              stateAccumulator.exams = stateAccumulator.exams.filter((e) => e && e.id && !deletedExamIdsSet.has(e.id));
+              stateAccumulator.submissions = stateAccumulator.submissions.filter((s) => !deletedExamIdsSet.has(s.examId));
+              stateAccumulator.cheatLogs = stateAccumulator.cheatLogs.filter((c) => !deletedExamIdsSet.has(c.examId));
+              stateAccumulator.classrooms = stateAccumulator.classrooms.map((cls) => ({
+                ...cls,
+                assignedExamIds: (cls.assignedExamIds || []).filter((eid) => !deletedExamIdsSet.has(eid)),
+              }));
+              writeExamsCacheSafe(stateAccumulator.exams);
               hasChanges = true;
             }
           }
@@ -3069,19 +3416,38 @@ export function startDbPolling(
             }
           }
 
-          // Đồng bộ Users
+          // Đồng bộ Users (hợp nhất an toàn, không bao giờ xóa danh sách tài khoản đã tải từ Firestore)
           if (json.data.users && Array.isArray(json.data.users) && json.data.users.length > 0) {
-            if (JSON.stringify(json.data.users) !== JSON.stringify(stateAccumulator.users)) {
-              stateAccumulator.users = json.data.users;
+            const userMap = new Map<string, UserProfile>();
+            (stateAccumulator.users || []).forEach((u) => {
+              if (u && u.id) userMap.set(u.id, u);
+            });
+            (json.data.users as UserProfile[]).forEach((su) => {
+              if (!su || !su.id || su.id === 'usr_admin_01') return;
+              const existing = userMap.get(su.id);
+              if (existing) {
+                userMap.set(su.id, {
+                  ...existing,
+                  ...su,
+                  hasPassword: Boolean(existing.hasPassword || su.hasPassword),
+                });
+              } else if (!hasFirestoreUsersSnapshot) {
+                userMap.set(su.id, su);
+              }
+            });
+            const mergedUsers = Array.from(userMap.values());
+            if (JSON.stringify(mergedUsers) !== JSON.stringify(stateAccumulator.users)) {
+              stateAccumulator.users = mergedUsers;
               hasChanges = true;
             }
           }
-          // Đồng bộ Lớp học (bỏ qua nếu vừa lưu cục bộ trong 2.5s để tránh ghi đè dữ liệu mới xóa/gỡ đề)
-          if (json.data.classrooms && Array.isArray(json.data.classrooms) && Date.now() - lastClassroomSaveAt > 2500) {
-            const serverClasses = (json.data.classrooms as Classroom[]).map((c) => ({
-              ...c,
-              assignedExamIds: (c.assignedExamIds || []).filter((eid) => !deletedExamIdsSet.has(eid)),
-            }));
+          // Đồng bộ Lớp học (bỏ qua nếu vừa lưu cục bộ trong 6s để tránh ghi đè dữ liệu mới xóa/gỡ đề)
+          if (json.data.classrooms && Array.isArray(json.data.classrooms) && Date.now() - lastClassroomSaveAt > 6000) {
+            const sanitizedCls = sanitizeClassroomLinksWithExams(
+              json.data.classrooms as Classroom[],
+              stateAccumulator.exams
+            );
+            const serverClasses = sanitizedCls.classrooms;
             if (JSON.stringify(serverClasses) !== JSON.stringify(stateAccumulator.classrooms)) {
               stateAccumulator.classrooms = serverClasses;
               try {
@@ -3105,34 +3471,57 @@ export function startDbPolling(
               hasChanges = true;
             }
           }
-          // Đồng bộ Đề thi (Hợp nhất an toàn: không bao giờ xóa đề hợp lệ khi Server chưa kịp lưu lúc F5)
+          // Đồng bộ Đề thi (TUYỆT ĐỐI KHÔNG tự động hồi sinh đề đã xóa lên Server)
           if (json.data.exams && Array.isArray(json.data.exams)) {
             const serverExams = (json.data.exams as Exam[]).filter(
               (ex) => ex && ex.id && ex.id !== 'exam_bgd_2025_01' && !deletedExamIdsSet.has(ex.id)
             );
             const serverExamIds = new Set(serverExams.map((e) => e.id));
+            hasServerSyncCompleted = true;
+            lastServerExamIdSet = serverExamIds;
 
-            const mergedExams = mergeNonDeletedExams(stateAccumulator.exams, serverExams);
-            if (mergedExams.length !== stateAccumulator.exams.length || JSON.stringify(mergedExams) !== JSON.stringify(stateAccumulator.exams)) {
+            let mergedExams = mergeNonDeletedExams(stateAccumulator.exams, serverExams);
+            if (hasFirestoreExamsServerSnapshot) {
+              let removedGhost = false;
+              mergedExams = mergedExams.filter((ex) => {
+                if (firestoreExamIdSet.has(ex.id) || serverExamIds.has(ex.id) || isExamRecentlySaved(ex.id)) {
+                  return true;
+                }
+                deletedExamIdsSet.add(ex.id);
+                removedGhost = true;
+                return false;
+              });
+              if (removedGhost) persistDeletedExamIds();
+            }
+
+            const sanitizedAfterExamSync = sanitizeClassroomLinksWithExams(
+              stateAccumulator.classrooms,
+              mergedExams
+            );
+            mergedExams = sanitizedAfterExamSync.exams;
+
+            if (
+              mergedExams.length !== stateAccumulator.exams.length ||
+              JSON.stringify(mergedExams) !== JSON.stringify(stateAccumulator.exams) ||
+              JSON.stringify(sanitizedAfterExamSync.classrooms) !== JSON.stringify(stateAccumulator.classrooms)
+            ) {
               stateAccumulator.exams = mergedExams;
+              stateAccumulator.classrooms = sanitizedAfterExamSync.classrooms;
               writeExamsCacheSafe(mergedExams);
+              try {
+                localStorage.setItem('math_liki_classrooms', JSON.stringify(stateAccumulator.classrooms));
+              } catch {}
               hasChanges = true;
             }
 
-            // Tự phục hồi đồng bộ:
-            // - Nếu Server DB chưa có đề này, đẩy lên Server ngay.
-            // - Nếu đề cũ có ảnh /api/files/... chưa đồng bộ lên Cloud Firestore exam_images, tự động sao lưu từ máy chủ hiện tại lên Firestore để điện thoại xem được.
+            // Chỉ đồng bộ ảnh còn thiếu lên Cloud cho đề hiện đang tồn tại trên Server (không re-save đề đã xóa)
             mergedExams.forEach((ex) => {
               if (!ex || !ex.id || deletedExamIdsSet.has(ex.id)) return;
-              if (!serverExamIds.has(ex.id) && !backfilledExamIds.has(ex.id)) {
-                backfilledExamIds.add(ex.id);
-                migratedImageExamIds.add(ex.id);
-                dbSaveExam(ex).catch(() => {});
-              } else if (examNeedsImageCloudSync(ex) && !migratedImageExamIds.has(ex.id)) {
+              if (serverExamIds.has(ex.id) && examNeedsImageCloudSync(ex) && !migratedImageExamIds.has(ex.id)) {
                 migratedImageExamIds.add(ex.id);
                 persistExamImagesEverywhere(ex)
                   .then((res) => {
-                    if (res.changed) {
+                    if (res.changed && !deletedExamIdsSet.has(ex.id)) {
                       return dbSaveExam(res.exam);
                     }
                   })

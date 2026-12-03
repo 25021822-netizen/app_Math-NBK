@@ -7,6 +7,18 @@ import path from 'path';
 import fs from 'fs';
 import { PDFParse } from 'pdf-parse';
 import WordExtractor from 'word-extractor';
+import { initializeApp, getApps } from 'firebase/app';
+import {
+  getFirestore,
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  setDoc,
+  query,
+  where,
+  deleteField,
+} from 'firebase/firestore';
 import { parseExamFromLatexOrText } from './src/lib/latexExamParser';
 import { cleanPdfNoiseAndOcr } from './src/lib/ocrNoiseCleaner';
 
@@ -1161,14 +1173,37 @@ function loadDatabase(): ServerDatabase {
     }
     const raw = fs.readFileSync(DB_FILE, 'utf-8');
     const parsed = JSON.parse(raw);
-    parsed.exams = parsed.exams || [];
+    parsed.deletedExamIds = Array.isArray(parsed.deletedExamIds) ? parsed.deletedExamIds : [];
+    const deletedExamSet = new Set(parsed.deletedExamIds);
+    parsed.exams = (parsed.exams || []).filter((e: any) => e && e.id && !deletedExamSet.has(e.id));
+    const parsedExamMap = new Map<string, any>();
+    parsed.exams.forEach((e: any) => parsedExamMap.set(e.id, e));
+    parsed.classrooms = (parsed.classrooms || []).map((cls: any) => {
+      if (!cls || typeof cls !== 'object') return cls;
+      const cleanedAssigned = Array.isArray(cls.assignedExamIds)
+        ? Array.from(new Set(cls.assignedExamIds)).filter((eid: any) => {
+            if (typeof eid !== 'string' || !eid || deletedExamSet.has(eid)) return false;
+            const ex = parsedExamMap.get(eid);
+            if (!ex) return true;
+            if (ex.distributionType === 'repository') return false;
+            if (Array.isArray(ex.targetClassIds) && !ex.targetClassIds.includes(cls.id)) return false;
+            return true;
+          })
+        : [];
+      return { ...cls, assignedExamIds: cleanedAssigned };
+    });
     parsed.questionBank = Array.isArray(parsed.questionBank) ? parsed.questionBank : [];
     parsed.liveQuizzes = Array.isArray(parsed.liveQuizzes) ? parsed.liveQuizzes : [];
-    parsed.deletedExamIds = Array.isArray(parsed.deletedExamIds) ? parsed.deletedExamIds : [];
     parsed.deletedSubmissionIds = Array.isArray(parsed.deletedSubmissionIds) ? parsed.deletedSubmissionIds : [];
+    const deletedSubSet = new Set(parsed.deletedSubmissionIds);
+    parsed.submissions = (parsed.submissions || []).filter(
+      (s: any) => s && !deletedSubSet.has(s.id) && !deletedExamSet.has(s.examId)
+    );
     parsed.deletedCheatLogIds = Array.isArray(parsed.deletedCheatLogIds) ? parsed.deletedCheatLogIds : [];
     const deletedCheatSet = new Set(parsed.deletedCheatLogIds);
-    parsed.cheatLogs = (parsed.cheatLogs || []).filter((c: any) => c && !deletedCheatSet.has(c.id));
+    parsed.cheatLogs = (parsed.cheatLogs || []).filter(
+      (c: any) => c && !deletedCheatSet.has(c.id) && !deletedExamSet.has(c.examId)
+    );
     parsed.adminBroadcasts = Array.isArray(parsed.adminBroadcasts) ? parsed.adminBroadcasts : [];
     parsed.deletedBroadcastIds = Array.isArray(parsed.deletedBroadcastIds) ? parsed.deletedBroadcastIds : [];
     // Cấu hình duyệt tự động mặc định nếu chưa có
@@ -1279,6 +1314,158 @@ function computeDatabaseHealth() {
 
 let serverDb: ServerDatabase = loadDatabase();
 
+let serverFirestoreDb: ReturnType<typeof getFirestore> | null = null;
+function getServerFirestore() {
+  if (serverFirestoreDb) return serverFirestoreDb;
+  try {
+    const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+    if (!fs.existsSync(cfgPath)) return null;
+    const rawCfg = JSON.parse(fs.readFileSync(cfgPath, 'utf-8'));
+    const runtimeKey = (
+      process.env.FIREBASE_API_KEY ||
+      process.env.VITE_FIREBASE_API_KEY ||
+      rawCfg.apiKey ||
+      ''
+    ).trim();
+    const resolvedCfg = runtimeKey ? { ...rawCfg, apiKey: runtimeKey } : rawCfg;
+    const existingApps = getApps();
+    const serverApp =
+      existingApps.find((a) => a.name === 'server-auth-sync') ||
+      initializeApp(resolvedCfg, 'server-auth-sync');
+    serverFirestoreDb = rawCfg.firestoreDatabaseId
+      ? getFirestore(serverApp, rawCfg.firestoreDatabaseId)
+      : getFirestore(serverApp);
+    return serverFirestoreDb;
+  } catch (err) {
+    console.warn('Không thể khởi tạo Firestore phía Server:', err);
+    return null;
+  }
+}
+
+async function findFirestoreUserByIdentifier(identifier: string): Promise<any | null> {
+  const fsDb = getServerFirestore();
+  if (!fsDb || !identifier) return null;
+  const iden = identifier.trim().toLowerCase();
+  try {
+    // 1. Thử đọc trực tiếp theo doc ID nếu khớp
+    try {
+      const directSnap = await getDoc(doc(fsDb, 'users', identifier.trim()));
+      if (directSnap.exists()) {
+        const d = directSnap.data();
+        if (d) return { ...d, id: d.id || directSnap.id };
+      }
+      if (iden !== identifier.trim()) {
+        const lowerSnap = await getDoc(doc(fsDb, 'users', iden));
+        if (lowerSnap.exists()) {
+          const d = lowerSnap.data();
+          if (d) return { ...d, id: d.id || lowerSnap.id };
+        }
+      }
+    } catch {}
+
+    // 2. Truy vấn theo email hoặc id (thường lưu chữ thường)
+    try {
+      const byEmail = await getDocs(query(collection(fsDb, 'users'), where('email', '==', iden)));
+      if (!byEmail.empty) {
+        const d = byEmail.docs[0];
+        return { ...d.data(), id: d.data()?.id || d.id };
+      }
+    } catch {}
+
+    try {
+      const byId = await getDocs(query(collection(fsDb, 'users'), where('id', '==', iden)));
+      if (!byId.empty) {
+        const d = byId.docs[0];
+        return { ...d.data(), id: d.data()?.id || d.id };
+      }
+    } catch {}
+
+    // 3. Quét không phân biệt hoa thường trên collection users nếu người dùng lưu email/id có chữ hoa
+    const allSnap = await getDocs(collection(fsDb, 'users'));
+    for (const d of allSnap.docs) {
+      const u = d.data();
+      if (!u) continue;
+      const uEmail = String(u.email || '').trim().toLowerCase();
+      const uId = String(u.id || d.id || '').trim().toLowerCase();
+      if (uEmail === iden || uId === iden) {
+        return { ...u, id: u.id || d.id };
+      }
+    }
+  } catch (err) {
+    console.warn('Lỗi tìm user trên Firestore:', err);
+  }
+  return null;
+}
+
+async function syncMigratedUserHashToFirestore(userId: string, passwordHash: string) {
+  const fsDb = getServerFirestore();
+  if (!fsDb || !userId || !passwordHash) return;
+  try {
+    await setDoc(
+      doc(fsDb, 'users', userId),
+      {
+        passwordHash,
+        hasPassword: true,
+        password: deleteField(),
+      },
+      { merge: true }
+    );
+  } catch (err) {
+    console.warn('Cảnh báo không thể cập nhật passwordHash lên Firestore:', err);
+  }
+}
+
+async function hydrateUsersFromFirestoreOnBoot() {
+  const fsDb = getServerFirestore();
+  if (!fsDb) return;
+  try {
+    const snap = await getDocs(collection(fsDb, 'users'));
+    if (snap.empty) return;
+    let changed = false;
+    const userMap = new Map<string, any>();
+    (serverDb.users || []).forEach((u: any) => {
+      if (u && u.id) userMap.set(u.id, u);
+    });
+
+    snap.forEach((d) => {
+      const raw = d.data();
+      if (!raw) return;
+      const uid = String(raw.id || d.id || '').trim();
+      if (!uid || uid === 'usr_admin_01') return;
+
+      const { migrated } = migrateUserPasswordRecord({ ...raw, id: uid });
+      const existing = userMap.get(uid);
+      if (!existing) {
+        userMap.set(uid, migrated);
+        changed = true;
+      } else {
+        const mergedHash = existing.passwordHash || migrated.passwordHash;
+        const mergedRecord = {
+          ...migrated,
+          ...existing,
+          ...(mergedHash ? { passwordHash: mergedHash } : {}),
+        };
+        delete mergedRecord.password;
+        if (JSON.stringify(mergedRecord) !== JSON.stringify(existing)) {
+          userMap.set(uid, mergedRecord);
+          changed = true;
+        }
+      }
+    });
+
+    if (changed) {
+      serverDb.users = Array.from(userMap.values());
+      serverDb.version = (serverDb.version || 1) + 1;
+      saveDatabase(serverDb);
+      console.log(`[Auth Sync] Đã đồng bộ ${serverDb.users.length} tài khoản từ Firestore vào máy chủ.`);
+    }
+  } catch (err) {
+    console.warn('Không thể nạp danh sách tài khoản từ Firestore khi khởi động:', err);
+  }
+}
+
+hydrateUsersFromFirestoreOnBoot();
+
 // 0. Kiểm tra phiên bản nhẹ (giảm tải băng thông polling)
 app.get('/api/db/version', (_req, res) => {
   res.json({
@@ -1371,91 +1558,142 @@ app.get('/api/db/state', (_req, res) => {
   });
 });
 
-// 1b. Đăng nhập xác thực mật khẩu an toàn phía Server (scrypt)
-app.post('/api/auth/login', (req, res) => {
-  const { identifier, password, fallbackUser } = req.body || {};
-  const iden = typeof identifier === 'string' ? identifier.trim().toLowerCase() : '';
-  const pass = typeof password === 'string' ? password.trim() : '';
+// 1b. Đăng nhập xác thực mật khẩu an toàn phía Server (scrypt + tự động fallback Firestore)
+app.post('/api/auth/login', async (req, res) => {
+  try {
+    const { identifier, password, fallbackUser } = req.body || {};
+    const rawIden = typeof identifier === 'string' ? identifier.trim() : '';
+    const iden = rawIden.toLowerCase();
+    const rawPass = typeof password === 'string' ? password : '';
+    const pass = rawPass.trim();
 
-  if (!iden || !pass) {
-    return res.status(400).json({ success: false, error: 'Vui lòng nhập đầy đủ Email/ID và Mật khẩu!' });
-  }
-
-  let matchedIndex = serverDb.users.findIndex(
-    (u: any) =>
-      (u?.email || '').trim().toLowerCase() === iden ||
-      (u?.id || '').trim().toLowerCase() === iden
-  );
-
-  let targetUser = matchedIndex >= 0 ? serverDb.users[matchedIndex] : null;
-  let fromFallback = false;
-
-  if (!targetUser && fallbackUser && typeof fallbackUser === 'object') {
-    const fbId = String(fallbackUser.id || '').trim().toLowerCase();
-    const fbEmail = String(fallbackUser.email || '').trim().toLowerCase();
-    if (fbId === iden || fbEmail === iden) {
-      targetUser = fallbackUser;
-      fromFallback = true;
+    if (!iden || !pass) {
+      return res.status(400).json({ success: false, error: 'Vui lòng nhập đầy đủ Email/ID và Mật khẩu!' });
     }
-  }
 
-  if (!targetUser) {
-    return res.status(404).json({
-      success: false,
-      error: 'Không tìm thấy tài khoản với Email hoặc ID này trên hệ thống!',
-    });
-  }
+    let matchedIndex = serverDb.users.findIndex(
+      (u: any) =>
+        (u?.email || '').trim().toLowerCase() === iden ||
+        (u?.id || '').trim().toLowerCase() === iden
+    );
 
-  if (targetUser.status === 'pending_approval') {
-    return res.status(403).json({
-      success: false,
-      error: 'Tài khoản của bạn đang chờ Admin phê duyệt! Vui lòng liên hệ Ban Quản Trị hoặc đợi duyệt trước khi đăng nhập.',
-    });
-  }
-  if (targetUser.status === 'rejected') {
-    return res.status(403).json({
-      success: false,
-      error: `Tài khoản đã bị từ chối phê duyệt.${targetUser.rejectionReason ? ` Lý do: ${targetUser.rejectionReason}` : ''}`,
-    });
-  }
+    let targetUser = matchedIndex >= 0 ? serverDb.users[matchedIndex] : null;
+    let fromFallback = false;
 
-  let verified = false;
-  let migratedHash = targetUser.passwordHash;
+    const targetHasCreds = Boolean(
+      targetUser &&
+        ((typeof targetUser.passwordHash === 'string' && targetUser.passwordHash.startsWith('scrypt$')) ||
+          (typeof targetUser.password === 'string' && targetUser.password.length > 0))
+    );
 
-  if (targetUser.passwordHash && String(targetUser.passwordHash).startsWith('scrypt$')) {
-    verified = verifyPasswordScrypt(pass, targetUser.passwordHash);
-  } else if (typeof targetUser.password === 'string' && targetUser.password.length > 0) {
-    verified = timingSafeTextEqual(pass, targetUser.password);
-    if (verified) {
-      migratedHash = hashPasswordScrypt(pass);
+    // Nếu server DB chưa có user (ví dụ vừa cold-start) hoặc bản ghi thiếu credential -> tra cứu trực tiếp trên Firestore
+    if (!targetUser || !targetHasCreds) {
+      const fsUser = await findFirestoreUserByIdentifier(rawIden);
+      if (fsUser) {
+        targetUser = targetUser
+          ? {
+              ...fsUser,
+              ...targetUser,
+              passwordHash: targetUser.passwordHash || fsUser.passwordHash,
+              password: targetUser.password || fsUser.password,
+            }
+          : fsUser;
+        fromFallback = true;
+      }
     }
-  }
 
-  if (!verified) {
-    return res.status(401).json({
+    if (!targetUser && fallbackUser && typeof fallbackUser === 'object') {
+      const fbId = String(fallbackUser.id || '').trim().toLowerCase();
+      const fbEmail = String(fallbackUser.email || '').trim().toLowerCase();
+      if (fbId === iden || fbEmail === iden) {
+        targetUser = fallbackUser;
+        fromFallback = true;
+      }
+    }
+
+    if (!targetUser) {
+      return res.status(404).json({
+        success: false,
+        error: 'Không tìm thấy tài khoản với Email hoặc ID này trên hệ thống!',
+      });
+    }
+
+    if (targetUser.status === 'pending_approval') {
+      return res.status(403).json({
+        success: false,
+        error: 'Tài khoản của bạn đang chờ Admin phê duyệt! Vui lòng liên hệ Ban Quản Trị hoặc đợi duyệt trước khi đăng nhập.',
+      });
+    }
+    if (targetUser.status === 'rejected') {
+      return res.status(403).json({
+        success: false,
+        error: `Tài khoản đã bị từ chối phê duyệt.${targetUser.rejectionReason ? ` Lý do: ${targetUser.rejectionReason}` : ''}`,
+      });
+    }
+
+    let verified = false;
+    let migratedHash = targetUser.passwordHash;
+    let hadLegacyPlaintext = false;
+
+    if (targetUser.passwordHash && String(targetUser.passwordHash).startsWith('scrypt$')) {
+      verified =
+        verifyPasswordScrypt(pass, targetUser.passwordHash) ||
+        (rawPass !== pass && verifyPasswordScrypt(rawPass, targetUser.passwordHash));
+    }
+
+    if (!verified && typeof targetUser.password === 'string' && targetUser.password.length > 0) {
+      const storedPass = targetUser.password;
+      const storedTrimmed = storedPass.trim();
+      verified =
+        timingSafeTextEqual(pass, storedPass) ||
+        timingSafeTextEqual(pass, storedTrimmed) ||
+        (rawPass !== pass && timingSafeTextEqual(rawPass, storedPass));
+      if (verified) {
+        migratedHash = hashPasswordScrypt(pass);
+        hadLegacyPlaintext = true;
+      }
+    }
+
+    if (!verified) {
+      return res.status(401).json({
+        success: false,
+        error: 'Mật khẩu không chính xác! Vui lòng kiểm tra lại.',
+      });
+    }
+
+    // Nâng cấp hash scrypt và lưu cache user từ Firestore vào server DB
+    if (fromFallback || hadLegacyPlaintext || (!targetUser.passwordHash && migratedHash)) {
+      const { password: _drop, ...rest } = targetUser;
+      const savedRecord = {
+        ...rest,
+        ...(migratedHash ? { passwordHash: migratedHash } : {}),
+        hasPassword: Boolean(migratedHash),
+      };
+      if (matchedIndex >= 0) {
+        serverDb.users[matchedIndex] = savedRecord;
+      } else {
+        serverDb.users.push(savedRecord);
+      }
+      serverDb.version = (serverDb.version || 1) + 1;
+      saveDatabase(serverDb);
+      targetUser = savedRecord;
+
+      if (hadLegacyPlaintext && migratedHash && targetUser.id) {
+        syncMigratedUserHashToFirestore(targetUser.id, migratedHash).catch(() => {});
+      }
+    }
+
+    return res.json({
+      success: true,
+      user: sanitizeUserForClient(targetUser),
+    });
+  } catch (err: any) {
+    console.error('Lỗi xử lý đăng nhập /api/auth/login:', err);
+    return res.status(500).json({
       success: false,
-      error: 'Mật khẩu không chính xác! Vui lòng kiểm tra lại.',
+      error: 'Có lỗi máy chủ khi xác thực đăng nhập. Vui lòng thử lại!',
     });
   }
-
-  // Nâng cấp hash hoặc lưu cache user từ Firestore vào server nếu vừa cold-start
-  if (fromFallback || (!targetUser.passwordHash && migratedHash)) {
-    const { password: _drop, ...rest } = targetUser;
-    const savedRecord = { ...rest, passwordHash: migratedHash };
-    if (matchedIndex >= 0) {
-      serverDb.users[matchedIndex] = savedRecord;
-    } else {
-      serverDb.users.push(savedRecord);
-    }
-    serverDb.version = (serverDb.version || 1) + 1;
-    saveDatabase(serverDb);
-    targetUser = savedRecord;
-  }
-
-  return res.json({
-    success: true,
-    user: sanitizeUserForClient(targetUser),
-  });
 });
 
 // 2. Đăng ký tài khoản mới (gửi yêu cầu đến Admin, hỗ trợ trường ID tự đặt)
@@ -1672,7 +1910,7 @@ app.post('/api/db/user/delete', (req, res) => {
 });
 
 // 6. Cập nhật hồ sơ tài khoản (đổi mật khẩu băm scrypt, nâng gói, cập nhật thông tin, hoặc tạo mới từ Admin)
-app.post('/api/db/user/update', (req, res) => {
+app.post('/api/db/user/update', async (req, res) => {
   const { user } = req.body || {};
   if (!user || !user.id) {
     return res.status(400).json({ success: false, error: 'Thiếu dữ liệu user!' });
@@ -1688,21 +1926,48 @@ app.post('/api/db/user/update', (req, res) => {
   let savedRecord: any = null;
   const idx = serverDb.users.findIndex((u: any) => u.id === user.id);
 
+  let preservedHash = idx >= 0 ? serverDb.users[idx]?.passwordHash : undefined;
+  let preservedLegacyPassword = idx >= 0 ? serverDb.users[idx]?.password : undefined;
+  if (!nextPasswordHash && !preservedHash && !preservedLegacyPassword) {
+    const fsExisting = await findFirestoreUserByIdentifier(user.id);
+    if (fsExisting) {
+      if (fsExisting.passwordHash && String(fsExisting.passwordHash).startsWith('scrypt$')) {
+        preservedHash = fsExisting.passwordHash;
+      } else if (typeof fsExisting.password === 'string' && fsExisting.password.trim()) {
+        preservedLegacyPassword = fsExisting.password;
+      }
+    }
+  }
+
   if (idx >= 0) {
     const existing = serverDb.users[idx];
     savedRecord = {
       ...existing,
       ...incomingFields,
-      passwordHash: nextPasswordHash || existing.passwordHash,
+      ...(nextPasswordHash || preservedHash ? { passwordHash: nextPasswordHash || preservedHash } : {}),
+      ...(nextPasswordHash || preservedHash
+        ? {}
+        : preservedLegacyPassword
+        ? { password: preservedLegacyPassword }
+        : {}),
     };
-    delete savedRecord.password;
+    if (savedRecord.passwordHash) {
+      delete savedRecord.password;
+    }
     serverDb.users[idx] = savedRecord;
   } else {
     savedRecord = {
       ...incomingFields,
-      ...(nextPasswordHash ? { passwordHash: nextPasswordHash } : {}),
+      ...(nextPasswordHash || preservedHash ? { passwordHash: nextPasswordHash || preservedHash } : {}),
+      ...(nextPasswordHash || preservedHash
+        ? {}
+        : preservedLegacyPassword
+        ? { password: preservedLegacyPassword }
+        : {}),
     };
-    delete savedRecord.password;
+    if (savedRecord.passwordHash) {
+      delete savedRecord.password;
+    }
     serverDb.users.unshift(savedRecord);
   }
 
@@ -1717,9 +1982,102 @@ app.post('/api/db/user/update', (req, res) => {
   });
 });
 
-// 7. Đồng bộ danh sách lớp học
+// 7. Đồng bộ danh sách lớp học (luôn lọc bỏ mã đề đã xóa)
 app.post('/api/db/classrooms', (req, res) => {
-  serverDb.classrooms = (req.body || {}).classrooms || [];
+  const incomingClasses = Array.isArray((req.body || {}).classrooms) ? req.body.classrooms : [];
+  const delExamSet = new Set(serverDb.deletedExamIds || []);
+  serverDb.classrooms = incomingClasses.map((cls: any) =>
+    cls && typeof cls === 'object'
+      ? {
+          ...cls,
+          assignedExamIds: Array.isArray(cls.assignedExamIds)
+            ? Array.from(new Set(cls.assignedExamIds.filter((eid: any) => typeof eid === 'string' && eid && !delExamSet.has(eid))))
+            : [],
+        }
+      : cls
+  );
+  serverDb.version = (serverDb.version || 1) + 1;
+  saveDatabase(serverDb);
+  res.json({ success: true, version: serverDb.version });
+});
+
+// 7a. Gỡ 1 đề thi khỏi 1 nhóm lớp (cập nhật đồng thời cả Classroom lẫn Exam để không bao giờ bị sync ngược)
+app.post('/api/db/classroom/remove-exam', (req, res) => {
+  const { classId, examId } = req.body || {};
+  if (typeof classId === 'string' && classId && typeof examId === 'string' && examId) {
+    serverDb.classrooms = (serverDb.classrooms || []).map((cls: any) =>
+      cls && cls.id === classId
+        ? {
+            ...cls,
+            assignedExamIds: (cls.assignedExamIds || []).filter((id: string) => id !== examId),
+          }
+        : cls
+    );
+
+    serverDb.exams = (serverDb.exams || []).map((ex: any) => {
+      if (!ex || ex.id !== examId) return ex;
+      const nextTargets = (Array.isArray(ex.targetClassIds) ? ex.targetClassIds : []).filter(
+        (cid: string) => cid !== classId
+      );
+      return {
+        ...ex,
+        targetClassIds: nextTargets,
+        distributionType: nextTargets.length === 0 ? 'repository' : 'classroom',
+      };
+    });
+
+    serverDb.version = (serverDb.version || 1) + 1;
+    saveDatabase(serverDb);
+  }
+  res.json({ success: true, version: serverDb.version });
+});
+
+// 7a-2. Giao / cập nhật phân phối 1 đề thi cho các nhóm lớp nguyên tử (cập nhật đồng thời Exam và tất cả Classroom liên quan)
+app.post('/api/db/exam/assign-classes', (req, res) => {
+  const { exam, targetClassIds, ownedClassIds } = req.body || {};
+  const delExamSet = new Set(serverDb.deletedExamIds || []);
+  if (!exam || !exam.id || delExamSet.has(exam.id)) {
+    return res.json({ success: false, deleted: Boolean(exam?.id && delExamSet.has(exam.id)), version: serverDb.version });
+  }
+
+  const normalizedTargets: string[] = Array.isArray(targetClassIds)
+    ? Array.from(new Set(targetClassIds.filter((cid: any) => typeof cid === 'string' && cid)))
+    : Array.isArray(exam.targetClassIds)
+    ? Array.from(new Set(exam.targetClassIds.filter((cid: any) => typeof cid === 'string' && cid)))
+    : [];
+
+  const updatedExam = {
+    ...exam,
+    targetClassIds: normalizedTargets,
+    distributionType: normalizedTargets.length > 0 ? 'classroom' : 'repository',
+  };
+
+  const existingIdx = (serverDb.exams || []).findIndex((e: any) => e && e.id === updatedExam.id);
+  if (existingIdx >= 0) {
+    serverDb.exams[existingIdx] = updatedExam;
+  } else {
+    serverDb.exams = [updatedExam, ...(serverDb.exams || [])];
+  }
+
+  const targetSet = new Set(normalizedTargets);
+  const scopeSet = Array.isArray(ownedClassIds) ? new Set(ownedClassIds) : null;
+
+  serverDb.classrooms = (serverDb.classrooms || []).map((cls: any) => {
+    if (!cls || !cls.id) return cls;
+    if (scopeSet && !scopeSet.has(cls.id) && !targetSet.has(cls.id)) {
+      return cls;
+    }
+    const currAssigned: string[] = Array.isArray(cls.assignedExamIds) ? cls.assignedExamIds : [];
+    const shouldHave = targetSet.has(cls.id);
+    if (shouldHave && !currAssigned.includes(updatedExam.id)) {
+      return { ...cls, assignedExamIds: [...currAssigned, updatedExam.id] };
+    }
+    if (!shouldHave && currAssigned.includes(updatedExam.id)) {
+      return { ...cls, assignedExamIds: currAssigned.filter((eid) => eid !== updatedExam.id) };
+    }
+    return cls;
+  });
+
   serverDb.version = (serverDb.version || 1) + 1;
   saveDatabase(serverDb);
   res.json({ success: true, version: serverDb.version });
@@ -1734,6 +2092,15 @@ app.post('/api/db/classroom/delete', (req, res) => {
     if (serverDb.classroomMessages && serverDb.classroomMessages[classId]) {
       delete serverDb.classroomMessages[classId];
     }
+    serverDb.exams = (serverDb.exams || []).map((ex: any) => {
+      if (!ex || !Array.isArray(ex.targetClassIds) || !ex.targetClassIds.includes(classId)) return ex;
+      const nextTargets = ex.targetClassIds.filter((cid: string) => cid !== classId);
+      return {
+        ...ex,
+        targetClassIds: nextTargets,
+        distributionType: nextTargets.length === 0 ? 'repository' : 'classroom',
+      };
+    });
     serverDb.version = (serverDb.version || 1) + 1;
     saveDatabase(serverDb);
   }
@@ -1899,28 +2266,37 @@ app.post('/api/db/lesson/delete', (req, res) => {
   res.json({ success: true, version: serverDb.version });
 });
 
-// 10d. Lưu danh sách toàn bộ đề thi
+// 10d. Lưu danh sách toàn bộ đề thi (tuyệt đối không hồi sinh các mã đề đã xóa)
 app.post('/api/db/exams', (req, res) => {
   const incoming = Array.isArray((req.body || {}).exams) ? req.body.exams : [];
-  const incomingIds = new Set(incoming.map((e: any) => e?.id).filter(Boolean));
-  serverDb.exams = incoming;
-  serverDb.deletedExamIds = (serverDb.deletedExamIds || []).filter((id) => !incomingIds.has(id));
+  const delSet = new Set(serverDb.deletedExamIds || []);
+  serverDb.exams = incoming.filter((e: any) => e && e.id && !delSet.has(e.id));
   serverDb.version = (serverDb.version || 1) + 1;
   saveDatabase(serverDb);
   res.json({ success: true, version: serverDb.version });
 });
 
-// 10e. Lưu 1 đề thi mới / cập nhật đề thi (Giáo viên xuất bản đề thi)
+// 10e. Lưu 1 đề thi mới / cập nhật đề thi (tuyệt đối không ghi đè nếu đề đã nằm trong danh sách xóa)
 app.post('/api/db/exam/save', (req, res) => {
   const { exam } = req.body || {};
   if (exam && exam.id) {
+    const delSet = new Set(serverDb.deletedExamIds || []);
+    if (delSet.has(exam.id)) {
+      return res.json({ success: false, deleted: true, version: serverDb.version });
+    }
     const existingIdx = (serverDb.exams || []).findIndex((e: any) => e.id === exam.id);
     if (existingIdx >= 0) {
       serverDb.exams[existingIdx] = exam;
     } else {
       serverDb.exams = [exam, ...(serverDb.exams || [])];
     }
-    serverDb.deletedExamIds = (serverDb.deletedExamIds || []).filter((id) => id !== exam.id);
+    if (exam.distributionType === 'repository') {
+      serverDb.classrooms = (serverDb.classrooms || []).map((cls: any) =>
+        cls && Array.isArray(cls.assignedExamIds) && cls.assignedExamIds.includes(exam.id)
+          ? { ...cls, assignedExamIds: cls.assignedExamIds.filter((eid: string) => eid !== exam.id) }
+          : cls
+      );
+    }
     serverDb.version = (serverDb.version || 1) + 1;
     saveDatabase(serverDb);
   }

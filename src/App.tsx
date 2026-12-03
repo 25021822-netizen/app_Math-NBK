@@ -60,6 +60,8 @@ import {
   dbSaveExam,
   dbDeleteExam,
   dbSaveExams,
+  dbRemoveExamFromClassroom,
+  dbAssignExamAtomic,
   dbSaveMessage,
   dbDeleteMessage,
   dbToggleMessageReaction,
@@ -78,7 +80,12 @@ import {
   isExamDeletedLocally,
   isExamRecentlySaved,
   clearExamDeletedLocally,
+  markExamDeletedLocally,
   markExamRecentlySaved,
+  markClassExamRemoved,
+  markClassExamAssigned,
+  isClassExamRecentlyRemoved,
+  isClassExamRecentlyAssigned,
 } from './services/dbSyncService';
 import { Navbar } from './components/Navbar';
 const ExamEngineView = lazy(() =>
@@ -635,12 +642,20 @@ export default function App() {
       )
     );
     return examsList.filter((ex) => {
-      if (!ex || !ex.id || ex.distributionType === 'repository') return false;
-      return joinedClasses.some(
-        (cls) =>
-          (cls.assignedExamIds && cls.assignedExamIds.includes(ex.id)) ||
-          (ex.targetClassIds && ex.targetClassIds.includes(cls.id))
-      );
+      if (!ex || !ex.id || ex.distributionType === 'repository' || isExamDeletedLocally(ex.id)) return false;
+      return joinedClasses.some((cls) => {
+        if (isClassExamRecentlyRemoved(cls.id, ex.id)) return false;
+        const inTarget = Array.isArray(ex.targetClassIds) && ex.targetClassIds.includes(cls.id);
+        const inClass = Boolean(cls.assignedExamIds && cls.assignedExamIds.includes(ex.id));
+        if (inTarget) return true;
+        if (inClass) {
+          if (Array.isArray(ex.targetClassIds) && !isClassExamRecentlyAssigned(cls.id, ex.id)) {
+            return false;
+          }
+          return true;
+        }
+        return false;
+      });
     });
   }, [examsList, classrooms, userProfile.id, userProfile.email, userProfile.role]);
 
@@ -838,15 +853,33 @@ export default function App() {
       const seenPairsInLoop = new Set<string>();
 
       classes.forEach((cls) => {
-        const assignedSet = new Set<string>(cls.assignedExamIds || []);
+        const assignedSet = new Set<string>(
+          (cls.assignedExamIds || []).filter(
+            (eid) => !isExamDeletedLocally(eid) && !isClassExamRecentlyRemoved(cls.id, eid)
+          )
+        );
         exams.forEach((ex) => {
-          if (ex.targetClassIds?.includes(cls.id) && ex.distributionType !== 'repository') {
+          if (
+            ex &&
+            ex.id &&
+            !isExamDeletedLocally(ex.id) &&
+            !isClassExamRecentlyRemoved(cls.id, ex.id) &&
+            ex.targetClassIds?.includes(cls.id) &&
+            ex.distributionType !== 'repository'
+          ) {
             assignedSet.add(ex.id);
           }
         });
         assignedSet.forEach((examId) => {
           const examObj = exams.find((e) => e.id === examId);
-          if (!examObj || examObj.distributionType === 'repository') return;
+          if (!examObj || examObj.distributionType === 'repository' || isExamDeletedLocally(examId)) return;
+          if (
+            Array.isArray(examObj.targetClassIds) &&
+            !examObj.targetClassIds.includes(cls.id) &&
+            !isClassExamRecentlyAssigned(cls.id, examId)
+          ) {
+            return;
+          }
           const pairKey = `${cls.id}::${examId}`;
           if (seenPairsInLoop.has(pairKey)) return;
           seenPairsInLoop.add(pairKey);
@@ -964,9 +997,23 @@ export default function App() {
       if (remoteData.classrooms && Array.isArray(remoteData.classrooms)) {
         const sanitizedClasses = remoteData.classrooms.map((c) => ({
           ...c,
-          assignedExamIds: (c.assignedExamIds || []).filter(
-            (eid) => !deletedExamIdsRef.current.has(eid) && !isExamDeletedLocally(eid)
-          ),
+          assignedExamIds: (c.assignedExamIds || []).filter((eid) => {
+            if (deletedExamIdsRef.current.has(eid) || isExamDeletedLocally(eid) || isClassExamRecentlyRemoved(c.id, eid)) {
+              return false;
+            }
+            const knownEx = latestRemoteExams.find((ex) => ex.id === eid);
+            if (knownEx) {
+              if (knownEx.distributionType === 'repository') return false;
+              if (
+                Array.isArray(knownEx.targetClassIds) &&
+                !knownEx.targetClassIds.includes(c.id) &&
+                !isClassExamRecentlyAssigned(c.id, eid)
+              ) {
+                return false;
+              }
+            }
+            return true;
+          }),
         }));
         latestRemoteClasses = sanitizedClasses;
         setClassrooms(sanitizedClasses);
@@ -1136,12 +1183,13 @@ export default function App() {
                 };
           });
 
-          // Giữ lại mọi đề hợp lệ đang có ở cục bộ (chỉ loại bỏ khi thực sự nằm trong danh sách đã xóa)
+          // Chỉ giữ lại đề vừa mới lưu cục bộ trong vòng 30s chưa kịp đồng bộ xong, không giữ đề đã bị xóa trên máy khác
           prevExams.forEach((localEx) => {
             if (
               localEx &&
               localEx.id &&
               localEx.id !== 'exam_bgd_2025_01' &&
+              isExamRecentlySaved(localEx.id) &&
               !deletedExamIdsRef.current.has(localEx.id) &&
               !isExamDeletedLocally(localEx.id) &&
               !merged.some((m) => m.id === localEx.id)
@@ -1726,37 +1774,41 @@ export default function App() {
   // Xóa 1 đề thi và TOÀN BỘ dữ liệu liên quan (Bài nộp, Bảng điểm, Nhật ký vi phạm, Giao đề lớp)
   const handleDeleteExam = async (examId: string) => {
     deletedExamIdsRef.current.add(examId);
-    const target = examsList.find((e) => e.id === examId);
+    markExamDeletedLocally(examId);
+    const currentExams = examsListRef.current;
+    const target = currentExams.find((e) => e.id === examId);
     const title = target?.title || 'Đề thi';
 
     // 1. Cập nhật state danh sách đề thi & localStorage (đã lược bỏ ảnh nặng)
-    const nextExams = examsList.filter((e) => e.id !== examId);
+    const nextExams = currentExams.filter((e) => e.id !== examId);
+    examsListRef.current = nextExams;
     setExamsList(nextExams);
     writeExamsCacheSafe(nextExams);
 
     // 2. Xóa toàn bộ bài làm / bài nộp của đề thi này trong state
+    submissionsRef.current = submissionsRef.current.filter((s) => s.examId !== examId);
     setSubmissions((prev) => prev.filter((s) => s.examId !== examId));
 
     // 3. Xóa toàn bộ nhật ký vi phạm cheatLogs của đề thi này trong state
     setCheatLogs((prev) => prev.filter((c) => c.examId !== examId));
 
     // 4. Gỡ đề thi khỏi toàn bộ các nhóm lớp trong state & đồng bộ ngay lên Firestore/Server
-    const nextClassrooms = classrooms.map((cls) => ({
+    const nextClassrooms = classroomsRef.current.map((cls) => ({
       ...cls,
       assignedExamIds: (cls.assignedExamIds || []).filter((id) => id !== examId),
     }));
+    classroomsRef.current = nextClassrooms;
     setClassrooms(nextClassrooms);
     try {
       localStorage.setItem('math_liki_classrooms', JSON.stringify(nextClassrooms));
     } catch {}
-    dbSaveClassrooms(nextClassrooms).catch(console.error);
 
     // 5. Nếu đang kích hoạt đề thi này, chuyển sang đề khác
     if (activeExamId === examId) {
       setActiveExamId(nextExams[0]?.id || '');
     }
 
-    // 6. Xóa triệt để trên Firestore Database & Server API
+    // 6. Xóa triệt để trên Firestore Database & Server API (đã tự động gỡ khỏi mọi classrooms trên cả Server & Firestore)
     try {
       await dbDeleteExam(examId);
       triggerPushNotification('Đã Xóa Đề Thi!', {
@@ -1808,7 +1860,7 @@ export default function App() {
     }
   };
 
-  // Phân phối / Giao đề thi từ kho đề cho các nhóm lớp học
+  // Phân phối / Giao đề thi từ kho đề cho các nhóm lớp học (nguyên tử trên cả Exam & Classrooms)
   const handleAssignExamToClasses = async (
     examId: string,
     targetClassIds: string[],
@@ -1820,13 +1872,23 @@ export default function App() {
     maxInfractions?: number,
     scoreVisibility?: ScoreVisibilityMode
   ) => {
-    const targetExam = examsList.find((e) => e.id === examId);
-    if (!targetExam) return;
+    const targetExam = examsListRef.current.find((e) => e.id === examId);
+    if (!targetExam || isExamDeletedLocally(examId)) return;
 
-    const allowedTargetClassIds =
-      userRole === 'teacher'
-        ? targetClassIds.filter((cid) => teacherOwnedClassIdSet.has(cid))
-        : targetClassIds;
+    const allowedTargetClassIds = Array.from(
+      new Set(
+        userRole === 'teacher'
+          ? targetClassIds.filter((cid) => teacherOwnedClassIdSet.has(cid))
+          : targetClassIds
+      )
+    );
+
+    const previousTargetClassIds = Array.from(
+      new Set([
+        ...(targetExam.targetClassIds || []),
+        ...classroomsRef.current.filter((c) => (c.assignedExamIds || []).includes(examId)).map((c) => c.id),
+      ])
+    ).filter((cid) => userRole !== 'teacher' || teacherOwnedClassIdSet.has(cid));
 
     // Đề từ kho chỉ được giao cho các nhóm lớp (nếu chưa có lớp nào thì giữ ở trạng thái kho chưa giao)
     const enforcedDistributionType: 'classroom' | 'repository' =
@@ -1847,20 +1909,26 @@ export default function App() {
       scoreVisibility: scoreVisibility ?? targetExam.scoreVisibility,
     };
 
+    const nextTargetSet = new Set(allowedTargetClassIds);
+    previousTargetClassIds.forEach((cid) => {
+      if (!nextTargetSet.has(cid)) markClassExamRemoved(cid, examId);
+    });
+    allowedTargetClassIds.forEach((cid) => markClassExamAssigned(cid, examId));
     markExamRecentlySaved(examId);
 
     setExamsList((prev) => {
       const next = prev.map((e) => (e.id === examId ? updatedExam : e));
+      examsListRef.current = next;
       writeExamsCacheSafe(next);
       return next;
     });
 
     // Đồng bộ assignedExamIds vào từng nhóm lớp (giáo viên chỉ được sửa lớp thuộc quyền sở hữu)
-    const updatedClassrooms = classrooms.map((cls) => {
+    const updatedClassrooms = classroomsRef.current.map((cls) => {
       if (userRole === 'teacher' && !teacherOwnedClassIdSet.has(cls.id)) {
         return cls;
       }
-      const shouldHaveExam = allowedTargetClassIds.includes(cls.id);
+      const shouldHaveExam = nextTargetSet.has(cls.id);
       const currentIds = cls.assignedExamIds || [];
       if (shouldHaveExam && !currentIds.includes(examId)) {
         return { ...cls, assignedExamIds: [...currentIds, examId] };
@@ -1870,14 +1938,19 @@ export default function App() {
       return cls;
     });
 
+    classroomsRef.current = updatedClassrooms;
     setClassrooms(updatedClassrooms);
     try {
       localStorage.setItem('math_liki_classrooms', JSON.stringify(updatedClassrooms));
     } catch {}
 
     try {
-      await dbSaveExam(updatedExam);
-      await dbSaveClassrooms(updatedClassrooms);
+      await dbAssignExamAtomic(
+        updatedExam,
+        updatedClassrooms,
+        previousTargetClassIds,
+        userRole === 'teacher' ? Array.from(teacherOwnedClassIdSet) : undefined
+      );
       triggerPushNotification('Đã Phân Phối Đề Thi!', {
         message: `Đã giao đề thi "${updatedExam.title}" cho ${allowedTargetClassIds.length} nhóm lớp thành công!`,
         type: 'exam_published',
@@ -1885,6 +1958,82 @@ export default function App() {
     } catch (err) {
       console.error('Lỗi khi phân phối đề thi:', err);
     }
+  };
+
+  // Gỡ 1 đề thi khỏi 1 nhóm lớp nguyên tử (dùng trong ClassroomManagerView để cập nhật đồng thời cả Class và Exam)
+  const handleRemoveExamFromClass = async (classId: string, examId: string) => {
+    if (!classId || !examId) return;
+    markClassExamRemoved(classId, examId);
+    markExamRecentlySaved(examId);
+
+    let updatedClassObj: Classroom | null = null;
+    const nextClassrooms = classroomsRef.current.map((cls) => {
+      if (cls.id !== classId) return cls;
+      updatedClassObj = {
+        ...cls,
+        assignedExamIds: (cls.assignedExamIds || []).filter((id) => id !== examId),
+      };
+      return updatedClassObj;
+    });
+    classroomsRef.current = nextClassrooms;
+    setClassrooms(nextClassrooms);
+    try {
+      localStorage.setItem('math_liki_classrooms', JSON.stringify(nextClassrooms));
+    } catch {}
+
+    const targetExam = examsListRef.current.find((e) => e.id === examId);
+    let updatedExamObj: Exam | null = null;
+    if (targetExam) {
+      const nextTargets = (targetExam.targetClassIds || []).filter((cid) => cid !== classId);
+      updatedExamObj = {
+        ...targetExam,
+        targetClassIds: nextTargets,
+        distributionType: nextTargets.length === 0 ? 'repository' : 'classroom',
+      };
+      const nextExams = examsListRef.current.map((ex) => (ex.id === examId ? updatedExamObj! : ex));
+      examsListRef.current = nextExams;
+      setExamsList(nextExams);
+      writeExamsCacheSafe(nextExams);
+    }
+
+    await dbRemoveExamFromClassroom(classId, examId, updatedClassObj, updatedExamObj);
+  };
+
+  // Giao 1 đề thi vào 1 nhóm lớp nguyên tử từ màn hình nhóm lớp
+  const handleAssignSingleExamToClass = async (classId: string, examId: string) => {
+    if (!classId || !examId || isExamDeletedLocally(examId)) return;
+    const targetExam = examsListRef.current.find((e) => e.id === examId);
+    if (!targetExam) return;
+
+    const prevTargets = Array.isArray(targetExam.targetClassIds) ? [...targetExam.targetClassIds] : [];
+    const nextTargets = Array.from(new Set([...prevTargets, classId]));
+    const updatedExam: Exam = {
+      ...targetExam,
+      targetClassIds: nextTargets,
+      distributionType: 'classroom',
+    };
+
+    markClassExamAssigned(classId, examId);
+    markExamRecentlySaved(examId);
+
+    const nextExams = examsListRef.current.map((ex) => (ex.id === examId ? updatedExam : ex));
+    examsListRef.current = nextExams;
+    setExamsList(nextExams);
+    writeExamsCacheSafe(nextExams);
+
+    const nextClassrooms = classroomsRef.current.map((cls) => {
+      if (cls.id !== classId) return cls;
+      const currentAssigned = cls.assignedExamIds || [];
+      if (currentAssigned.includes(examId)) return cls;
+      return { ...cls, assignedExamIds: [...currentAssigned, examId] };
+    });
+    classroomsRef.current = nextClassrooms;
+    setClassrooms(nextClassrooms);
+    try {
+      localStorage.setItem('math_liki_classrooms', JSON.stringify(nextClassrooms));
+    } catch {}
+
+    await dbAssignExamAtomic(updatedExam, nextClassrooms, prevTargets, [classId]);
   };
 
   // Xóa tin nhắn nhóm lớp
@@ -1995,7 +2144,7 @@ export default function App() {
       createdById: newExam.createdById || newExam.teacherId || userProfile.id,
       createdByEmail: newExam.createdByEmail || userProfile.email || undefined,
       distributionType: effectiveDistributionType,
-      targetClassIds: targetClassIds.length > 0 ? targetClassIds : undefined,
+      targetClassIds,
     };
 
     // Lưu ngay lập tức vào React state + localStorage (đã lược bỏ ảnh nặng) trước khi đẩy lên DB để không bao giờ mất khi F5
@@ -2327,6 +2476,8 @@ export default function App() {
             onUpdateClassrooms={handleUpdateClassrooms}
             examsList={visibleTeacherExams}
             onSaveExam={handleSaveSingleExam}
+            onRemoveExamFromClass={handleRemoveExamFromClass}
+            onAssignExamToClass={handleAssignSingleExamToClass}
             onSelectExamToTake={(examId, classId) => {
               setActiveExamId(examId);
               setActiveExamClassId(classId || '');
@@ -2482,6 +2633,8 @@ export default function App() {
             onUpdateClassrooms={handleUpdateClassrooms}
             examsList={examsList}
             onUpdateExamsList={handleUpdateExamsList}
+            onRemoveExamFromClass={handleRemoveExamFromClass}
+            onAssignExamToClass={handleAssignSingleExamToClass}
             onSelectExamToTake={(examId, classId) => {
               setPracticeOverrideExam(null);
               setActiveExamId(examId);
@@ -2571,6 +2724,8 @@ export default function App() {
             onUpdateClassrooms={handleUpdateClassrooms}
             examsList={examsList}
             onUpdateExamsList={handleUpdateExamsList}
+            onRemoveExamFromClass={handleRemoveExamFromClass}
+            onAssignExamToClass={handleAssignSingleExamToClass}
             onSelectExamToTake={(examId, classId) => {
               setPracticeOverrideExam(null);
               setActiveExamId(examId);

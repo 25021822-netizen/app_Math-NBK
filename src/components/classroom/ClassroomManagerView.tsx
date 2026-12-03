@@ -18,7 +18,18 @@ import {
   sortAdminBroadcasts,
   getBroadcastAudienceLabel,
 } from '../../types/math';
-import { dbFetchClassMessages, dbFetchLessons, dbUploadPdfFile, dbSaveExam, dbSaveClassrooms } from '../../services/dbSyncService';
+import {
+  dbFetchClassMessages,
+  dbFetchLessons,
+  dbUploadPdfFile,
+  dbSaveExam,
+  dbSaveClassrooms,
+  isExamDeletedLocally,
+  isClassExamRecentlyRemoved,
+  isClassExamRecentlyAssigned,
+  markClassExamRemoved,
+  markClassExamAssigned,
+} from '../../services/dbSyncService';
 import { MathView } from '../MathView';
 import { DeleteConfirmationModal } from '../common/DeleteConfirmationModal';
 import { InteractiveEmbedButton, InteractiveEmbedModal, InteractiveEmbedPicker } from '../common/InteractiveEmbedModal';
@@ -123,6 +134,8 @@ interface ClassroomManagerViewProps {
   examsList: Exam[];
   onUpdateExamsList?: (exams: Exam[]) => void;
   onSaveExam?: (exam: Exam) => void;
+  onRemoveExamFromClass?: (classId: string, examId: string) => void | Promise<void>;
+  onAssignExamToClass?: (classId: string, examId: string) => void | Promise<void>;
   onSelectExamToTake?: (examId: string, classId?: string) => void;
   onViewClassGradebook?: (classId: string) => void;
   allUsers?: UserProfile[];
@@ -172,6 +185,8 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
   examsList,
   onUpdateExamsList,
   onSaveExam,
+  onRemoveExamFromClass,
+  onAssignExamToClass,
   onSelectExamToTake,
   onViewClassGradebook,
   allUsers = [],
@@ -825,36 +840,41 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
     if (!currentClass || !examToRemoveFromClass) return;
 
     const examIdToRemove = examToRemoveFromClass.id;
+    markClassExamRemoved(currentClass.id, examIdToRemove);
 
-    // 1. Cập nhật danh sách đề thi giao trong Classroom (onUpdateClassrooms đã tự đồng bộ dbSaveClassrooms)
-    const updatedClassrooms = classrooms.map((cls) => {
-      if (cls.id === currentClass.id) {
-        return {
-          ...cls,
-          assignedExamIds: (cls.assignedExamIds || []).filter((id) => id !== examIdToRemove),
-        };
-      }
-      return cls;
-    });
-
-    onUpdateClassrooms(updatedClassrooms);
-
-    // 2. Gỡ ID lớp này khỏi targetClassIds của đề thi và chỉ lưu đúng đề thi vừa sửa
-    const targetExam = examsList.find((e) => e.id === examIdToRemove);
-    if (targetExam) {
-      const nextTargetIds = (targetExam.targetClassIds || []).filter((cid) => cid !== currentClass.id);
-      const updatedExam: Exam = {
-        ...targetExam,
-        targetClassIds: nextTargetIds,
-        distributionType: nextTargetIds.length === 0 ? ('repository' as const) : ('classroom' as const),
-      };
-      if (onSaveExam) {
-        onSaveExam(updatedExam);
-      } else {
-        if (onUpdateExamsList) {
-          onUpdateExamsList(examsList.map((ex) => (ex.id === examIdToRemove ? updatedExam : ex)));
+    if (onRemoveExamFromClass) {
+      onRemoveExamFromClass(currentClass.id, examIdToRemove);
+    } else {
+      // 1. Cập nhật danh sách đề thi giao trong Classroom (onUpdateClassrooms đã tự đồng bộ dbSaveClassrooms)
+      const updatedClassrooms = classrooms.map((cls) => {
+        if (cls.id === currentClass.id) {
+          return {
+            ...cls,
+            assignedExamIds: (cls.assignedExamIds || []).filter((id) => id !== examIdToRemove),
+          };
         }
-        dbSaveExam(updatedExam).catch(console.error);
+        return cls;
+      });
+
+      onUpdateClassrooms(updatedClassrooms);
+
+      // 2. Gỡ ID lớp này khỏi targetClassIds của đề thi và chỉ lưu đúng đề thi vừa sửa
+      const targetExam = examsList.find((e) => e.id === examIdToRemove);
+      if (targetExam) {
+        const nextTargetIds = (targetExam.targetClassIds || []).filter((cid) => cid !== currentClass.id);
+        const updatedExam: Exam = {
+          ...targetExam,
+          targetClassIds: nextTargetIds,
+          distributionType: nextTargetIds.length === 0 ? ('repository' as const) : ('classroom' as const),
+        };
+        if (onSaveExam) {
+          onSaveExam(updatedExam);
+        } else {
+          if (onUpdateExamsList) {
+            onUpdateExamsList(examsList.map((ex) => (ex.id === examIdToRemove ? updatedExam : ex)));
+          }
+          dbSaveExam(updatedExam).catch(console.error);
+        }
       }
     }
 
@@ -1859,7 +1879,13 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
 
   // 5. Giao đề thi cho cả lớp
   const handleAssignExamToClass = async (examId: string) => {
-    if (!currentClass) return;
+    if (!currentClass || isExamDeletedLocally(examId)) return;
+    markClassExamAssigned(currentClass.id, examId);
+
+    if (onAssignExamToClass) {
+      await onAssignExamToClass(currentClass.id, examId);
+      return;
+    }
 
     // 1. Cập nhật assignedExamIds của nhóm lớp (onUpdateClassrooms tự lưu dbSaveClassrooms)
     const updated = classrooms.map((cls) => {
@@ -2269,10 +2295,18 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                   new Set([
                     ...(cls.assignedExamIds || []),
                     ...examsList
-                      .filter((e) => e.targetClassIds && e.targetClassIds.includes(cls.id))
+                      .filter((e) => e.distributionType !== 'repository' && e.targetClassIds && e.targetClassIds.includes(cls.id))
                       .map((e) => e.id),
                   ])
-                ).filter((examId) => examsList.some((e) => e.id === examId)).length;
+                ).filter((examId) => {
+                  if (isExamDeletedLocally(examId) || isClassExamRecentlyRemoved(cls.id, examId)) return false;
+                  const ex = examsList.find((e) => e.id === examId);
+                  if (!ex || ex.distributionType === 'repository') return false;
+                  if (Array.isArray(ex.targetClassIds) && !ex.targetClassIds.includes(cls.id) && !isClassExamRecentlyAssigned(cls.id, examId)) {
+                    return false;
+                  }
+                  return true;
+                }).length;
 
                 return (
                   <button
@@ -2555,14 +2589,18 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                   new Set([
                     ...(currentClass.assignedExamIds || []),
                     ...examsList
-                      .filter((e) => e.targetClassIds && e.targetClassIds.includes(currentClass.id))
+                      .filter((e) => e.distributionType !== 'repository' && e.targetClassIds && e.targetClassIds.includes(currentClass.id))
                       .map((e) => e.id),
                   ])
                 ).filter((examId) => {
+                  if (isExamDeletedLocally(examId) || isClassExamRecentlyRemoved(currentClass.id, examId)) return false;
                   const ex = examsList.find((e) => e.id === examId);
                   if (!ex || ex.distributionType === 'repository') return false;
                   const isAssigned = (currentClass.assignedExamIds || []).includes(examId);
                   const isTargeted = Boolean(ex.targetClassIds && ex.targetClassIds.includes(currentClass.id));
+                  if (Array.isArray(ex.targetClassIds) && !isTargeted && !isClassExamRecentlyAssigned(currentClass.id, examId)) {
+                    return false;
+                  }
                   return isAssigned || isTargeted;
                 });
 

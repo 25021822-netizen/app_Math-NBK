@@ -80,9 +80,9 @@ export const AuthLoginView: React.FC<AuthLoginViewProps> = ({
     setLoginError(null);
 
     const iden = loginIdentifier.trim().toLowerCase();
-    const pass = loginPassword.trim();
+    const pass = loginPassword;
 
-    if (!iden || !pass) {
+    if (!iden || !pass.trim()) {
       setLoginError('Vui lòng nhập đầy đủ Email/ID và Mật khẩu!');
       return;
     }

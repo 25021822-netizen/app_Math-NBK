@@ -1217,12 +1217,18 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
     const calculatedTotalPoints = Number(dynamicTotalPoints.toFixed(2));
     const safeManualDuration = Math.max(1, Number(manualDuration) || 90);
 
+    const freshEditingMeta = editingExamMeta
+      ? examsList.find((e) => e.id === editingExamMeta.id) || editingExamMeta
+      : null;
     const existingTargets =
-      editingExamMeta && editingExamMeta.targetClassIds && editingExamMeta.targetClassIds.length > 0 && editingExamMeta.distributionType !== 'repository'
-        ? editingExamMeta.targetClassIds
-        : undefined;
+      freshEditingMeta &&
+      freshEditingMeta.targetClassIds &&
+      freshEditingMeta.targetClassIds.length > 0 &&
+      freshEditingMeta.distributionType !== 'repository'
+        ? freshEditingMeta.targetClassIds
+        : [];
     const effectiveDistributionType: 'classroom' | 'repository' =
-      editingExamMeta && existingTargets ? 'classroom' : 'repository';
+      freshEditingMeta && existingTargets.length > 0 ? 'classroom' : 'repository';
 
     const normalizedQuestions = manualQuestions.map((q, idx) => ({
       ...q,
