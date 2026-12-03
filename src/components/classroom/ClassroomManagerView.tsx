@@ -11,6 +11,8 @@ import {
   AdminBroadcastMessage,
   StudentExamSubmission,
   ClassroomRankingConfig,
+  InteractiveEmbedConfig,
+  LiveQuizSession,
   BROADCAST_CATEGORY_META,
   resolveBroadcastCategory,
   sortAdminBroadcasts,
@@ -19,8 +21,10 @@ import {
 import { dbFetchClassMessages, dbFetchLessons, dbUploadPdfFile, dbSaveExam, dbSaveClassrooms } from '../../services/dbSyncService';
 import { MathView } from '../MathView';
 import { DeleteConfirmationModal } from '../common/DeleteConfirmationModal';
+import { InteractiveEmbedButton, InteractiveEmbedModal, InteractiveEmbedPicker } from '../common/InteractiveEmbedModal';
 import { ClassroomLuckyWheelModal, ClassroomLuckyWheelLogo } from './ClassroomLuckyWheelModal';
 import { ClassroomLeaderboardPanel } from './ClassroomLeaderboardPanel';
+import { LiveQuizArenaPanel } from './LiveQuizArenaPanel';
 import { applyStudentBonusPointDelta } from '../../utils/classroomRanking';
 import { isNotificationsEnabled, setNotificationsEnabled } from '../../utils/notificationService';
 import { normalizeSafeHref, renderTextWithLinks } from '../../lib/linkify';
@@ -144,6 +148,18 @@ interface ClassroomManagerViewProps {
   resetGridNonce?: number;
   adminBroadcasts?: AdminBroadcastMessage[];
   onDismissBroadcast?: (broadcastId: string) => void;
+  liveQuizzes?: LiveQuizSession[];
+  onSaveLiveQuiz?: (quiz: LiveQuizSession) => Promise<boolean> | void;
+  onSubmitLiveQuizAnswer?: (payload: {
+    quizId: string;
+    studentId: string;
+    studentName: string;
+    questionIndex: number;
+    answer: string;
+    isCorrect: boolean;
+    scoreDelta: number;
+  }) => Promise<boolean> | void;
+  onDeleteLiveQuiz?: (quizId: string) => Promise<boolean> | void;
 }
 
 export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
@@ -176,6 +192,10 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
   resetGridNonce,
   adminBroadcasts = [],
   onDismissBroadcast,
+  liveQuizzes = [],
+  onSaveLiveQuiz,
+  onSubmitLiveQuizAnswer,
+  onDeleteLiveQuiz,
 }) => {
   // 1. Kiểm tra quyền thành viên chính thức của nhóm lớp
   const isMemberOfClass = (cls: Classroom | undefined | null): boolean => {
@@ -232,7 +252,16 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
 
   // Khởi tạo selectedClassId trống để khi vào Nhóm Lớp chỉ hiển thị các ô tên nhóm lớp; ấn vào từng ô mới xem chi tiết lớp
   const [selectedClassId, setSelectedClassId] = useState<string>('');
-  const [activeRightTab, setActiveRightTab] = useState<'curriculum' | 'chat' | 'students' | 'ranking' | 'approvals'>('curriculum');
+  const [activeRightTab, setActiveRightTab] = useState<'curriculum' | 'chat' | 'students' | 'ranking' | 'live_quiz' | 'approvals'>('curriculum');
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [expandedProgressExamIds, setExpandedProgressExamIds] = useState<Record<string, boolean>>({});
+  const [remindedExamId, setRemindedExamId] = useState<string | null>(null);
+  const [activeLessonEmbed, setActiveLessonEmbed] = useState<InteractiveEmbedConfig | null>(null);
+
+  useEffect(() => {
+    const timer = setInterval(() => setNowMs(Date.now()), 60_000);
+    return () => clearInterval(timer);
+  }, []);
   const [approvalActionSuccess, setApprovalActionSuccess] = useState<string | null>(null);
   const [localLessons, setLocalLessons] = useState<ClassroomLesson[]>(classroomLessons || []);
   const [showAddLessonModal, setShowAddLessonModal] = useState<boolean>(false);
@@ -406,6 +435,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
   const [newLessonPdfFile, setNewLessonPdfFile] = useState<{ fileName: string; fileSize: string; fileData?: string; fileUrl?: string } | null>(null);
   const [newLessonPracticePdfFile, setNewLessonPracticePdfFile] = useState<{ fileName: string; fileSize: string; fileData?: string; fileUrl?: string } | null>(null);
   const [newLessonAttachmentName, setNewLessonAttachmentName] = useState('');
+  const [newLessonEmbed, setNewLessonEmbed] = useState<InteractiveEmbedConfig | undefined>(undefined);
   const [newLessonError, setNewLessonError] = useState<string | null>(null);
   const [isSubmittingLesson, setIsSubmittingLesson] = useState<boolean>(false);
 
@@ -421,6 +451,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
   const [editLessonExternalLink, setEditLessonExternalLink] = useState('');
   const [editLessonPdfFile, setEditLessonPdfFile] = useState<{ fileName: string; fileSize: string; fileData?: string; fileUrl?: string } | null>(null);
   const [editLessonPracticePdfFile, setEditLessonPracticePdfFile] = useState<{ fileName: string; fileSize: string; fileData?: string; fileUrl?: string } | null>(null);
+  const [editLessonEmbed, setEditLessonEmbed] = useState<InteractiveEmbedConfig | undefined>(undefined);
   const [editLessonError, setEditLessonError] = useState<string | null>(null);
 
   // Tab chuyển đổi trong modal xem bài học: 'theory' (Ô Bài học) hoặc 'practice' (Ô Luyện tập)
@@ -485,52 +516,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
 
   // Tin nhắn lưu cục bộ của các nhóm lớp kèm phản ứng emoji
   const [localMessages, setLocalMessages] = useState<Record<string, ClassroomChatMessage[]>>(() => {
-    return {
-      cls_12a1: [
-        {
-          id: 'msg_init_01',
-          classId: 'cls_12a1',
-          senderId: 'usr_teacher_01',
-          senderName: 'ThS. Trần Văn Minh',
-          senderRole: 'teacher',
-          senderAvatar: 'https://api.dicebear.com/7.x/bottts/svg?seed=TeacherMinh',
-          content: 'Chào cả lớp 12A1! Thầy đã cập nhật Chuyên đề Cực trị hàm số và giao Đề thi thử số 01. Các em vào làm bài nhé! 📚📐✨',
-          reactions: [
-            { emoji: '👍', count: 4, userIds: ['usr_student_01', 'usr_student_02', 'usr_student_03', 'usr_student_04'] },
-            { emoji: '🔥', count: 3, userIds: ['usr_student_01', 'usr_student_02', 'usr_student_05'] },
-          ],
-          timestamp: new Date(Date.now() - 3600 * 4 * 1000).toISOString(),
-        },
-        {
-          id: 'msg_init_02',
-          classId: 'cls_12a1',
-          senderId: 'usr_student_01',
-          senderName: 'Nguyễn Văn An',
-          senderRole: 'student',
-          senderAvatar: 'https://api.dicebear.com/7.x/bottts/svg?seed=VanAn',
-          content: 'Dạ vâng ạ! @ThS. Trần Văn Minh cho em hỏi câu tích phân trong đề 1 dùng tích phân từng phần I = u.v - ∫ v du phải không thầy? 🤔💡',
-          reactions: [
-            { emoji: '💡', count: 2, userIds: ['usr_teacher_01', 'usr_student_02'] },
-          ],
-          timestamp: new Date(Date.now() - 3600 * 2 * 1000).toISOString(),
-        },
-        {
-          id: 'msg_init_03',
-          classId: 'cls_12a1',
-          senderId: 'usr_teacher_01',
-          senderName: 'ThS. Trần Văn Minh',
-          senderRole: 'teacher',
-          senderAvatar: 'https://api.dicebear.com/7.x/bottts/svg?seed=TeacherMinh',
-          content: 'Chính xác rồi em @Nguyễn Văn An nhé! Đặt u = x và dv = sin(x)dx là ra ngay kết quả = 1. 💯👏 Chúc cả lớp làm bài đạt điểm cao!',
-          reactions: [
-            { emoji: '❤️', count: 5, userIds: ['usr_student_01', 'usr_student_02', 'usr_student_03', 'usr_student_04', 'usr_student_05'] },
-            { emoji: '💯', count: 4, userIds: ['usr_student_01', 'usr_student_03', 'usr_student_04', 'usr_student_05'] },
-          ],
-          timestamp: new Date(Date.now() - 3600 * 1 * 1000).toISOString(),
-        },
-      ],
-      ...classroomMessages,
-    };
+    return { ...classroomMessages };
   });
 
   // Tự động cuộn xuống tin nhắn mới nhất
@@ -633,6 +619,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
     setNewLessonPdfFile(null);
     setNewLessonPracticePdfFile(null);
     setNewLessonAttachmentName('');
+    setNewLessonEmbed(undefined);
     setNewLessonError(null);
     setShowAddLessonModal(true);
   };
@@ -698,9 +685,9 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
   // Tất cả thành viên trong lớp (giáo viên + học sinh) để tag tên (@mention)
   const classTeacherUser = allUsers.find((u) => u.id === currentClass?.teacherId) || {
     id: currentClass?.teacherId || 'usr_teacher_01',
-    name: currentClass?.teacherName || 'ThS. Trần Văn Minh',
+    name: currentClass?.teacherName || 'Giáo viên bộ môn',
     role: 'teacher' as UserRole,
-    avatar: 'https://api.dicebear.com/7.x/bottts/svg?seed=TeacherMinh',
+    avatar: 'https://api.dicebear.com/7.x/bottts/svg?seed=Teacher',
   };
 
   const classMembersForMention = useMemo(() => {
@@ -1263,7 +1250,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
           newLessonPractice.trim() ||
           'Hệ thống ví dụ mẫu minh họa và câu hỏi bài tập rèn luyện cho học sinh.',
         content: newLessonTheory.trim() || newLessonDesc.trim(),
-        teacherName: currentUserName || 'ThS. Trần Văn Minh',
+        teacherName: currentUserName || 'Giáo viên bộ môn',
         createdAt: new Date().toISOString().split('T')[0],
         publishedAt: new Date().toISOString(),
         exercisesCount:
@@ -1275,6 +1262,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
         pdfAttachment: cleanLessonPdf,
         practicePdfAttachment: cleanPracticePdf,
         attachments: attachmentsList.length > 0 ? attachmentsList : undefined,
+        interactiveEmbed: newLessonEmbed,
       };
 
       setLocalLessons((prev) => [newLessonObj, ...prev]);
@@ -1294,6 +1282,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
       setNewLessonPracticePdfFile(null);
       setNewLessonExternalLink('');
       setNewLessonAttachmentName('');
+      setNewLessonEmbed(undefined);
 
       setShowAddLessonModal(false);
       setLessonActionSuccess(`Đã đăng tải bài học "${newLessonObj.title}" thành công!`);
@@ -1351,6 +1340,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
           }
         : null
     );
+    setEditLessonEmbed(lesson.interactiveEmbed);
     setEditLessonError(null);
     setShowEditLessonModal(true);
   };
@@ -1466,6 +1456,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
         pdfAttachment: cleanLessonPdf,
         practicePdfAttachment: cleanPracticePdf,
         attachments: attachmentsList.length > 0 ? attachmentsList : undefined,
+        interactiveEmbed: editLessonEmbed,
       };
 
       setLocalLessons((prev) => prev.map((l) => (l.id === editingLessonId ? updatedLesson : l)));
@@ -2595,6 +2586,60 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                           const examObj = examsList.find((e) => e.id === examId);
                           if (!examObj) return null;
 
+                          // Trạng thái hạn mở / đóng đề thi theo thời gian thực
+                          const openMs = examObj.openTime ? new Date(examObj.openTime).getTime() : null;
+                          const closeMs = examObj.closeTime ? new Date(examObj.closeTime).getTime() : null;
+                          let deadlineBadge: { text: string; toneClass: string } | null = null;
+                          if (openMs && openMs > nowMs) {
+                            const diffMin = Math.max(1, Math.round((openMs - nowMs) / 60000));
+                            const d = Math.floor(diffMin / 1440);
+                            const h = Math.floor((diffMin % 1440) / 60);
+                            deadlineBadge = {
+                              text: d > 0 ? `Mở sau ${d} ngày ${h}h` : `Mở sau ${h > 0 ? `${h}h ` : ''}${diffMin % 60}p`,
+                              toneClass: 'text-indigo-700 font-semibold',
+                            };
+                          } else if (closeMs) {
+                            if (closeMs <= nowMs) {
+                              deadlineBadge = { text: 'Đã hết hạn nộp', toneClass: 'text-rose-600 font-bold' };
+                            } else {
+                              const diffMin = Math.max(1, Math.round((closeMs - nowMs) / 60000));
+                              const d = Math.floor(diffMin / 1440);
+                              const h = Math.floor((diffMin % 1440) / 60);
+                              const m = diffMin % 60;
+                              const isUrgent = diffMin <= 24 * 60;
+                              deadlineBadge = {
+                                text:
+                                  d > 0
+                                    ? `Còn ${d} ngày ${h}h`
+                                    : h > 0
+                                    ? `Còn ${h}h ${m}p`
+                                    : `Còn ${m} phút`,
+                                toneClass: isUrgent ? 'text-amber-600 font-bold' : 'text-emerald-700 font-semibold',
+                              };
+                            }
+                          }
+
+                          // Thống kê nộp bài trong lớp
+                          const examClassSubmissions = submissions.filter(
+                            (s) => s.examId === examId && enrolledStudents.some((st) => st.id === s.studentId)
+                          );
+                          const submittedByStudent = new Map<string, { bestScore: number; attempts: number }>();
+                          examClassSubmissions.forEach((s) => {
+                            const cur = submittedByStudent.get(s.studentId);
+                            if (!cur) {
+                              submittedByStudent.set(s.studentId, { bestScore: s.score, attempts: 1 });
+                            } else {
+                              submittedByStudent.set(s.studentId, {
+                                bestScore: Math.max(cur.bestScore, s.score),
+                                attempts: cur.attempts + 1,
+                              });
+                            }
+                          });
+                          const submittedStudents = enrolledStudents.filter((st) => submittedByStudent.has(st.id));
+                          const unsubmittedStudents = enrolledStudents.filter((st) => !submittedByStudent.has(st.id));
+                          const myBestSub = userRole === 'student' ? submittedByStudent.get(currentUserId) : undefined;
+                          const isProgressExpanded = Boolean(expandedProgressExamIds[examId]);
+
                           return (
                             <div
                               key={examId}
@@ -2612,23 +2657,29 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                                         Tối đa {examObj.maxAttempts} lượt
                                       </span>
                                     )}
+                                    {myBestSub && (
+                                      <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800">
+                                        Đã nộp {myBestSub.attempts} lượt
+                                      </span>
+                                    )}
                                   </div>
                                   <div className="text-slate-400 text-[11px] flex items-center gap-2 flex-wrap">
                                     <span>{examObj.questions.length} câu hỏi</span>
                                     <span>·</span>
                                     <span>{examObj.durationMinutes} phút</span>
-                                    {examObj.closeTime && (
+                                    {deadlineBadge && (
                                       <>
                                         <span>·</span>
-                                        <span className="text-rose-600 font-semibold">
-                                          Hạn nộp: {new Date(examObj.closeTime).toLocaleDateString('vi-VN')}
+                                        <span className={`inline-flex items-center gap-1 ${deadlineBadge.toneClass}`}>
+                                          <Clock size={11} />
+                                          <span>{deadlineBadge.text}</span>
                                         </span>
                                       </>
                                     )}
                                   </div>
                                 </div>
 
-                                <div className="flex items-center gap-2 self-end sm:self-auto">
+                                <div className="flex items-center gap-2 self-end sm:self-auto flex-wrap">
                                   {userRole === 'student' && onSelectExamToTake && (
                                     <button
                                       onClick={() => {
@@ -2641,11 +2692,27 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                                       }}
                                       className="px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-[11px] shadow-xs whitespace-nowrap"
                                     >
-                                      Làm Bài Ngay
+                                      {myBestSub ? 'Làm Lại' : 'Làm Bài Ngay'}
                                     </button>
                                   )}
                                   {userRole === 'teacher' && (
-                                    <div className="flex items-center gap-1.5">
+                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setExpandedProgressExamIds((prev) => ({
+                                            ...prev,
+                                            [examId]: !prev[examId],
+                                          }))
+                                        }
+                                        className="px-2.5 py-1.5 rounded-xl bg-white hover:bg-blue-50 text-blue-700 border border-blue-200 font-bold text-[11px] flex items-center gap-1 whitespace-nowrap cursor-pointer"
+                                        title="Xem học sinh đã nộp và chưa nộp"
+                                      >
+                                        <Users size={12} />
+                                        <span>
+                                          Nộp: {submittedStudents.length}/{enrolledStudents.length}
+                                        </span>
+                                      </button>
                                       {onSelectExamToTake && (
                                         <button
                                           onClick={() => onSelectExamToTake(examId, currentClass.id)}
@@ -2667,6 +2734,107 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                                   )}
                                 </div>
                               </div>
+
+                              {userRole === 'teacher' && isProgressExpanded && (
+                                <div className="pt-2.5 mt-1 border-t border-slate-200 space-y-2.5 text-[11px]">
+                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                    <div className="p-2.5 rounded-xl bg-white border border-emerald-200 space-y-1">
+                                      <span className="font-bold text-emerald-800 block">
+                                        Đã nộp ({submittedStudents.length})
+                                      </span>
+                                      {submittedStudents.length === 0 ? (
+                                        <span className="text-slate-400 italic block">Chưa có học sinh nào nộp.</span>
+                                      ) : (
+                                        <div className="max-h-28 overflow-y-auto space-y-1">
+                                          {submittedStudents.map((st) => {
+                                            const info = submittedByStudent.get(st.id);
+                                            return (
+                                              <div key={st.id} className="flex items-center justify-between text-slate-700">
+                                                <span className="truncate">{st.name}</span>
+                                                <span className="font-mono font-bold text-emerald-700 shrink-0">
+                                                  {info ? `${info.bestScore.toFixed(2)}đ` : ''}
+                                                </span>
+                                              </div>
+                                            );
+                                          })}
+                                        </div>
+                                      )}
+                                    </div>
+
+                                    <div className="p-2.5 rounded-xl bg-white border border-rose-200 space-y-1">
+                                      <span className="font-bold text-rose-800 block">
+                                        Chưa nộp ({unsubmittedStudents.length})
+                                      </span>
+                                      {unsubmittedStudents.length === 0 ? (
+                                        <span className="text-emerald-700 font-semibold block">
+                                          100% học sinh trong lớp đã nộp bài!
+                                        </span>
+                                      ) : (
+                                        <div className="max-h-28 overflow-y-auto space-y-1">
+                                          {unsubmittedStudents.map((st) => (
+                                            <div key={st.id} className="text-slate-700 truncate">
+                                              {st.name}
+                                            </div>
+                                          ))}
+                                        </div>
+                                      )}
+                                    </div>
+                                  </div>
+
+                                  {unsubmittedStudents.length > 0 && onSendChatMessage && (
+                                    <div className="flex items-center justify-between gap-2">
+                                      {remindedExamId === examId ? (
+                                        <span className="text-emerald-700 font-bold">
+                                          Đã gửi thông báo nhắc nộp bài vào mục Thảo Luận lớp!
+                                        </span>
+                                      ) : (
+                                        <span className="text-slate-500">
+                                          Gửi tin nhắn gắn thẻ nhắc các em hoàn thành đúng hạn:
+                                        </span>
+                                      )}
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          const mentions: ChatMention[] = unsubmittedStudents.map((st) => ({
+                                            userId: st.id,
+                                            userName: st.name,
+                                          }));
+                                          const tagText = unsubmittedStudents
+                                            .slice(0, 12)
+                                            .map((st) => `@${st.name}`)
+                                            .join(' ');
+                                          const extra =
+                                            unsubmittedStudents.length > 12
+                                              ? ` và ${unsubmittedStudents.length - 12} bạn khác`
+                                              : '';
+                                          const deadlineNote = examObj.closeTime
+                                            ? ` (hạn ${new Date(examObj.closeTime).toLocaleDateString('vi-VN')})`
+                                            : '';
+                                          const reminderMsg: ClassroomChatMessage = {
+                                            id: `msg_remind_${Date.now()}`,
+                                            classId: currentClass.id,
+                                            senderId: currentUserId,
+                                            senderName: currentUserName,
+                                            senderRole: userRole,
+                                            senderAvatar: currentUserAvatar,
+                                            content: `Nhắc nộp bài "${examObj.title}"${deadlineNote}: ${tagText}${extra} vui lòng hoàn thành sớm nhé!`,
+                                            mentions,
+                                            reactions: [],
+                                            timestamp: new Date().toISOString(),
+                                          };
+                                          onSendChatMessage(reminderMsg);
+                                          setRemindedExamId(examId);
+                                          setTimeout(() => setRemindedExamId((cur) => (cur === examId ? null : cur)), 4000);
+                                        }}
+                                        className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-[11px] flex items-center gap-1 shrink-0 cursor-pointer"
+                                      >
+                                        <BellRing size={12} />
+                                        <span>Nhắc qua Chat</span>
+                                      </button>
+                                    </div>
+                                  )}
+                                </div>
+                              )}
                             </div>
                           );
                         })
@@ -2764,6 +2932,19 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                 >
                   <Trophy size={15} className={activeRightTab === 'ranking' ? 'text-white' : 'text-amber-500'} />
                   <span>Xếp Hạng</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveRightTab('live_quiz')}
+                  className={`px-3 sm:px-4 py-2 rounded-xl font-bold text-xs flex items-center gap-1.5 transition-all cursor-pointer ${
+                    activeRightTab === 'live_quiz'
+                      ? 'bg-indigo-600 text-white shadow-xs'
+                      : 'bg-white text-slate-600 hover:text-slate-900 border border-slate-200'
+                  }`}
+                >
+                  <Zap size={15} className={activeRightTab === 'live_quiz' ? 'text-white' : 'text-indigo-600'} />
+                  <span>Đấu Trường Live</span>
                 </button>
 
                 {userRole === 'teacher' && (
@@ -3838,6 +4019,22 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
               </div>
             )}
 
+            {/* TAB 2C: ĐẤU TRƯỜNG LIVE QUIZ TRONG NHÓM LỚP */}
+            {activeRightTab === 'live_quiz' && (
+              <LiveQuizArenaPanel
+                classId={currentClass.id}
+                className={currentClass.name}
+                userRole={userRole}
+                currentUserId={currentUserId}
+                currentUserName={currentUserName}
+                examsList={examsList}
+                liveQuizzes={liveQuizzes}
+                onSaveLiveQuiz={onSaveLiveQuiz}
+                onSubmitLiveQuizAnswer={onSubmitLiveQuizAnswer}
+                onDeleteLiveQuiz={onDeleteLiveQuiz}
+              />
+            )}
+
             {/* TAB 3: DUYỆT THÀNH VIÊN VÀO NHÓM LỚP (GIÁO VIÊN) */}
             {activeRightTab === 'approvals' && userRole === 'teacher' && (
               <div className="p-6 space-y-6 flex-1 animate-in fade-in duration-150">
@@ -4838,6 +5035,11 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                 />
               </div>
 
+              <InteractiveEmbedPicker
+                value={newLessonEmbed}
+                onChange={setNewLessonEmbed}
+              />
+
               <div className="flex gap-2 pt-3 border-t border-slate-100">
                 <button
                   type="button"
@@ -5180,6 +5382,11 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                   className="w-full h-10 px-3 rounded-xl border border-slate-300 focus:border-amber-600 focus:outline-none"
                 />
               </div>
+
+              <InteractiveEmbedPicker
+                value={editLessonEmbed}
+                onChange={setEditLessonEmbed}
+              />
 
               <div className="flex gap-2 pt-3 border-t border-slate-100">
                 <button
@@ -5528,6 +5735,24 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
               );
             })()}
 
+            {selectedLessonDetail.interactiveEmbed && (
+              <div className="p-3.5 rounded-2xl bg-indigo-50/70 border border-indigo-200 flex flex-wrap items-center justify-between gap-3">
+                <div className="text-xs">
+                  <span className="font-extrabold text-indigo-950 block">
+                    Mô phỏng 3D / Thí nghiệm đính kèm
+                  </span>
+                  <span className="text-[11px] text-indigo-700">
+                    Thực hành trực quan ngay trong bài học để hiểu sâu bản chất
+                  </span>
+                </div>
+                <InteractiveEmbedButton
+                  embed={selectedLessonDetail.interactiveEmbed}
+                  onOpen={setActiveLessonEmbed}
+                  size="md"
+                />
+              </div>
+            )}
+
             {/* Footer action */}
             <div className="flex items-center justify-between gap-3 pt-3 border-t border-slate-100 flex-wrap">
               {userRole === 'student' ? (
@@ -5648,6 +5873,11 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
           userRole={userRole}
         />
       )}
+
+      <InteractiveEmbedModal
+        embed={activeLessonEmbed}
+        onClose={() => setActiveLessonEmbed(null)}
+      />
     </div>
   );
 };

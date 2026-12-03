@@ -87,7 +87,7 @@ const extractStudentQuestionAnswers = (
         const correctAnswer = q.correctAnswer || '—';
         const status: ExtractedAnswerRow['status'] = !hasVal
           ? 'unanswered'
-          : studentAnswer === correctAnswer
+          : studentAnswer.toUpperCase() === correctAnswer.trim().toUpperCase()
           ? 'correct'
           : 'wrong';
         return {
@@ -229,6 +229,7 @@ interface GradebookPdfReportModalProps {
   examsList: Exam[];
   submissions: StudentExamSubmission[];
   analytics: GradebookAnalytics;
+  teacherName?: string;
   initialStudentSubmission?: StudentExamSubmission | null;
 }
 
@@ -241,6 +242,7 @@ export const GradebookPdfReportModal: React.FC<GradebookPdfReportModalProps> = (
   examsList,
   submissions,
   analytics,
+  teacherName,
   initialStudentSubmission,
 }) => {
   // Định dạng file xuất: PDF, Excel, hoặc Word
@@ -270,6 +272,9 @@ export const GradebookPdfReportModal: React.FC<GradebookPdfReportModalProps> = (
     'Học sinh nắm vững các dạng toán cơ bản và vận dụng tốt ở Phần I và Phần II. Cần rèn luyện thêm kỹ năng tính toán nhanh ở Phần III (Trả lời ngắn).'
   );
 
+  const [reportTeacherName, setReportTeacherName] = useState<string>(teacherName || '');
+  const [hasEditedTeacherName, setHasEditedTeacherName] = useState<boolean>(false);
+
   // Trạng thái đang xuất file
   const [isExporting, setIsExporting] = useState(false);
   const [exportMessage, setExportMessage] = useState<string | null>(null);
@@ -277,8 +282,33 @@ export const GradebookPdfReportModal: React.FC<GradebookPdfReportModalProps> = (
 
   const reportPrintRef = useRef<HTMLDivElement>(null);
 
+  // Dữ liệu lớp và đề thi
+  const currentClass = classrooms.find((c) => c.id === selectedClassId);
+  const currentExam = examsList.find((e) => e.id === selectedExamId);
+  const selectedIndividualSub = submissions.find((s) => s.id === selectedStudentSubId) || submissions[0];
+  const individualExam = selectedIndividualSub
+    ? examsList.find((e) => e.id === selectedIndividualSub.examId) || null
+    : null;
+  const individualSubClass = selectedIndividualSub
+    ? classrooms.find((c) => c.id === selectedIndividualSub.classId)
+    : undefined;
+
+  const effectiveDefaultTeacherName =
+    reportType === 'individual_student'
+      ? individualSubClass?.teacherName ||
+        individualExam?.createdBy ||
+        currentClass?.teacherName ||
+        currentExam?.createdBy ||
+        teacherName ||
+        'Giáo viên bộ môn'
+      : currentClass?.teacherName ||
+        currentExam?.createdBy ||
+        teacherName ||
+        'Giáo viên bộ môn';
+
   useEffect(() => {
     if (!isOpen) return;
+    setHasEditedTeacherName(false);
     if (initialStudentSubmission) {
       setReportType('individual_student');
       setSelectedStudentSubId(initialStudentSubmission.id);
@@ -290,16 +320,15 @@ export const GradebookPdfReportModal: React.FC<GradebookPdfReportModalProps> = (
     }
   }, [isOpen, initialStudentSubmission, submissions]);
 
+  useEffect(() => {
+    if (!isOpen || hasEditedTeacherName) return;
+    setReportTeacherName(effectiveDefaultTeacherName);
+  }, [isOpen, hasEditedTeacherName, effectiveDefaultTeacherName]);
+
   if (!isOpen) return null;
 
-  // Dữ liệu lớp và đề thi
-  const currentClass = classrooms.find((c) => c.id === selectedClassId);
-  const currentExam = examsList.find((e) => e.id === selectedExamId);
+  const resolvedTeacherName = reportTeacherName.trim() || effectiveDefaultTeacherName;
 
-  const selectedIndividualSub = submissions.find((s) => s.id === selectedStudentSubId) || submissions[0];
-  const individualExam = selectedIndividualSub
-    ? examsList.find((e) => e.id === selectedIndividualSub.examId) || null
-    : null;
   const individualScaleInfo = getExamScaleInfo(individualExam, selectedIndividualSub?.score);
   const individualAnswerRows = selectedIndividualSub
     ? extractStudentQuestionAnswers(selectedIndividualSub, examsList)
@@ -330,6 +359,11 @@ export const GradebookPdfReportModal: React.FC<GradebookPdfReportModalProps> = (
   // 1. XUẤT FILE PDF (.pdf)
   // =========================================================================
   const handleDownloadPdf = async () => {
+    if (reportType === 'individual_student' && !selectedIndividualSub) {
+      setExportError('Chưa có bài nộp nào để xuất phiếu điểm cá nhân.');
+      setTimeout(() => setExportError(null), 4000);
+      return;
+    }
     const reportElement = reportPrintRef.current;
     if (!reportElement) return;
 
@@ -393,6 +427,12 @@ export const GradebookPdfReportModal: React.FC<GradebookPdfReportModalProps> = (
   // 2. XUẤT FILE EXCEL (.xlsx)
   // =========================================================================
   const handleDownloadExcel = () => {
+    if (reportType === 'individual_student' && !selectedIndividualSub) {
+      setExportError('Chưa có bài nộp nào để xuất phiếu điểm cá nhân.');
+      setTimeout(() => setExportError(null), 4000);
+      return;
+    }
+
     try {
       setIsExporting(true);
       const wb = XLSX.utils.book_new();
@@ -409,7 +449,7 @@ export const GradebookPdfReportModal: React.FC<GradebookPdfReportModalProps> = (
           ['TỔ CHUYÊN MÔN TOÁN - TIN', '', '', '', '-------------------'],
           [''],
           ['BÁO CÁO TỔNG HỢP ĐIỂM THI VÀ NĂNG LỰC TOÁN HỌC (GDPT 2018)'],
-          [`Lớp: ${classNameDisplay}`, `Đề thi: ${examTitleDisplay}`, `Thang điểm: ${scaleLabel}`, `Ngày xuất: ${currentDateDisplay}`],
+          [`Lớp: ${classNameDisplay}`, `Đề thi: ${examTitleDisplay}`, `Giáo viên: ${resolvedTeacherName}`, `Thang điểm: ${scaleLabel}`, `Ngày xuất: ${currentDateDisplay}`],
           [''],
           ['--- I. THỐNG KÊ TỔNG QUAN & PHỔ ĐIỂM ---'],
           ['Chỉ số thống kê', 'Giá trị', '', 'Phân loại phổ điểm', 'Số lượng (HS)', 'Tỷ lệ (%)'],
@@ -508,10 +548,13 @@ export const GradebookPdfReportModal: React.FC<GradebookPdfReportModalProps> = (
         });
 
         // Chân trang chữ ký
-        wsData.push(['']);
-        wsData.push(['', '', '', '', '', '', '', '', '', `Ngày ${new Date().getDate()} tháng ${new Date().getMonth() + 1} năm ${new Date().getFullYear()}`]);
-        wsData.push(['', 'BAN GIÁM HIỆU', '', '', '', '', '', '', '', 'GIÁO VIÊN BỘ MÔN']);
-        wsData.push(['', '(Ký và đóng dấu)', '', '', '', '', '', '', '', '(Ký và ghi rõ họ tên)']);
+        if (includeTeacherSignature) {
+          wsData.push(['']);
+          wsData.push(['', '', '', '', '', '', '', '', '', `Ngày ${new Date().getDate()} tháng ${new Date().getMonth() + 1} năm ${new Date().getFullYear()}`]);
+          wsData.push(['', 'BAN GIÁM HIỆU', '', '', '', '', '', '', '', 'GIÁO VIÊN BỘ MÔN']);
+          wsData.push(['', '(Ký và đóng dấu)', '', '', '', '', '', '', '', '(Ký và ghi rõ họ tên)']);
+          wsData.push(['', '', '', '', '', '', '', '', '', resolvedTeacherName]);
+        }
 
         const ws = XLSX.utils.aoa_to_sheet(wsData);
 
@@ -538,9 +581,10 @@ export const GradebookPdfReportModal: React.FC<GradebookPdfReportModalProps> = (
         XLSX.utils.book_append_sheet(wb, ws, 'Bang_Diem_Lop');
 
         // Sheet 2: Thống kê đáp án từng câu (số bạn đúng / sai)
-        if (questionStatGroups.length > 0) {
+        if (includeQuestionStats && questionStatGroups.length > 0) {
           const qWsData: (string | number)[][] = [
             ['THỐNG KÊ ĐÁP ÁN TỪNG CÂU (SỐ HỌC SINH LÀM ĐÚNG / LÀM SAI)'],
+            [`Lớp: ${classNameDisplay}`, `Đề thi: ${examTitleDisplay}`, `Giáo viên: ${resolvedTeacherName}`, `Ngày xuất: ${currentDateDisplay}`],
             [''],
             [
               'Đề Thi',
@@ -594,7 +638,7 @@ export const GradebookPdfReportModal: React.FC<GradebookPdfReportModalProps> = (
         }
       } else {
         // Sheet cá nhân học sinh
-        const sub = selectedIndividualSub;
+        const sub = selectedIndividualSub!;
         const rankInfo = classifyScoreByScale(sub.score, individualScaleInfo.totalPoints);
         const ansRows = extractStudentQuestionAnswers(sub, examsList);
         const wsData: (string | number)[][] = [
@@ -607,6 +651,7 @@ export const GradebookPdfReportModal: React.FC<GradebookPdfReportModalProps> = (
           ['Họ và Tên:', sub.studentName, 'Mã Học Sinh:', sub.studentId],
           ['Lớp:', classrooms.find((c) => c.id === sub.classId)?.name || 'Tự luyện / Lớp đã xóa', 'Email:', sub.studentEmail],
           ['Bài Kiểm Tra:', sub.examTitle, 'Ngày Nộp:', new Date(sub.submittedAt).toLocaleString('vi-VN')],
+          ['Giáo Viên Phụ Trách:', resolvedTeacherName, 'Ngày Xuất Phiếu:', currentDateDisplay],
           ['Tổng Thời Gian Đã Làm:', formatDurationSpent(sub.timeSpentSeconds), 'Cảnh Báo Vi Phạm Tab:', `${sub.infractionCount} lần`],
           [''],
           ['KẾT QUẢ ĐÁNH GIÁ', ''],
@@ -635,9 +680,14 @@ export const GradebookPdfReportModal: React.FC<GradebookPdfReportModalProps> = (
           [''],
           ['NHẬN XÉT CỦA GIÁO VIÊN BỘ MÔN:'],
           [teacherCustomNotes],
-          [''],
-          ['XÁC NHẬN CỦA PHỤ HUYNH', '', '', 'GIÁO VIÊN BỘ MÔN'],
-          ['(Ký và ghi rõ họ tên)', '', '', '(Ký và ghi rõ họ tên)'],
+          ...(includeTeacherSignature
+            ? [
+                [''],
+                ['XÁC NHẬN CỦA PHỤ HUYNH', '', '', 'GIÁO VIÊN BỘ MÔN'],
+                ['(Ký và ghi rõ họ tên)', '', '', '(Ký và ghi rõ họ tên)'],
+                ['', '', '', resolvedTeacherName],
+              ]
+            : []),
         ];
 
         const ws = XLSX.utils.aoa_to_sheet(wsData);
@@ -671,6 +721,12 @@ export const GradebookPdfReportModal: React.FC<GradebookPdfReportModalProps> = (
   // 3. XUẤT FILE WORD (.docx)
   // =========================================================================
   const handleDownloadWord = async () => {
+    if (reportType === 'individual_student' && !selectedIndividualSub) {
+      setExportError('Chưa có bài nộp nào để xuất phiếu điểm cá nhân.');
+      setTimeout(() => setExportError(null), 4000);
+      return;
+    }
+
     try {
       setIsExporting(true);
 
@@ -882,7 +938,7 @@ export const GradebookPdfReportModal: React.FC<GradebookPdfReportModalProps> = (
                     new Paragraph({ children: [new TextRun({ text: '(Ký và ghi rõ họ tên)', italics: true })], alignment: AlignmentType.CENTER }),
                     new Paragraph(''),
                     new Paragraph(''),
-                    new Paragraph(''),
+                    new Paragraph({ children: [new TextRun({ text: resolvedTeacherName, bold: true })], alignment: AlignmentType.CENTER }),
                   ],
                   borders: { top: { style: BorderStyle.NONE }, bottom: { style: BorderStyle.NONE }, left: { style: BorderStyle.NONE }, right: { style: BorderStyle.NONE } },
                 }),
@@ -892,12 +948,18 @@ export const GradebookPdfReportModal: React.FC<GradebookPdfReportModalProps> = (
         });
 
         const questionStatParagraphs: (Paragraph | Table)[] = [];
-        if (questionStatGroups.length > 0) {
+        if (includeQuestionStats && questionStatGroups.length > 0) {
           questionStatParagraphs.push(
             new Paragraph(''),
             new Paragraph({
               text: 'III. THỐNG KÊ ĐÁP ÁN TỪNG CÂU (SỐ BẠN LÀM ĐÚNG / SAI)',
               heading: HeadingLevel.HEADING_2,
+            }),
+            new Paragraph({
+              children: [
+                new TextRun({ text: 'Giáo viên phụ trách: ', bold: true }),
+                new TextRun({ text: resolvedTeacherName }),
+              ],
             }),
             new Paragraph('')
           );
@@ -991,6 +1053,8 @@ export const GradebookPdfReportModal: React.FC<GradebookPdfReportModalProps> = (
                   children: [
                     new TextRun({ text: `Lớp áp dụng: `, bold: true }),
                     new TextRun({ text: `${classNameDisplay}   |   ` }),
+                    new TextRun({ text: `Giáo viên: `, bold: true }),
+                    new TextRun({ text: `${resolvedTeacherName}   |   ` }),
                     new TextRun({ text: `Ngày lập: `, bold: true }),
                     new TextRun({ text: `${currentDateDisplay}\n\n` }),
                   ],
@@ -1018,7 +1082,7 @@ export const GradebookPdfReportModal: React.FC<GradebookPdfReportModalProps> = (
                   children: [new TextRun({ text: teacherCustomNotes, italics: true })],
                 }),
                 new Paragraph(''),
-                signatureTable,
+                ...(includeTeacherSignature ? [signatureTable] : []),
               ],
             },
           ],
@@ -1029,7 +1093,7 @@ export const GradebookPdfReportModal: React.FC<GradebookPdfReportModalProps> = (
         triggerDownload(blob, fileSafeName);
       } else {
         // Tài liệu Word cho học sinh cá nhân
-        const sub = selectedIndividualSub;
+        const sub = selectedIndividualSub!;
         const rankInfo = classifyScoreByScale(sub.score, individualScaleInfo.totalPoints);
 
         const studentInfoTable = new Table({
@@ -1057,6 +1121,14 @@ export const GradebookPdfReportModal: React.FC<GradebookPdfReportModalProps> = (
                 new TableCell({ children: [new Paragraph(sub.examTitle)], borders: borderConfig }),
                 new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: 'Giám sát tab:', bold: true })] })], borders: borderConfig, shading: { fill: 'F8FAFC' } }),
                 new TableCell({ children: [new Paragraph(`${sub.infractionCount} lần vi phạm`)], borders: borderConfig }),
+              ],
+            }),
+            new TableRow({
+              children: [
+                new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: 'Giáo viên:', bold: true })] })], borders: borderConfig, shading: { fill: 'F8FAFC' } }),
+                new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: resolvedTeacherName, bold: true })] })], borders: borderConfig }),
+                new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: 'Ngày nộp:', bold: true })] })], borders: borderConfig, shading: { fill: 'F8FAFC' } }),
+                new TableCell({ children: [new Paragraph(new Date(sub.submittedAt).toLocaleString('vi-VN'))], borders: borderConfig }),
               ],
             }),
           ],
@@ -1152,18 +1224,23 @@ export const GradebookPdfReportModal: React.FC<GradebookPdfReportModalProps> = (
                   ],
                 }),
                 new Paragraph(''),
-                new Paragraph(''),
-                new Paragraph({
-                  children: [
-                    new TextRun({
-                      text: `Hà Nội, ngày ${new Date().getDate()} tháng ${new Date().getMonth() + 1} năm ${new Date().getFullYear()}\n`,
-                      italics: true,
-                    }),
-                    new TextRun({ text: 'GIÁO VIÊN BỘ MÔN TOÁN\n\n\n\n', bold: true }),
-                    new TextRun({ text: '(Ký và ghi rõ họ tên)', italics: true }),
-                  ],
-                  alignment: AlignmentType.RIGHT,
-                }),
+                ...(includeTeacherSignature
+                  ? [
+                      new Paragraph(''),
+                      new Paragraph({
+                        children: [
+                          new TextRun({
+                            text: `Hà Nội, ngày ${new Date().getDate()} tháng ${new Date().getMonth() + 1} năm ${new Date().getFullYear()}\n`,
+                            italics: true,
+                          }),
+                          new TextRun({ text: 'GIÁO VIÊN BỘ MÔN\n\n\n\n', bold: true }),
+                          new TextRun({ text: '(Ký và ghi rõ họ tên)', italics: true }),
+                          new TextRun({ text: `\n${resolvedTeacherName}`, bold: true }),
+                        ],
+                        alignment: AlignmentType.RIGHT,
+                      }),
+                    ]
+                  : []),
               ],
             },
           ],
@@ -1500,21 +1577,39 @@ export const GradebookPdfReportModal: React.FC<GradebookPdfReportModalProps> = (
               <div className="flex items-center gap-2">
                 <span className="font-bold text-slate-500">Học Sinh:</span>
                 <select
-                  value={selectedStudentSubId}
+                  value={selectedIndividualSub?.id || ''}
                   onChange={(e) => setSelectedStudentSubId(e.target.value)}
                   className="h-8 px-3 rounded-xl border border-slate-300 font-bold text-xs bg-white text-slate-800 focus:outline-none focus:border-blue-600"
                 >
-                  {submissions.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.studentName} ({s.score.toFixed(2)}đ - {s.studentEmail})
-                    </option>
-                  ))}
+                  {submissions.length === 0 ? (
+                    <option value="">Chưa có bài nộp</option>
+                  ) : (
+                    submissions.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.studentName} ({s.score.toFixed(2)}đ - {s.studentEmail})
+                      </option>
+                    ))
+                  )}
                 </select>
               </div>
             )}
 
             {/* Tùy chọn in ấn & chữ ký */}
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="flex items-center gap-1.5 font-semibold text-slate-600">
+                <span>Giáo viên:</span>
+                <input
+                  type="text"
+                  value={reportTeacherName}
+                  onChange={(e) => {
+                    setHasEditedTeacherName(true);
+                    setReportTeacherName(e.target.value);
+                  }}
+                  placeholder={effectiveDefaultTeacherName}
+                  className="h-8 w-44 px-2.5 rounded-lg border border-slate-300 text-xs bg-white text-slate-800 font-bold focus:outline-none focus:border-blue-600"
+                />
+              </div>
+
               {fileFormat === 'pdf' && (
                 <div className="flex items-center gap-1 font-semibold text-slate-600">
                   <span>Khổ:</span>
@@ -1650,7 +1745,8 @@ export const GradebookPdfReportModal: React.FC<GradebookPdfReportModalProps> = (
               </h2>
               <p className="text-xs text-slate-600 font-semibold">
                 Đề kiểm tra: <span className="text-blue-700 font-bold">{examTitleDisplay}</span> · Lớp:{' '}
-                <span className="text-blue-700 font-bold">{classNameDisplay}</span>
+                <span className="text-blue-700 font-bold">{classNameDisplay}</span> · Giáo viên:{' '}
+                <span className="text-blue-700 font-bold">{resolvedTeacherName}</span>
               </p>
             </div>
 
@@ -2141,10 +2237,13 @@ export const GradebookPdfReportModal: React.FC<GradebookPdfReportModalProps> = (
                   </div>
 
                   <div>
-                    <span className="text-slate-500 font-bold block text-[10px] uppercase">Lớp Học & Thời Gian Làm Bài:</span>
+                    <span className="text-slate-500 font-bold block text-[10px] uppercase">Lớp Học, Giáo Viên & Thời Gian Làm Bài:</span>
                     <strong className="text-base text-slate-900 block mt-0.5 font-bold">
                       {classrooms.find((c) => c.id === selectedIndividualSub.classId)?.name || 'Tự luyện / Lớp đã xóa'}
                     </strong>
+                    <span className="text-slate-700 font-semibold block mt-0.5">
+                      Giáo viên phụ trách: <strong className="text-slate-900">{resolvedTeacherName}</strong>
+                    </span>
                     <span className="text-slate-800 font-semibold block mt-0.5">
                       Tổng thời gian đã làm:{' '}
                       <strong className="font-mono text-blue-700">
@@ -2312,9 +2411,8 @@ export const GradebookPdfReportModal: React.FC<GradebookPdfReportModalProps> = (
                     Nhận Xét & Khuyến Nghị Của Giáo Viên Bộ Môn:
                   </span>
                   <p className="text-slate-700 italic leading-relaxed">
-                    Em {selectedIndividualSub.studentName} đã hoàn thành tốt bài kiểm tra năng lực. Nắm chắc kiến thức
-                    trọng tâm của chương trình. Cần tiếp tục duy trì phương pháp ôn luyện và củng cố thêm phần câu hỏi
-                    phân hóa cao.
+                    {teacherCustomNotes.trim() ||
+                      `Em ${selectedIndividualSub.studentName} đã hoàn thành tốt bài kiểm tra năng lực. Nắm chắc kiến thức trọng tâm của chương trình. Cần tiếp tục duy trì phương pháp ôn luyện và củng cố thêm phần câu hỏi phân hóa cao.`}
                   </p>
                 </div>
               </div>
@@ -2337,10 +2435,10 @@ export const GradebookPdfReportModal: React.FC<GradebookPdfReportModalProps> = (
                     Hà Nội, ngày {new Date().getDate()} tháng {new Date().getMonth() + 1} năm{' '}
                     {new Date().getFullYear()}
                   </span>
-                  <span className="block uppercase text-[11px] text-slate-800 mt-1">GIÁO VIÊN BỘ MÔN TOÁN</span>
+                  <span className="block uppercase text-[11px] text-slate-800 mt-1">GIÁO VIÊN BỘ MÔN</span>
                   <span className="block text-[10px] text-slate-400 font-normal italic">(Ký và ghi rõ họ tên)</span>
                   <div className="h-16" />
-                  <span className="block text-slate-900 font-bold">ThS. Nguyễn Văn Toàn</span>
+                  <span className="block text-slate-900 font-bold">{resolvedTeacherName}</span>
                 </div>
               </div>
             )}

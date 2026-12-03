@@ -1,5 +1,12 @@
 import React, { useState, useMemo } from 'react';
-import { StudentExamSubmission, Exam, Classroom, canStudentViewExamScore } from '../../types/math';
+import {
+  StudentExamSubmission,
+  Exam,
+  Question,
+  Classroom,
+  InteractiveEmbedConfig,
+  canStudentViewExamScore,
+} from '../../types/math';
 import {
   classifyScoreByScale,
   computeGradebookAnalytics,
@@ -10,6 +17,7 @@ import {
 } from '../../lib/scoringEngine';
 import { MathView } from '../MathView';
 import { ExamImage } from '../common/ExamImage';
+import { InteractiveEmbedButton, InteractiveEmbedModal } from '../common/InteractiveEmbedModal';
 import {
   FileCheck,
   Award,
@@ -31,6 +39,9 @@ import {
   Flame,
   Zap,
   Lock,
+  Target,
+  BarChart3,
+  Sparkles,
 } from 'lucide-react';
 
 interface StudentHistoryViewProps {
@@ -40,6 +51,7 @@ interface StudentHistoryViewProps {
   classrooms: Classroom[];
   onRetakeExam: (examId: string) => void;
   onOpenExamHub: () => void;
+  onStartWrongBankPractice?: (practiceExam: Exam) => void;
 }
 
 export const StudentHistoryView: React.FC<StudentHistoryViewProps> = ({
@@ -49,11 +61,16 @@ export const StudentHistoryView: React.FC<StudentHistoryViewProps> = ({
   classrooms,
   onRetakeExam,
   onOpenExamHub,
+  onStartWrongBankPractice,
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [scoreFilter, setScoreFilter] = useState<'all' | 'high' | 'medium' | 'low'>('all');
   const [selectedSubmission, setSelectedSubmission] = useState<StudentExamSubmission | null>(null);
   const [showAnswersInHistory, setShowAnswersInHistory] = useState<boolean>(true);
+  const [wrongPartFilter, setWrongPartFilter] = useState<
+    'all' | 'part_1_mcq' | 'part_2_true_false' | 'part_3_short_answer'
+  >('all');
+  const [activeInteractiveEmbed, setActiveInteractiveEmbed] = useState<InteractiveEmbedConfig | null>(null);
 
   const examById = useMemo(() => {
     const map = new Map<string, Exam>();
@@ -138,6 +155,170 @@ export const StudentHistoryView: React.FC<StudentHistoryViewProps> = ({
   const canRevealActiveAnswers = Boolean(
     activeExam && canViewActiveScore && activeExam.allowViewAnswersAfterSubmit !== false && showAnswersInHistory
   );
+
+  // Dữ liệu biểu đồ tiến độ điểm số (%) & tỷ lệ đúng theo 3 phần (chỉ tính các bài đã công bố điểm)
+  const progressData = useMemo(() => {
+    const visibleChronological = studentSubmissions
+      .filter((s) => canViewSubmissionScore(s))
+      .slice()
+      .sort((a, b) => new Date(a.submittedAt).getTime() - new Date(b.submittedAt).getTime());
+
+    const recentPoints = visibleChronological.slice(-14).map((s) => {
+      const examObj = examById.get(s.examId);
+      const scale = getExamScaleInfo(examObj, s.score).totalPoints || 10;
+      const percent = Math.max(0, Math.min(100, Math.round((s.score / scale) * 100)));
+      const d = new Date(s.submittedAt);
+      const dateLabel = `${d.getDate()}/${d.getMonth() + 1}`;
+      return {
+        id: s.id,
+        title: s.examTitle,
+        dateLabel,
+        score: s.score,
+        scale,
+        percent,
+      };
+    });
+
+    let p1Earned = 0;
+    let p1Max = 0;
+    let p2Earned = 0;
+    let p2Max = 0;
+    let p3Earned = 0;
+    let p3Max = 0;
+
+    visibleChronological.forEach((s) => {
+      const examObj = examById.get(s.examId);
+      if (!examObj || !Array.isArray(examObj.questions)) return;
+      const m1 = examObj.questions
+        .filter((q) => q.part === 'part_1_mcq')
+        .reduce((sum, q) => sum + (q.points || 0), 0);
+      const m2 = examObj.questions
+        .filter((q) => q.part === 'part_2_true_false')
+        .reduce((sum, q) => sum + (q.points || 0), 0);
+      const m3 = examObj.questions
+        .filter((q) => q.part === 'part_3_short_answer')
+        .reduce((sum, q) => sum + (q.points || 0), 0);
+
+      if (m1 > 0) {
+        p1Earned += s.partScores?.part1 || 0;
+        p1Max += m1;
+      }
+      if (m2 > 0) {
+        p2Earned += s.partScores?.part2 || 0;
+        p2Max += m2;
+      }
+      if (m3 > 0) {
+        p3Earned += s.partScores?.part3 || 0;
+        p3Max += m3;
+      }
+    });
+
+    const pct1 = p1Max > 0 ? Math.min(100, Math.round((p1Earned / p1Max) * 100)) : null;
+    const pct2 = p2Max > 0 ? Math.min(100, Math.round((p2Earned / p2Max) * 100)) : null;
+    const pct3 = p3Max > 0 ? Math.min(100, Math.round((p3Earned / p3Max) * 100)) : null;
+
+    const delta =
+      recentPoints.length >= 2
+        ? recentPoints[recentPoints.length - 1].percent - recentPoints[recentPoints.length - 2].percent
+        : null;
+
+    return { points: recentPoints, pct1, pct2, pct3, delta };
+  }, [studentSubmissions, examById]);
+
+  // Kho luyện lại câu sai (lấy theo lần nộp mới nhất của từng đề để khi làm đúng lại sẽ tự xóa khỏi kho sai)
+  const wrongQuestionsVault = useMemo(() => {
+    const sortedDesc = studentSubmissions
+      .slice()
+      .sort((a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime());
+
+    const latestByExam = new Map<string, StudentExamSubmission>();
+    sortedDesc.forEach((s) => {
+      if (!latestByExam.has(s.examId)) {
+        latestByExam.set(s.examId, s);
+      }
+    });
+
+    const collected: Array<{ key: string; examId: string; examTitle: string; question: Question }> = [];
+    latestByExam.forEach((sub) => {
+      const examObj = examById.get(sub.examId);
+      if (!examObj || examObj.isPracticeWrongBank) return;
+      if (!canStudentViewExamScore(examObj) || examObj.allowViewAnswersAfterSubmit === false) return;
+
+      (examObj.questions || []).forEach((q) => {
+        let isWrong = false;
+        if (q.part === 'part_1_mcq') {
+          const raw = sub.answers[q.id];
+          const has = raw !== undefined && raw !== null && String(raw).trim() !== '';
+          isWrong =
+            !has ||
+            String(raw).trim().toUpperCase() !== String(q.correctAnswer || '').trim().toUpperCase();
+        } else if (q.part === 'part_2_true_false') {
+          const items = Array.isArray(q.items) ? q.items : [];
+          let matched = 0;
+          items.forEach((it) => {
+            const raw = sub.answers[`${q.id}_${it.subKey}`];
+            const fmt =
+              raw === true || raw === 'true' || raw === 'Đ'
+                ? 'Đ'
+                : raw === false || raw === 'false' || raw === 'S'
+                ? 'S'
+                : '';
+            const expected = it.isCorrect ? 'Đ' : 'S';
+            if (fmt && fmt === expected) matched += 1;
+          });
+          isWrong = items.length > 0 && matched < items.length;
+        } else if (q.part === 'part_3_short_answer') {
+          const raw = sub.answers[q.id];
+          const has = raw !== undefined && raw !== null && String(raw).trim() !== '';
+          isWrong = !has || !isAnswerEquivalent(String(raw).trim(), String(q.correctAnswer || '').trim());
+        }
+
+        if (isWrong) {
+          collected.push({
+            key: `${examObj.id}::${q.id}`,
+            examId: examObj.id,
+            examTitle: examObj.title,
+            question: q,
+          });
+        }
+      });
+    });
+
+    return collected;
+  }, [studentSubmissions, examById]);
+
+  const filteredWrongQuestions = useMemo(() => {
+    if (wrongPartFilter === 'all') return wrongQuestionsVault;
+    return wrongQuestionsVault.filter((item) => item.question.part === wrongPartFilter);
+  }, [wrongQuestionsVault, wrongPartFilter]);
+
+  const handleLaunchWrongPractice = () => {
+    if (!onStartWrongBankPractice || filteredWrongQuestions.length === 0) return;
+    const picked = filteredWrongQuestions.slice(0, 40).map((item, idx) => ({
+      ...item.question,
+      id: `${item.question.id}_retry_${idx + 1}`,
+      questionNumber: idx + 1,
+    }));
+    const totalPoints = Math.round(picked.reduce((s, q) => s + (q.points || 0.25), 0) * 100) / 100;
+    const practiceExam: Exam = {
+      id: `exam_wrong_practice_${Date.now()}`,
+      title: `Luyện Lại ${picked.length} Câu Chưa Đúng`,
+      grade: 12,
+      year: new Date().getFullYear(),
+      durationMinutes: Math.max(15, Math.min(90, picked.length * 2)),
+      totalPoints: totalPoints > 0 ? totalPoints : 10,
+      status: 'approved',
+      createdBy: currentStudentId,
+      createdAt: new Date().toISOString(),
+      distributionType: 'repository',
+      scoreVisibility: 'immediate',
+      allowViewAnswersAfterSubmit: true,
+      enableScreenMonitoring: false,
+      isPracticeWrongBank: true,
+      questions: picked,
+    };
+    onStartWrongBankPractice(practiceExam);
+  };
 
   return (
     <div className="w-full max-w-5xl mx-auto px-4 py-8 space-y-8 animate-in fade-in duration-200">
@@ -229,6 +410,242 @@ export const StudentHistoryView: React.FC<StudentHistoryViewProps> = ({
           </span>
         </div>
       </div>
+
+      {/* Biểu đồ tiến độ & Kho luyện lại câu sai */}
+      {(progressData.points.length > 0 || wrongQuestionsVault.length > 0) && (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          {/* Progress Chart + Part Mastery */}
+          <div className="lg:col-span-2 bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center">
+                  <BarChart3 size={17} />
+                </div>
+                <div>
+                  <h2 className="text-sm font-extrabold text-slate-900">Biểu Đồ Tiến Độ Điểm Số</h2>
+                  <p className="text-[11px] text-slate-500">
+                    Theo dõi tỷ lệ % đạt được qua {progressData.points.length} bài thi đã công bố gần nhất
+                  </p>
+                </div>
+              </div>
+              {progressData.delta !== null && (
+                <span
+                  className={`text-xs font-extrabold ${
+                    progressData.delta > 0
+                      ? 'text-emerald-600'
+                      : progressData.delta < 0
+                      ? 'text-rose-600'
+                      : 'text-slate-500'
+                  }`}
+                >
+                  {progressData.delta > 0
+                    ? `Tăng +${progressData.delta}% so với bài trước`
+                    : progressData.delta < 0
+                    ? `Giảm ${progressData.delta}% so với bài trước`
+                    : 'Ổn định so với bài trước'}
+                </span>
+              )}
+            </div>
+
+            {progressData.points.length > 0 ? (
+              <div className="w-full overflow-x-auto">
+                {(() => {
+                  const pts = progressData.points;
+                  const W = 560;
+                  const H = 160;
+                  const padL = 34;
+                  const padR = 16;
+                  const padT = 14;
+                  const padB = 26;
+                  const innerW = W - padL - padR;
+                  const innerH = H - padT - padB;
+                  const coords = pts.map((p, idx) => {
+                    const x = pts.length === 1 ? padL + innerW / 2 : padL + (idx / (pts.length - 1)) * innerW;
+                    const y = padT + innerH - (p.percent / 100) * innerH;
+                    return { ...p, x, y };
+                  });
+                  const polylineStr = coords.map((c) => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(' ');
+                  const areaStr =
+                    coords.length > 0
+                      ? `${coords[0].x.toFixed(1)},${(padT + innerH).toFixed(1)} ${polylineStr} ${coords[coords.length - 1].x.toFixed(1)},${(padT + innerH).toFixed(1)}`
+                      : '';
+                  return (
+                    <svg viewBox={`0 0 ${W} ${H}`} className="w-full min-w-[360px] h-44 select-none">
+                      <defs>
+                        <linearGradient id="scoreTrendGrad" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="0%" stopColor="#2563eb" stopOpacity="0.22" />
+                          <stop offset="100%" stopColor="#2563eb" stopOpacity="0.01" />
+                        </linearGradient>
+                      </defs>
+                      {[0, 50, 80, 100].map((tick) => {
+                        const y = padT + innerH - (tick / 100) * innerH;
+                        return (
+                          <g key={tick}>
+                            <line
+                              x1={padL}
+                              y1={y}
+                              x2={W - padR}
+                              y2={y}
+                              stroke={tick === 80 ? '#a7f3d0' : '#e2e8f0'}
+                              strokeDasharray={tick === 0 ? undefined : '4 4'}
+                              strokeWidth="1"
+                            />
+                            <text
+                              x={padL - 6}
+                              y={y + 3}
+                              textAnchor="end"
+                              fontSize="10"
+                              fill="#64748b"
+                              fontWeight="600"
+                            >
+                              {tick}%
+                            </text>
+                          </g>
+                        );
+                      })}
+                      {coords.length >= 2 && <polygon points={areaStr} fill="url(#scoreTrendGrad)" />}
+                      {coords.length >= 2 && (
+                        <polyline
+                          fill="none"
+                          stroke="#2563eb"
+                          strokeWidth="2.5"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          points={polylineStr}
+                        />
+                      )}
+                      {coords.map((c, idx) => (
+                        <g key={c.id}>
+                          <circle
+                            cx={c.x}
+                            cy={c.y}
+                            r="4.5"
+                            fill={c.percent >= 80 ? '#10b981' : c.percent >= 50 ? '#2563eb' : '#f59e0b'}
+                            stroke="#ffffff"
+                            strokeWidth="2"
+                          >
+                            <title>{`${c.title}: ${c.score.toFixed(2)}/${formatPointsNumber(c.scale)}đ (${c.percent}%)`}</title>
+                          </circle>
+                          <text
+                            x={c.x}
+                            y={H - 6}
+                            textAnchor="middle"
+                            fontSize="9.5"
+                            fill="#64748b"
+                          >
+                            {idx === 0 || idx === coords.length - 1 || coords.length <= 7 ? c.dateLabel : ''}
+                          </text>
+                        </g>
+                      ))}
+                    </svg>
+                  );
+                })()}
+              </div>
+            ) : (
+              <div className="py-8 text-center text-xs text-slate-400">
+                Chưa có bài thi công bố điểm để vẽ biểu đồ tiến độ.
+              </div>
+            )}
+
+            {/* Part Accuracy Breakdown */}
+            <div className="grid grid-cols-3 gap-3 pt-2 border-t border-slate-100">
+              {[
+                { label: 'Phần I · Trắc nghiệm', pct: progressData.pct1, barClass: 'bg-blue-600', textClass: 'text-blue-700' },
+                { label: 'Phần II · Đúng/Sai', pct: progressData.pct2, barClass: 'bg-purple-600', textClass: 'text-purple-700' },
+                { label: 'Phần III · Trả lời ngắn', pct: progressData.pct3, barClass: 'bg-amber-500', textClass: 'text-amber-700' },
+              ].map((item) => (
+                <div key={item.label} className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-semibold text-slate-600 truncate">{item.label}</span>
+                    <span className={`font-mono font-extrabold ${item.textClass}`}>
+                      {item.pct !== null ? `${item.pct}%` : '--'}
+                    </span>
+                  </div>
+                  <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
+                    <div
+                      className={`h-full rounded-full transition-all ${item.barClass}`}
+                      style={{ width: `${item.pct ?? 0}%` }}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Wrong-Answer Practice Vault */}
+          <div className="bg-white rounded-3xl border border-rose-200/80 p-5 sm:p-6 shadow-xs flex flex-col justify-between space-y-4">
+            <div className="space-y-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center shrink-0">
+                  <Target size={18} />
+                </div>
+                <div>
+                  <h2 className="text-sm font-extrabold text-slate-900">Kho Luyện Lại Câu Sai</h2>
+                  <p className="text-[11px] text-slate-500">
+                    Tự động gom câu sai hoặc bỏ trống từ các đề đã công bố
+                  </p>
+                </div>
+              </div>
+
+              <div className="p-3.5 rounded-2xl bg-rose-50/70 border border-rose-100 flex items-baseline justify-between">
+                <span className="text-xs font-bold text-rose-900">Số câu cần ôn lại:</span>
+                <span className="text-2xl font-black font-mono text-rose-600">
+                  {filteredWrongQuestions.length}
+                  <span className="text-xs font-sans font-semibold text-rose-500 ml-1">câu</span>
+                </span>
+              </div>
+
+              <div className="flex flex-wrap gap-1.5">
+                {(
+                  [
+                    { id: 'all', label: 'Tất cả' },
+                    { id: 'part_1_mcq', label: 'Phần I' },
+                    { id: 'part_2_true_false', label: 'Phần II' },
+                    { id: 'part_3_short_answer', label: 'Phần III' },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setWrongPartFilter(tab.id)}
+                    className={`px-2.5 py-1 rounded-xl text-[11px] font-bold transition-colors cursor-pointer ${
+                      wrongPartFilter === tab.id
+                        ? 'bg-rose-600 text-white'
+                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-2 pt-1">
+              {filteredWrongQuestions.length > 0 && onStartWrongBankPractice ? (
+                <button
+                  type="button"
+                  onClick={handleLaunchWrongPractice}
+                  className="w-full py-2.5 px-4 rounded-2xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs shadow-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                >
+                  <Sparkles size={15} />
+                  <span>
+                    Luyện Lại Ngay ({Math.min(40, filteredWrongQuestions.length)} câu)
+                  </span>
+                </button>
+              ) : (
+                <div className="p-3 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-semibold text-center">
+                  {wrongQuestionsVault.length === 0
+                    ? 'Tuyệt vời! Bạn chưa có câu sai tồn đọng nào.'
+                    : 'Không có câu sai nào thuộc phần đã chọn.'}
+                </div>
+              )}
+              <p className="text-[10px] text-slate-400 text-center">
+                Làm lại đạt 100% ở bài thi gốc sẽ tự động gỡ câu khỏi kho sai.
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Filter and Search Bar */}
       <div className="bg-white p-5 rounded-3xl border border-slate-200 shadow-xs flex flex-wrap items-center justify-between gap-4">
@@ -494,26 +911,48 @@ export const StudentHistoryView: React.FC<StudentHistoryViewProps> = ({
             <div className="space-y-4">
               {activeExam.questions.map((q) => {
                 let isQuestionCorrect = false;
+                let isQuestionPartial = false;
                 let studentDisplayAns = '';
                 let correctDisplayAns = '';
 
                 if (q.part === 'part_1_mcq') {
-                  studentDisplayAns = selectedSubmission.answers[q.id] || 'Chưa trả lời';
+                  const rawMcq = selectedSubmission.answers[q.id];
+                  const hasMcq = rawMcq !== undefined && rawMcq !== null && String(rawMcq).trim() !== '';
+                  studentDisplayAns = hasMcq ? String(rawMcq).trim() : 'Chưa trả lời';
                   correctDisplayAns = q.correctAnswer;
-                  isQuestionCorrect = studentDisplayAns === correctDisplayAns;
+                  isQuestionCorrect =
+                    hasMcq &&
+                    String(rawMcq).trim().toUpperCase() ===
+                      String(q.correctAnswer || '').trim().toUpperCase();
                 } else if (q.part === 'part_2_true_false') {
                   const aAns = selectedSubmission.answers[`${q.id}_a`];
                   const bAns = selectedSubmission.answers[`${q.id}_b`];
                   const cAns = selectedSubmission.answers[`${q.id}_c`];
                   const dAns = selectedSubmission.answers[`${q.id}_d`];
-                  const fmtTF = (v: unknown) => (v === undefined || v === null ? '—' : v ? 'Đ' : 'S');
+                  const fmtTF = (v: unknown) => {
+                    if (v === undefined || v === null || v === '') return '—';
+                    if (v === true || v === 'true' || v === 'Đ') return 'Đ';
+                    if (v === false || v === 'false' || v === 'S') return 'S';
+                    return String(v);
+                  };
                   studentDisplayAns = `a:${fmtTF(aAns)}, b:${fmtTF(bAns)}, c:${fmtTF(cAns)}, d:${fmtTF(dAns)}`;
                   correctDisplayAns = q.items.map((it) => `${it.subKey}:${it.isCorrect ? 'Đ' : 'S'}`).join(', ');
+                  const items = Array.isArray(q.items) ? q.items : [];
+                  let matchedCount = 0;
+                  items.forEach((it) => {
+                    const fmt = fmtTF(selectedSubmission.answers[`${q.id}_${it.subKey}`]);
+                    const expected = it.isCorrect ? 'Đ' : 'S';
+                    if (fmt === expected) matchedCount += 1;
+                  });
+                  isQuestionCorrect = items.length > 0 && matchedCount === items.length;
+                  isQuestionPartial = !isQuestionCorrect && matchedCount > 0;
                 } else if (q.part === 'part_3_short_answer') {
-                  studentDisplayAns = selectedSubmission.answers[q.id] || 'Chưa trả lời';
+                  const rawShort = selectedSubmission.answers[q.id];
+                  const hasShort = rawShort !== undefined && rawShort !== null && String(rawShort).trim() !== '';
+                  studentDisplayAns = hasShort ? String(rawShort).trim() : 'Chưa trả lời';
                   correctDisplayAns = q.correctAnswer;
                   isQuestionCorrect =
-                    Boolean(selectedSubmission.answers[q.id]) &&
+                    hasShort &&
                     isAnswerEquivalent(String(studentDisplayAns), String(correctDisplayAns));
                 }
 
@@ -562,6 +1001,15 @@ export const StudentHistoryView: React.FC<StudentHistoryViewProps> = ({
                       </div>
                     )}
 
+                    {q.interactiveEmbed && (
+                      <div className="pt-0.5">
+                        <InteractiveEmbedButton
+                          embed={q.interactiveEmbed}
+                          onOpen={setActiveInteractiveEmbed}
+                        />
+                      </div>
+                    )}
+
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 font-mono text-[11px]">
                       <div
                         className={`p-2.5 rounded-xl border ${
@@ -569,6 +1017,8 @@ export const StudentHistoryView: React.FC<StudentHistoryViewProps> = ({
                             ? 'bg-slate-50 border-slate-200 text-slate-800'
                             : isQuestionCorrect
                             ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                            : isQuestionPartial
+                            ? 'bg-amber-50 border-amber-300 text-amber-900'
                             : 'bg-rose-50 border-rose-300 text-rose-900'
                         }`}
                       >
@@ -626,6 +1076,11 @@ export const StudentHistoryView: React.FC<StudentHistoryViewProps> = ({
           </div>
         </div>
       )}
+
+      <InteractiveEmbedModal
+        embed={activeInteractiveEmbed}
+        onClose={() => setActiveInteractiveEmbed(null)}
+      />
     </div>
   );
 };

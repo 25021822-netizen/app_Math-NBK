@@ -186,9 +186,12 @@ function computeTitrationPh(
   return Math.max(0.2, Math.min(13.8, ph));
 }
 
-export const ChemistryExperimentLabView: React.FC = () => {
-  const [selectedCategory, setSelectedCategory] = useState<ChemCategoryId | null>(null);
-  const [activeModule, setActiveModule] = useState<ChemModuleId | null>(null);
+export const ChemistryExperimentLabView: React.FC<{ initialModule?: ChemModuleId }> = ({
+  initialModule,
+}) => {
+  const matchedMeta = initialModule ? CHEM_EXPERIMENTS.find((e) => e.id === initialModule) : undefined;
+  const [selectedCategory, setSelectedCategory] = useState<ChemCategoryId | null>(matchedMeta?.category ?? null);
+  const [activeModule, setActiveModule] = useState<ChemModuleId | null>(initialModule ?? null);
   const [viewMode, setViewMode] = useState<'2d' | '3d'>('2d');
 
   // ===========================================================================

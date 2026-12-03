@@ -185,6 +185,37 @@
         }
       },
       "required": ["id", "title", "content", "senderId", "createdAt"]
+    },
+    "QuestionBankItem": {
+      "title": "QuestionBankItem",
+      "description": "Reusable question bank item tagged by grade, topic, and difficulty",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "grade": { "type": "number" },
+        "topic": { "type": "string" },
+        "difficulty": { "type": "string", "enum": ["nb", "th", "vd", "vdc"] },
+        "createdById": { "type": "string" },
+        "createdByName": { "type": "string" },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["id", "grade", "topic", "difficulty", "createdById"]
+    },
+    "LiveQuizSession": {
+      "title": "LiveQuizSession",
+      "description": "Real-time classroom live quiz competition session",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "classId": { "type": "string" },
+        "examId": { "type": "string" },
+        "title": { "type": "string" },
+        "teacherId": { "type": "string" },
+        "status": { "type": "string", "enum": ["waiting", "in_progress", "finished"] },
+        "currentQuestionIndex": { "type": "number" },
+        "secondsPerQuestion": { "type": "number" }
+      },
+      "required": ["id", "classId", "teacherId", "status"]
     }
   },
   "firestore": {
@@ -227,6 +258,14 @@
     "/admin_broadcasts/{broadcastId}": {
       "schema": { "$ref": "#/entities/AdminBroadcast" },
       "description": "Admin broadcast notification messages to all users"
+    },
+    "/question_bank/{itemId}": {
+      "schema": { "$ref": "#/entities/QuestionBankItem" },
+      "description": "Reusable question bank items managed by teachers"
+    },
+    "/live_quizzes/{quizId}": {
+      "schema": { "$ref": "#/entities/LiveQuizSession" },
+      "description": "Live classroom quiz arena sessions"
     }
   }
 }

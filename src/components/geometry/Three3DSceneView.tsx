@@ -1681,28 +1681,23 @@ export const Three3DSceneView: React.FC<Three3DSceneViewProps> = ({ onExportSnap
                         const p1 = currentActiveVerts[ed.p1];
                         const p2 = currentActiveVerts[ed.p2];
                         if (!p1 || !p2) return null;
-                        const k1Label = customVertexNames[ed.p1 === 'A1' ? "A'" : ed.p1] || (ed.p1 === 'A1' ? "A'" : ed.p1);
-                        const k2Label =
-                          customVertexNames[
-                            ed.p2 === 'A1'
+                        const resolvePointDisplay = (rawKey: string) => {
+                          const mapped =
+                            rawKey === 'A1'
                               ? "A'"
-                              : ed.p2 === 'B1'
+                              : rawKey === 'B1'
                               ? "B'"
-                              : ed.p2 === 'C1'
+                              : rawKey === 'C1'
                               ? "C'"
-                              : ed.p2 === 'O1'
+                              : rawKey === 'D1'
+                              ? "D'"
+                              : rawKey === 'O1'
                               ? "O'"
-                              : ed.p2
-                          ] ||
-                          (ed.p2 === 'A1'
-                            ? "A'"
-                            : ed.p2 === 'B1'
-                            ? "B'"
-                            : ed.p2 === 'C1'
-                            ? "C'"
-                            : ed.p2 === 'O1'
-                            ? "O'"
-                            : ed.p2);
+                              : rawKey;
+                          return customVertexNames[mapped] || mapped;
+                        };
+                        const k1Label = resolvePointDisplay(ed.p1);
+                        const k2Label = resolvePointDisplay(ed.p2);
                         const curUnit =
                           Math.round((dist3D(p1, p2) / (lengthUnitScale || 0.75)) * 100) / 100;
                         const isLocked = constrainedLengths[ed.key] !== undefined;

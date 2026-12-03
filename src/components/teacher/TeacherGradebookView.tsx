@@ -55,6 +55,7 @@ interface TeacherGradebookViewProps {
   submissions: StudentExamSubmission[];
   examsList: Exam[];
   userRole?: UserRole;
+  teacherName?: string;
   onSelectClassroom?: (classId: string) => void;
   onPreviewExam?: (examId: string) => void;
   onDeleteExam?: (examId: string) => void;
@@ -125,6 +126,7 @@ export const TeacherGradebookView: React.FC<TeacherGradebookViewProps> = ({
   submissions,
   examsList,
   userRole = 'teacher',
+  teacherName,
   onPreviewExam,
   onDeleteSubmission,
   onDeleteMultipleSubmissions,
@@ -331,16 +333,36 @@ export const TeacherGradebookView: React.FC<TeacherGradebookViewProps> = ({
 
   // Xuất CSV
   const handleExportCSV = () => {
+    const escapeCsvCell = (val: unknown) => `"${String(val ?? '').replace(/"/g, '""')}"`;
     const headers =
-      'Hạng,Họ và tên,Email,Lớp,Đề thi,Điểm tổng,Thang điểm đề,Tỷ lệ (%),Phần 1,Phần 2,Phần 3,Thời gian làm bài,Thời gian nộp bài,Vi phạm\n';
+      'Hạng,Họ và tên,Email,Lớp,Đề thi,Giáo viên,Điểm tổng,Thang điểm đề,Tỷ lệ (%),Phần 1,Phần 2,Phần 3,Thời gian làm bài,Thời gian nộp bài,Vi phạm\n';
     const rows = filteredSubmissions
       .map((sub, idx) => {
-        const cls = classrooms.find((c) => c.id === sub.classId)?.name || 'Tự luyện / Lớp đã xóa';
+        const clsObj = classrooms.find((c) => c.id === sub.classId);
+        const examObj = examsList.find((e) => e.id === sub.examId);
+        const cls = clsObj?.name || 'Tự luyện / Lớp đã xóa';
+        const rowTeacher = clsObj?.teacherName || examObj?.createdBy || teacherName || 'Giáo viên bộ môn';
         const subScale = getSubmissionScalePoints(sub, examsList);
         const pct = subScale > 0 ? ((sub.score / subScale) * 100).toFixed(1) : '0.0';
         const durationText = formatDurationSpent(sub.timeSpentSeconds);
         const submittedText = formatSubmissionDateTime(sub.submittedAt).full;
-        return `${idx + 1},"${sub.studentName}","${sub.studentEmail}","${cls}","${sub.examTitle}",${sub.score},${subScale},${pct}%,${sub.partScores.part1},${sub.partScores.part2},${sub.partScores.part3},"${durationText}","${submittedText}",${sub.infractionCount}`;
+        return [
+          idx + 1,
+          escapeCsvCell(sub.studentName),
+          escapeCsvCell(sub.studentEmail),
+          escapeCsvCell(cls),
+          escapeCsvCell(sub.examTitle),
+          escapeCsvCell(rowTeacher),
+          sub.score,
+          subScale,
+          `${pct}%`,
+          sub.partScores.part1,
+          sub.partScores.part2,
+          sub.partScores.part3,
+          escapeCsvCell(durationText),
+          escapeCsvCell(submittedText),
+          sub.infractionCount,
+        ].join(',');
       })
       .join('\n');
 
@@ -1897,6 +1919,7 @@ export const TeacherGradebookView: React.FC<TeacherGradebookViewProps> = ({
             examsList={examsList}
             submissions={filteredSubmissions}
             analytics={analytics}
+            teacherName={teacherName}
             initialStudentSubmission={pdfPreselectedStudent}
           />
         </Suspense>

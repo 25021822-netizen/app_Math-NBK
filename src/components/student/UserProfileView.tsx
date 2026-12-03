@@ -61,8 +61,8 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
 
   const [saveSuccessMessage, setSaveSuccessMessage] = useState<string | null>(null);
 
-  // Đổi mật khẩu
-  const [currentPasswordDisplay, setCurrentPasswordDisplay] = useState(userProfile.password || '');
+  // Trạng thái mật khẩu đã mã hóa (không đọc mật khẩu thô ở client)
+  const hasProtectedPassword = userProfile.hasPassword !== false;
 
   useEffect(() => {
     setName(userProfile.name);
@@ -80,7 +80,6 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
     setAvatarUrl(
       userProfile.avatar || `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(userProfile.name)}`
     );
-    setCurrentPasswordDisplay(userProfile.password || '');
   }, [userProfile]);
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -168,7 +167,6 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
     };
 
     onUpdateProfile(updatedUser);
-    setCurrentPasswordDisplay(trimmedNew);
     setPasswordSuccess(
       'Đổi mật khẩu thành công! Mật khẩu mới đã được cập nhật đồng bộ lên hệ thống Quản Trị Viên (Admin).'
     );
@@ -593,13 +591,14 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
           {/* Mật khẩu hiện tại (trạng thái) */}
           <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div>
-              <span className="text-slate-500 font-bold block text-[11px]">Trạng Thái Mật Khẩu Hiện Tại:</span>
+              <span className="text-slate-500 font-bold block text-[11px]">Trạng Thái Bảo Mật Mật Khẩu:</span>
               <span className="font-mono font-bold text-slate-800 text-xs">
-                {currentPasswordDisplay ? `•••••••• (${currentPasswordDisplay.length} ký tự)` : 'Đang hoạt động'}
+                {hasProtectedPassword ? 'Đã mã hóa bảo mật một chiều (scrypt + salt)' : 'Chưa thiết lập mật khẩu'}
               </span>
             </div>
-            <span className="text-[10px] text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-full font-bold self-start sm:self-auto">
-              ✓ Đã kích hoạt bảo mật
+            <span className="text-[11px] text-emerald-700 font-bold self-start sm:self-auto inline-flex items-center gap-1">
+              <CheckCircle2 size={13} />
+              <span>Bảo mật đã kích hoạt</span>
             </span>
           </div>
 

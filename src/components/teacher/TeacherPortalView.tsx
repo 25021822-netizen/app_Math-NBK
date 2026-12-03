@@ -1,5 +1,15 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Exam, Question, ExamPartType, Classroom, ScoreVisibilityMode, getExamScoreVisibilityLabel } from '../../types/math';
+import {
+  Exam,
+  Question,
+  ExamPartType,
+  Classroom,
+  ScoreVisibilityMode,
+  getExamScoreVisibilityLabel,
+  QuestionBankItem,
+  QuestionDifficulty,
+  InteractiveEmbedConfig,
+} from '../../types/math';
 import { MathView } from '../MathView';
 import { ExamImage } from '../common/ExamImage';
 import { ParsedExamSchema } from '../../lib/pdfParserSchema';
@@ -40,10 +50,15 @@ import {
   PenTool,
   ChevronDown,
   ChevronRight,
+  Database,
+  Shuffle,
 } from 'lucide-react';
 import { DeleteConfirmationModal } from '../common/DeleteConfirmationModal';
 import { parseExamFromLatexOrText } from '../../lib/latexExamParser';
 import { QuestionCropStudioView } from './QuestionCropStudioView';
+import { QuestionBankPanel } from './QuestionBankPanel';
+import { InteractiveEmbedPicker } from '../common/InteractiveEmbedModal';
+import { DIFFICULTY_META, TOPIC_SUGGESTIONS, shuffleExamVariant } from '../../lib/questionBankUtils';
 import { examNeedsImageCloudSync, persistExamImagesEverywhere } from '../../services/examImageService';
 
 interface TeacherPortalViewProps {
@@ -55,7 +70,7 @@ interface TeacherPortalViewProps {
   currentUserEmail?: string;
   examsList?: Exam[];
   onDeleteExam?: (examId: string) => void;
-  initialMode?: 'manual' | 'ai_pdf' | 'crop_studio' | 'manage_exams';
+  initialMode?: 'manual' | 'ai_pdf' | 'crop_studio' | 'manage_exams' | 'question_bank';
   onAssignExamToClasses?: (
     examId: string,
     targetClassIds: string[],
@@ -69,6 +84,9 @@ interface TeacherPortalViewProps {
   ) => void;
   onSaveSingleExam?: (updatedExam: Exam) => number | Promise<number> | void;
   onReviewExamInNotes?: (exam: Exam) => void;
+  questionBankItems?: QuestionBankItem[];
+  onSaveQuestionBankItems?: (items: QuestionBankItem[]) => Promise<boolean> | void;
+  onDeleteQuestionBankItem?: (itemId: string) => Promise<boolean> | void;
 }
 
 export const TeacherPortalView: React.FC<TeacherPortalViewProps> = ({
@@ -84,15 +102,25 @@ export const TeacherPortalView: React.FC<TeacherPortalViewProps> = ({
   onAssignExamToClasses,
   onSaveSingleExam,
   onReviewExamInNotes,
+  questionBankItems = [],
+  onSaveQuestionBankItems,
+  onDeleteQuestionBankItem,
 }) => {
-  // Chế độ: 'manual' (Tạo đề thủ công), 'ai_pdf' (AI Bóc Tách PDF), 'crop_studio' (Phòng cắt câu đề thi) hoặc 'manage_exams' (Quản lý kho đề thi)
-  const [creationMode, setCreationMode] = useState<'manual' | 'ai_pdf' | 'crop_studio' | 'manage_exams'>(initialMode || 'manual');
+  // Chế độ: 'manual' | 'ai_pdf' | 'crop_studio' | 'manage_exams' | 'question_bank'
+  const [creationMode, setCreationMode] = useState<'manual' | 'ai_pdf' | 'crop_studio' | 'manage_exams' | 'question_bank'>(
+    initialMode || 'manual'
+  );
 
   useEffect(() => {
     if (initialMode) {
       setCreationMode(initialMode);
     }
   }, [initialMode]);
+
+  // Modal trộn nhiều mã đề thi từ 1 đề gốc
+  const [examToShuffle, setExamToShuffle] = useState<Exam | null>(null);
+  const [shuffleCount, setShuffleCount] = useState<number>(4);
+  const [isShufflingVariants, setIsShufflingVariants] = useState<boolean>(false);
 
   // Modal xác nhận xóa đề thi vĩnh viễn kèm dữ liệu liên quan
   const [examToDelete, setExamToDelete] = useState<Exam | null>(null);
@@ -139,6 +167,12 @@ export const TeacherPortalView: React.FC<TeacherPortalViewProps> = ({
   const [manualYear, setManualYear] = useState<number>(new Date().getFullYear());
   const [manualDuration, setManualDuration] = useState<number>(90);
   const [manualCreatedBy, setManualCreatedBy] = useState(currentUserName || '');
+
+  useEffect(() => {
+    if (currentUserName && !editingExamMeta && !manualCreatedBy) {
+      setManualCreatedBy(currentUserName);
+    }
+  }, [currentUserName, editingExamMeta, manualCreatedBy]);
 
   // 1. Giới hạn số lượt làm bài (0 = Không giới hạn, 1 = Thi chính thức, 2, 3...)
   const [manualMaxAttempts, setManualMaxAttempts] = useState<number>(1);
@@ -202,6 +236,11 @@ export const TeacherPortalView: React.FC<TeacherPortalViewProps> = ({
 
   // State riêng cho Phần 3 (Trả lời ngắn <= 4 ký tự)
   const [modalShortAnswer, setModalShortAnswer] = useState('');
+
+  // Chủ đề, mức độ & mô phỏng 3D/Thí nghiệm đính kèm cho câu hỏi
+  const [modalTopic, setModalTopic] = useState('');
+  const [modalDifficulty, setModalDifficulty] = useState<QuestionDifficulty>('th');
+  const [modalInteractiveEmbed, setModalInteractiveEmbed] = useState<InteractiveEmbedConfig | undefined>(undefined);
 
   // Thông báo xuất bản & xóa
   const [publishSuccessMessage, setPublishSuccessMessage] = useState<string | null>(null);
@@ -655,6 +694,9 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
     setModalImageAttachment(null);
     setModalOptionsAttachmentUrl(null);
     setModalPdfName(null);
+    setModalTopic('');
+    setModalDifficulty('th');
+    setModalInteractiveEmbed(undefined);
 
     if (partType === 'part_1_mcq') {
       setModalPoints(0.25);
@@ -687,6 +729,9 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
     setModalImageAttachment(null);
     setModalOptionsAttachmentUrl(null);
     setModalPdfName(null);
+    setModalTopic('');
+    setModalDifficulty('th');
+    setModalInteractiveEmbed(undefined);
     if (modalPart === 'part_1_mcq') {
       setModalOptA('');
       setModalOptB('');
@@ -716,6 +761,9 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
     setModalImageAttachment(q.imageAttachment || q.pdfAttachmentUrl || null);
     setModalOptionsAttachmentUrl(q.optionsAttachmentUrl || null);
     setModalPdfName(q.pdfAttachmentName || null);
+    setModalTopic(q.topic || '');
+    setModalDifficulty(q.difficulty || 'th');
+    setModalInteractiveEmbed(q.interactiveEmbed);
 
     if (q.part === 'part_1_mcq') {
       setModalOptA(q.options.find((o) => o.key === 'A')?.text || '');
@@ -840,6 +888,9 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
         pdfAttachmentUrl: modalImageAttachment || existingQ?.pdfAttachmentUrl || existingQ?.imageAttachment || undefined,
         optionsAttachmentUrl: modalOptionsAttachmentUrl || existingQ?.optionsAttachmentUrl || undefined,
         pdfAttachmentName: modalPdfName || existingQ?.pdfAttachmentName || undefined,
+        topic: modalTopic.trim() || undefined,
+        difficulty: modalDifficulty,
+        interactiveEmbed: modalInteractiveEmbed,
       };
     } else if (modalPart === 'part_2_true_false') {
       if (!modalTfA.text.trim() && !modalTfB.text.trim() && !modalTfC.text.trim() && !modalTfD.text.trim() && !modalImageAttachment && !modalOptionsAttachmentUrl && !existingQ?.optionsAttachmentUrl) {
@@ -867,6 +918,9 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
         pdfAttachmentUrl: modalImageAttachment || existingQ?.pdfAttachmentUrl || existingQ?.imageAttachment || undefined,
         optionsAttachmentUrl: modalOptionsAttachmentUrl || existingQ?.optionsAttachmentUrl || undefined,
         pdfAttachmentName: modalPdfName || existingQ?.pdfAttachmentName || undefined,
+        topic: modalTopic.trim() || undefined,
+        difficulty: modalDifficulty,
+        interactiveEmbed: modalInteractiveEmbed,
       };
     } else {
       const sanitized = modalShortAnswer.trim().replace(/\s+/g, '');
@@ -891,6 +945,9 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
         pdfAttachmentUrl: modalImageAttachment || existingQ?.pdfAttachmentUrl || existingQ?.imageAttachment || undefined,
         optionsAttachmentUrl: modalOptionsAttachmentUrl || existingQ?.optionsAttachmentUrl || undefined,
         pdfAttachmentName: modalPdfName || existingQ?.pdfAttachmentName || undefined,
+        topic: modalTopic.trim() || undefined,
+        difficulty: modalDifficulty,
+        interactiveEmbed: modalInteractiveEmbed,
       };
     }
 
@@ -1180,7 +1237,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
       durationMinutes: safeManualDuration,
       totalPoints: calculatedTotalPoints,
       status: editingExamMeta?.status || 'approved',
-      createdBy: manualCreatedBy,
+      createdBy: manualCreatedBy.trim() || currentUserName || 'Giáo viên bộ môn',
       teacherId: editingExamMeta?.teacherId || currentUserId || undefined,
       createdById: editingExamMeta?.createdById || currentUserId || undefined,
       createdByEmail: editingExamMeta?.createdByEmail || currentUserEmail || undefined,
@@ -1292,6 +1349,15 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
           >
             <Layers size={15} />
             <span>Kho Đề Thi ({examsList.length})</span>
+          </button>
+          <button
+            onClick={() => setCreationMode('question_bank')}
+            className={`flex-1 md:flex-initial px-4 py-2 rounded-xl transition-all flex items-center justify-center gap-1.5 ${
+              creationMode === 'question_bank' ? 'bg-indigo-600 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Database size={15} />
+            <span>Ngân Hàng Câu Hỏi ({questionBankItems.length})</span>
           </button>
         </div>
       </div>
@@ -1811,6 +1877,17 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                         : 'Phần 3: Trả Lời Ngắn'}
                     </span>
                     <span className="text-slate-400 font-mono">({q.points} điểm)</span>
+                    {q.difficulty && (
+                      <span className={`px-2 py-0.5 rounded border text-[10px] font-bold ${DIFFICULTY_META[q.difficulty].colorClass}`}>
+                        {DIFFICULTY_META[q.difficulty].shortLabel}
+                      </span>
+                    )}
+                    {q.topic && (
+                      <span className="text-[11px] font-semibold text-slate-500">· {q.topic}</span>
+                    )}
+                    {q.interactiveEmbed && (
+                      <span className="text-[11px] font-bold text-indigo-600">· Mô phỏng: {q.interactiveEmbed.label}</span>
+                    )}
                   </div>
 
                   <div className="flex items-center gap-1">
@@ -2979,6 +3056,46 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
               </div>
             )}
 
+            {/* Phân loại chủ đề, mức độ & nhúng mô phỏng 3D / thí nghiệm */}
+            <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-3 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="font-bold text-slate-700">Chuyên đề / Chủ đề (Ngân hàng câu hỏi)</label>
+                  <input
+                    type="text"
+                    list="qb-topic-suggestions"
+                    value={modalTopic}
+                    onChange={(e) => setModalTopic(e.target.value)}
+                    placeholder="VD: Hàm số & Đạo hàm..."
+                    className="w-full h-9 px-3 rounded-xl border border-slate-300 bg-white text-xs"
+                  />
+                  <datalist id="qb-topic-suggestions">
+                    {TOPIC_SUGGESTIONS.map((t) => (
+                      <option key={t} value={t} />
+                    ))}
+                  </datalist>
+                </div>
+                <div className="space-y-1">
+                  <label className="font-bold text-slate-700">Mức độ nhận thức</label>
+                  <select
+                    value={modalDifficulty}
+                    onChange={(e) => setModalDifficulty(e.target.value as QuestionDifficulty)}
+                    className="w-full h-9 px-3 rounded-xl border border-slate-300 bg-white font-semibold text-xs"
+                  >
+                    <option value="nb">Nhận biết (NB)</option>
+                    <option value="th">Thông hiểu (TH)</option>
+                    <option value="vd">Vận dụng (VD)</option>
+                    <option value="vdc">Vận dụng cao (VDC)</option>
+                  </select>
+                </div>
+              </div>
+              <InteractiveEmbedPicker
+                value={modalInteractiveEmbed}
+                onChange={setModalInteractiveEmbed}
+                compact
+              />
+            </div>
+
             {/* Lời giải chi tiết */}
             <div className="space-y-1 text-xs">
               <label className="font-bold text-slate-700">Lời giải chi tiết</label>
@@ -3535,6 +3652,18 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                                       <Users size={14} />
                                       <span>Giao Cho Lớp</span>
                                     </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setExamToShuffle(exam);
+                                        setShuffleCount(4);
+                                      }}
+                                      className="px-3.5 py-2 rounded-xl bg-violet-600 hover:bg-violet-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs transition-colors"
+                                      title="Nhân bản và xáo trộn thứ tự câu hỏi/đáp án thành nhiều mã đề (101, 102...)"
+                                    >
+                                      <Shuffle size={14} />
+                                      <span>Trộn Mã Đề</span>
+                                    </button>
                                     {onPreviewExam && (
                                       <button
                                         type="button"
@@ -3568,6 +3697,37 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
             </div>
           </div>
         </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* MODE 5: NGÂN HÀNG CÂU HỎI & SINH ĐỀ TỰ ĐỘNG                              */}
+      {/* ========================================================================= */}
+      {creationMode === 'question_bank' && (
+        <QuestionBankPanel
+          questionBankItems={questionBankItems}
+          examsList={examsList}
+          currentUserId={currentUserId}
+          currentUserName={currentUserName}
+          currentUserEmail={currentUserEmail}
+          onSaveQuestionBankItems={onSaveQuestionBankItems}
+          onDeleteQuestionBankItem={onDeleteQuestionBankItem}
+          onPublishExamDirectly={onPublishExam}
+          onGenerateExamToEditor={(generatedExam, warning) => {
+            setEditingExamMeta(null);
+            setManualTitle(generatedExam.title);
+            setManualGrade(generatedExam.grade);
+            setManualYear(generatedExam.year);
+            setManualDuration(generatedExam.durationMinutes);
+            setManualCreatedBy(generatedExam.createdBy);
+            setManualQuestions(generatedExam.questions);
+            setManualValidationErrors([]);
+            setCreationMode('manual');
+            setPublishSuccessMessage(
+              `Đã sinh đề "${generatedExam.title}" (${generatedExam.questions.length} câu).${warning ? ` ${warning}` : ''} Vui lòng kiểm tra và lưu vào Kho Đề Thi.`
+            );
+            setTimeout(() => setPublishSuccessMessage(null), 6000);
+          }}
+        />
       )}
 
       {/* MODAL GIAO ĐỀ CHO CÁC NHÓM LỚP KHÁC NHAU */}
@@ -4529,6 +4689,103 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
           </div>
         );
       })()}
+
+      {/* MODAL TRỘN NHIỀU MÃ ĐỀ TỰ ĐỘNG */}
+      {examToShuffle && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-md w-full p-6 space-y-5 shadow-2xl border border-slate-200 animate-in zoom-in-95">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
+              <div>
+                <span className="text-[11px] font-black uppercase tracking-wider text-violet-600 block">
+                  Xáo Trộn Mã Đề Chuẩn BGD
+                </span>
+                <h3 className="font-extrabold text-base text-slate-900 mt-0.5">
+                  Trộn Nhiều Mã Đề Tự Động
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5 line-clamp-1">
+                  Đề gốc: <strong className="text-slate-800">{examToShuffle.title}</strong>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setExamToShuffle(null)}
+                className="p-1.5 rounded-xl hover:bg-slate-100 text-slate-400 hover:text-slate-600"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="space-y-3 text-xs">
+              <p className="text-slate-600 leading-relaxed">
+                Hệ thống sẽ giữ nguyên 3 phần thi, tự động xáo trộn thứ tự câu hỏi và đảo đáp án A/B/C/D (kèm cập nhật lại đáp án đúng và các ý Đúng/Sai a, b, c, d).
+              </p>
+
+              <div className="space-y-1">
+                <label className="font-bold text-slate-700 block">Số lượng mã đề cần tạo:</label>
+                <div className="grid grid-cols-3 gap-2">
+                  {[2, 4, 6].map((cnt) => (
+                    <button
+                      key={cnt}
+                      type="button"
+                      onClick={() => setShuffleCount(cnt)}
+                      className={`py-2.5 rounded-xl border font-bold text-xs transition-all cursor-pointer ${
+                        shuffleCount === cnt
+                          ? 'bg-violet-600 text-white border-violet-600 shadow-xs'
+                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      {cnt} mã đề ({101}–{100 + cnt})
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                disabled={isShufflingVariants}
+                onClick={() => setExamToShuffle(null)}
+                className="flex-1 py-2.5 rounded-xl border border-slate-300 text-xs font-bold text-slate-700 hover:bg-slate-50"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                disabled={isShufflingVariants || !onPublishExam}
+                onClick={async () => {
+                  if (!examToShuffle || !onPublishExam) return;
+                  setIsShufflingVariants(true);
+                  try {
+                    const codes: string[] = [];
+                    for (let i = 1; i <= shuffleCount; i++) {
+                      const code = String(100 + i);
+                      codes.push(code);
+                      const variant = shuffleExamVariant(examToShuffle, code, {
+                        id: currentUserId,
+                        name: currentUserName,
+                        email: currentUserEmail,
+                      });
+                      await onPublishExam(variant);
+                    }
+                    setPublishSuccessMessage(
+                      `Đã trộn và lưu thành công ${shuffleCount} mã đề (${codes.join(', ')}) từ đề "${examToShuffle.title}" vào Kho Đề Thi!`
+                    );
+                    setTimeout(() => setPublishSuccessMessage(null), 6000);
+                    setExamToShuffle(null);
+                  } finally {
+                    setIsShufflingVariants(false);
+                  }
+                }}
+                className="flex-1 py-2.5 rounded-xl bg-violet-600 hover:bg-violet-700 disabled:opacity-50 text-white font-bold text-xs shadow-xs flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Shuffle size={14} />
+                <span>{isShufflingVariants ? 'Đang trộn đề...' : `Tạo ${shuffleCount} Mã Đề`}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* MODAL HỎI LẠI KHI XÓA ĐỀ THI VÀ TOÀN BỘ DỮ LIỆU LIÊN QUAN */}
       <DeleteConfirmationModal

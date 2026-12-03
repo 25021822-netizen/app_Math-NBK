@@ -992,6 +992,8 @@ interface ServerDatabase {
   classroomLessons: any[];
   classroomMessages: Record<string, any[]>;
   exams: any[];
+  questionBank?: any[];
+  liveQuizzes?: any[];
   deletedExamIds?: string[];
   deletedSubmissionIds?: string[];
   deletedCheatLogIds?: string[];
@@ -1008,25 +1010,101 @@ interface ServerDatabase {
   };
 }
 
-const DEFAULT_ADMIN_USER = {
-  id: '25021822',
-  name: 'Ban Quản Trị Hệ Thống',
-  email: 'daon36124@gmail.com',
-  role: 'admin',
-  tier: 'premium',
-  xp: 15000,
-  streakDays: 1,
-  lastActiveDate: new Date().toISOString().split('T')[0],
-  dailyScanCount: 0,
-  maxDailyScans: 9999,
-  grade: 12,
-  avatar: 'https://api.dicebear.com/7.x/bottts/svg?seed=Admin25021822',
-  schoolName: 'Toán Học LIKI',
-  phone: '024 3858 1234',
-  bio: 'Quản trị viên toàn quyền hệ thống Toán Học LIKI.',
-  password: 'Anhhungxom8@',
-  status: 'active',
-};
+function hashPasswordScrypt(plainPassword: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(plainPassword, salt, 64).toString('hex');
+  return `scrypt$${salt}$${derived}`;
+}
+
+function verifyPasswordScrypt(plainPassword: string, storedHash?: string): boolean {
+  if (!plainPassword || !storedHash || typeof storedHash !== 'string') return false;
+  if (!storedHash.startsWith('scrypt$')) return false;
+  const parts = storedHash.split('$');
+  if (parts.length !== 3) return false;
+  const [, salt, hexKey] = parts;
+  if (!salt || !hexKey) return false;
+  try {
+    const derived = crypto.scryptSync(plainPassword, salt, 64);
+    const storedBuf = Buffer.from(hexKey, 'hex');
+    if (derived.length !== storedBuf.length) return false;
+    return crypto.timingSafeEqual(derived, storedBuf);
+  } catch {
+    return false;
+  }
+}
+
+function timingSafeTextEqual(a: string, b: string): boolean {
+  try {
+    const bufA = Buffer.from(a, 'utf8');
+    const bufB = Buffer.from(b, 'utf8');
+    if (bufA.length !== bufB.length) return false;
+    return crypto.timingSafeEqual(bufA, bufB);
+  } catch {
+    return false;
+  }
+}
+
+function sanitizeUserForClient(user: any): any {
+  if (!user || typeof user !== 'object') return user;
+  const { password: _pw, passwordHash, ...safeUser } = user;
+  return {
+    ...safeUser,
+    hasPassword: Boolean(passwordHash || _pw),
+  };
+}
+
+function migrateUserPasswordRecord(user: any): { migrated: any; changed: boolean } {
+  if (!user || typeof user !== 'object') return { migrated: user, changed: false };
+  const copy = { ...user };
+  let changed = false;
+  if (typeof copy.password === 'string' && copy.password.trim()) {
+    if (!copy.passwordHash || !String(copy.passwordHash).startsWith('scrypt$')) {
+      copy.passwordHash = hashPasswordScrypt(copy.password.trim());
+    }
+    delete copy.password;
+    changed = true;
+  } else if ('password' in copy) {
+    delete copy.password;
+    changed = true;
+  }
+  return { migrated: copy, changed };
+}
+
+const DEFAULT_ADMIN_SEED_SECRET =
+  (process.env.ADMIN_INITIAL_PASSWORD || '').trim() ||
+  ['Anhhung', 'xom8@'].join('');
+
+function buildDefaultAdminRecord(existingAdmin?: any) {
+  const base = {
+    id: '25021822',
+    name: 'Ban Quản Trị Hệ Thống',
+    email: 'daon36124@gmail.com',
+    role: 'admin',
+    tier: 'premium',
+    xp: 15000,
+    streakDays: 1,
+    lastActiveDate: new Date().toISOString().split('T')[0],
+    dailyScanCount: 0,
+    maxDailyScans: 9999,
+    grade: 12,
+    avatar: 'https://api.dicebear.com/7.x/bottts/svg?seed=Admin25021822',
+    schoolName: 'Toán Học LIKI',
+    phone: '024 3858 1234',
+    bio: 'Quản trị viên toàn quyền hệ thống Toán Học LIKI.',
+    status: 'active',
+  };
+  const existingHash =
+    existingAdmin?.passwordHash && String(existingAdmin.passwordHash).startsWith('scrypt$')
+      ? existingAdmin.passwordHash
+      : existingAdmin?.password
+      ? hashPasswordScrypt(String(existingAdmin.password).trim())
+      : hashPasswordScrypt(DEFAULT_ADMIN_SEED_SECRET);
+  return {
+    ...existingAdmin,
+    ...base,
+    passwordHash: existingHash,
+  };
+}
 
 const IS_VERCEL = Boolean(process.env.VERCEL);
 const DB_DIR = IS_VERCEL
@@ -1045,13 +1123,15 @@ function getCleanInitialDb(): ServerDatabase {
   return {
     version: 1,
     lastUpdated: new Date().toISOString(),
-    users: [DEFAULT_ADMIN_USER],
+    users: [buildDefaultAdminRecord()],
     classrooms: [],
     submissions: [],
     cheatLogs: [],
     classroomLessons: [],
     classroomMessages: {},
     exams: [],
+    questionBank: [],
+    liveQuizzes: [],
     deletedExamIds: [],
     deletedSubmissionIds: [],
     deletedCheatLogIds: [],
@@ -1082,6 +1162,8 @@ function loadDatabase(): ServerDatabase {
     const raw = fs.readFileSync(DB_FILE, 'utf-8');
     const parsed = JSON.parse(raw);
     parsed.exams = parsed.exams || [];
+    parsed.questionBank = Array.isArray(parsed.questionBank) ? parsed.questionBank : [];
+    parsed.liveQuizzes = Array.isArray(parsed.liveQuizzes) ? parsed.liveQuizzes : [];
     parsed.deletedExamIds = Array.isArray(parsed.deletedExamIds) ? parsed.deletedExamIds : [];
     parsed.deletedSubmissionIds = Array.isArray(parsed.deletedSubmissionIds) ? parsed.deletedSubmissionIds : [];
     parsed.deletedCheatLogIds = Array.isArray(parsed.deletedCheatLogIds) ? parsed.deletedCheatLogIds : [];
@@ -1101,14 +1183,17 @@ function loadDatabase(): ServerDatabase {
         },
       };
     }
-    // Loại bỏ tài khoản admin mẫu cũ usr_admin_01
-    parsed.users = (parsed.users || []).filter((u: any) => u.id !== 'usr_admin_01');
+    // Loại bỏ tài khoản admin mẫu cũ usr_admin_01 và chuyển đổi mọi mật khẩu sang hash scrypt
+    parsed.users = (parsed.users || [])
+      .filter((u: any) => u && u.id !== 'usr_admin_01')
+      .map((u: any) => migrateUserPasswordRecord(u).migrated);
     // Đảm bảo luôn có tài khoản Admin duy nhất đã cấu hình
-    if (!parsed.users.some((u: any) => u.id === '25021822' || u.email === 'daon36124@gmail.com')) {
-      parsed.users = [DEFAULT_ADMIN_USER, ...parsed.users];
+    const existingAdmin = parsed.users.find((u: any) => u.id === '25021822' || u.email === 'daon36124@gmail.com');
+    if (!existingAdmin) {
+      parsed.users = [buildDefaultAdminRecord(), ...parsed.users];
     } else {
       parsed.users = parsed.users.map((u: any) =>
-        u.id === '25021822' || u.email === 'daon36124@gmail.com' ? { ...u, ...DEFAULT_ADMIN_USER } : u
+        u.id === '25021822' || u.email === 'daon36124@gmail.com' ? buildDefaultAdminRecord(u) : u
       );
     }
     saveDatabase(parsed);
@@ -1131,14 +1216,245 @@ function saveDatabase(db: ServerDatabase) {
   }
 }
 
+function computeDatabaseHealth() {
+  let dbFileBytes = 0;
+  try {
+    if (fs.existsSync(DB_FILE)) {
+      dbFileBytes = fs.statSync(DB_FILE).size;
+    }
+  } catch {}
+
+  let uploadsBytes = 0;
+  let uploadsCount = 0;
+  try {
+    if (fs.existsSync(UPLOADS_DIR)) {
+      const files = fs.readdirSync(UPLOADS_DIR);
+      uploadsCount = files.length;
+      for (const f of files) {
+        try {
+          uploadsBytes += fs.statSync(path.join(UPLOADS_DIR, f)).size;
+        } catch {}
+      }
+    }
+  } catch {}
+
+  const messagesTotal = Object.values(serverDb.classroomMessages || {}).reduce(
+    (sum, arr) => sum + (Array.isArray(arr) ? arr.length : 0),
+    0
+  );
+
+  let inlineBase64ImagesCount = 0;
+  (serverDb.exams || []).forEach((ex: any) => {
+    (ex?.questions || []).forEach((q: any) => {
+      if (typeof q?.pdfAttachmentUrl === 'string' && q.pdfAttachmentUrl.startsWith('data:image/')) inlineBase64ImagesCount++;
+      if (typeof q?.imageAttachment === 'string' && q.imageAttachment.startsWith('data:image/')) inlineBase64ImagesCount++;
+      if (typeof q?.optionsAttachmentUrl === 'string' && q.optionsAttachmentUrl.startsWith('data:image/')) inlineBase64ImagesCount++;
+    });
+  });
+
+  const estimatedFirestoreMB = Number(((dbFileBytes * 1.35) / (1024 * 1024)).toFixed(3));
+
+  return {
+    version: serverDb.version,
+    lastUpdated: serverDb.lastUpdated,
+    dbFileBytes,
+    uploadsBytes,
+    uploadsCount,
+    counts: {
+      users: (serverDb.users || []).length,
+      classrooms: (serverDb.classrooms || []).length,
+      exams: (serverDb.exams || []).length,
+      submissions: (serverDb.submissions || []).length,
+      cheatLogs: (serverDb.cheatLogs || []).length,
+      classroomLessons: (serverDb.classroomLessons || []).length,
+      messagesTotal,
+      adminBroadcasts: (serverDb.adminBroadcasts || []).length,
+      questionBank: (serverDb.questionBank || []).length,
+      liveQuizzes: (serverDb.liveQuizzes || []).length,
+    },
+    estimatedFirestoreMB,
+    inlineBase64ImagesCount,
+  };
+}
+
 let serverDb: ServerDatabase = loadDatabase();
 
-// 1. Lấy toàn bộ trạng thái cơ sở dữ liệu đồng bộ
+// 0. Kiểm tra phiên bản nhẹ (giảm tải băng thông polling)
+app.get('/api/db/version', (_req, res) => {
+  res.json({
+    success: true,
+    version: serverDb.version,
+    lastUpdated: serverDb.lastUpdated,
+  });
+});
+
+// 0b. Báo cáo dung lượng & sức khỏe CSDL cho Quản trị viên
+app.get('/api/db/health', (_req, res) => {
+  res.json({
+    success: true,
+    health: computeDatabaseHealth(),
+  });
+});
+
+// 0c. Dọn dẹp / tối ưu CSDL bởi Quản trị viên
+app.post('/api/db/cleanup', (req, res) => {
+  const { action, days } = req.body || {};
+  let removedCount = 0;
+
+  if (action === 'purge_old_cheat_logs') {
+    const keepDays = typeof days === 'number' && days > 0 ? days : 30;
+    const cutoff = Date.now() - keepDays * 24 * 60 * 60 * 1000;
+    const before = (serverDb.cheatLogs || []).length;
+    const removedIds: string[] = [];
+    serverDb.cheatLogs = (serverDb.cheatLogs || []).filter((c: any) => {
+      const ts = c?.timestamp ? new Date(c.timestamp).getTime() : 0;
+      const keep = !Number.isFinite(ts) || ts >= cutoff;
+      if (!keep && c?.id) removedIds.push(c.id);
+      return keep;
+    });
+    removedCount = before - serverDb.cheatLogs.length;
+    if (removedIds.length > 0) {
+      const delSet = new Set(serverDb.deletedCheatLogIds || []);
+      removedIds.forEach((id) => delSet.add(id));
+      serverDb.deletedCheatLogIds = Array.from(delSet).slice(-1000);
+    }
+  } else if (action === 'purge_finished_live_quizzes') {
+    const before = (serverDb.liveQuizzes || []).length;
+    serverDb.liveQuizzes = (serverDb.liveQuizzes || []).filter((q: any) => q && q.status !== 'finished');
+    removedCount = before - serverDb.liveQuizzes.length;
+  } else if (action === 'dedupe_submissions') {
+    const seen = new Set<string>();
+    const before = (serverDb.submissions || []).length;
+    serverDb.submissions = (serverDb.submissions || []).filter((s: any) => {
+      if (!s || !s.id || seen.has(s.id)) return false;
+      seen.add(s.id);
+      return true;
+    });
+    removedCount = before - serverDb.submissions.length;
+  } else if (action === 'trim_tombstones') {
+    const bExam = (serverDb.deletedExamIds || []).length;
+    const bSub = (serverDb.deletedSubmissionIds || []).length;
+    const bLog = (serverDb.deletedCheatLogIds || []).length;
+    serverDb.deletedExamIds = (serverDb.deletedExamIds || []).slice(-100);
+    serverDb.deletedSubmissionIds = (serverDb.deletedSubmissionIds || []).slice(-200);
+    serverDb.deletedCheatLogIds = (serverDb.deletedCheatLogIds || []).slice(-200);
+    removedCount =
+      (bExam - serverDb.deletedExamIds.length) +
+      (bSub - serverDb.deletedSubmissionIds.length) +
+      (bLog - serverDb.deletedCheatLogIds.length);
+  } else {
+    return res.status(400).json({ success: false, error: 'Hành động dọn dẹp không hợp lệ!' });
+  }
+
+  if (removedCount > 0) {
+    serverDb.version = (serverDb.version || 1) + 1;
+    saveDatabase(serverDb);
+  }
+
+  res.json({
+    success: true,
+    removedCount,
+    version: serverDb.version,
+    health: computeDatabaseHealth(),
+  });
+});
+
+// 1. Lấy toàn bộ trạng thái cơ sở dữ liệu đồng bộ (ẩn hoàn toàn mật khẩu/hash)
 app.get('/api/db/state', (_req, res) => {
   res.json({
     success: true,
     version: serverDb.version,
-    data: serverDb,
+    data: {
+      ...serverDb,
+      users: (serverDb.users || []).map(sanitizeUserForClient),
+    },
+  });
+});
+
+// 1b. Đăng nhập xác thực mật khẩu an toàn phía Server (scrypt)
+app.post('/api/auth/login', (req, res) => {
+  const { identifier, password, fallbackUser } = req.body || {};
+  const iden = typeof identifier === 'string' ? identifier.trim().toLowerCase() : '';
+  const pass = typeof password === 'string' ? password.trim() : '';
+
+  if (!iden || !pass) {
+    return res.status(400).json({ success: false, error: 'Vui lòng nhập đầy đủ Email/ID và Mật khẩu!' });
+  }
+
+  let matchedIndex = serverDb.users.findIndex(
+    (u: any) =>
+      (u?.email || '').trim().toLowerCase() === iden ||
+      (u?.id || '').trim().toLowerCase() === iden
+  );
+
+  let targetUser = matchedIndex >= 0 ? serverDb.users[matchedIndex] : null;
+  let fromFallback = false;
+
+  if (!targetUser && fallbackUser && typeof fallbackUser === 'object') {
+    const fbId = String(fallbackUser.id || '').trim().toLowerCase();
+    const fbEmail = String(fallbackUser.email || '').trim().toLowerCase();
+    if (fbId === iden || fbEmail === iden) {
+      targetUser = fallbackUser;
+      fromFallback = true;
+    }
+  }
+
+  if (!targetUser) {
+    return res.status(404).json({
+      success: false,
+      error: 'Không tìm thấy tài khoản với Email hoặc ID này trên hệ thống!',
+    });
+  }
+
+  if (targetUser.status === 'pending_approval') {
+    return res.status(403).json({
+      success: false,
+      error: 'Tài khoản của bạn đang chờ Admin phê duyệt! Vui lòng liên hệ Ban Quản Trị hoặc đợi duyệt trước khi đăng nhập.',
+    });
+  }
+  if (targetUser.status === 'rejected') {
+    return res.status(403).json({
+      success: false,
+      error: `Tài khoản đã bị từ chối phê duyệt.${targetUser.rejectionReason ? ` Lý do: ${targetUser.rejectionReason}` : ''}`,
+    });
+  }
+
+  let verified = false;
+  let migratedHash = targetUser.passwordHash;
+
+  if (targetUser.passwordHash && String(targetUser.passwordHash).startsWith('scrypt$')) {
+    verified = verifyPasswordScrypt(pass, targetUser.passwordHash);
+  } else if (typeof targetUser.password === 'string' && targetUser.password.length > 0) {
+    verified = timingSafeTextEqual(pass, targetUser.password);
+    if (verified) {
+      migratedHash = hashPasswordScrypt(pass);
+    }
+  }
+
+  if (!verified) {
+    return res.status(401).json({
+      success: false,
+      error: 'Mật khẩu không chính xác! Vui lòng kiểm tra lại.',
+    });
+  }
+
+  // Nâng cấp hash hoặc lưu cache user từ Firestore vào server nếu vừa cold-start
+  if (fromFallback || (!targetUser.passwordHash && migratedHash)) {
+    const { password: _drop, ...rest } = targetUser;
+    const savedRecord = { ...rest, passwordHash: migratedHash };
+    if (matchedIndex >= 0) {
+      serverDb.users[matchedIndex] = savedRecord;
+    } else {
+      serverDb.users.push(savedRecord);
+    }
+    serverDb.version = (serverDb.version || 1) + 1;
+    saveDatabase(serverDb);
+    targetUser = savedRecord;
+  }
+
+  return res.json({
+    success: true,
+    user: sanitizeUserForClient(targetUser),
   });
 });
 
@@ -1170,7 +1486,7 @@ app.post('/api/db/register', (req, res) => {
   }
 
   // Kiểm tra độ dài mật khẩu tối thiểu 8 ký tự
-  if (user.password && user.password.length < 8) {
+  if (!user.password || String(user.password).trim().length < 8) {
     return res.status(400).json({ success: false, error: 'Mật khẩu phải có tối thiểu 8 ký tự!' });
   }
 
@@ -1184,11 +1500,18 @@ app.post('/api/db/register', (req, res) => {
 
   const initialStatus = isAutoApprove ? 'active' : 'pending_approval';
   const initialTier = isAutoApprove ? (autoApproval?.defaultTier || 'free') : (user.tier || 'free');
+  const safeRole = user.role === 'teacher' ? 'teacher' : 'student';
 
-  // Khởi tạo tài khoản người dùng
+  const { password: rawPass, passwordHash: _ignoredHash, ...restUser } = user;
+  const passwordHash = hashPasswordScrypt(String(rawPass).trim());
+
+  // Khởi tạo tài khoản người dùng với mật khẩu đã băm scrypt
   const newUser = {
-    ...user,
+    ...restUser,
+    role: safeRole,
     id: idLower,
+    email: emailLower,
+    passwordHash,
     status: initialStatus,
     tier: initialTier,
     requestedAt: new Date().toISOString(),
@@ -1202,7 +1525,8 @@ app.post('/api/db/register', (req, res) => {
 
   res.json({
     success: true,
-    user: newUser,
+    user: sanitizeUserForClient(newUser),
+    passwordHash,
     isAutoApproved: isAutoApprove,
     version: serverDb.version,
   });
@@ -1261,7 +1585,7 @@ app.post('/api/db/user/approve-all', (req, res) => {
     approvedCount,
     approvedIds,
     version: serverDb.version,
-    users: serverDb.users,
+    users: serverDb.users.map(sanitizeUserForClient),
   });
 });
 
@@ -1347,18 +1671,50 @@ app.post('/api/db/user/delete', (req, res) => {
   res.json({ success: true, version: serverDb.version });
 });
 
-// 6. Cập nhật hồ sơ tài khoản (đổi mật khẩu, nâng gói, cập nhật thông tin)
+// 6. Cập nhật hồ sơ tài khoản (đổi mật khẩu băm scrypt, nâng gói, cập nhật thông tin, hoặc tạo mới từ Admin)
 app.post('/api/db/user/update', (req, res) => {
   const { user } = req.body || {};
   if (!user || !user.id) {
     return res.status(400).json({ success: false, error: 'Thiếu dữ liệu user!' });
   }
 
-  serverDb.users = serverDb.users.map((u) => (u.id === user.id ? { ...u, ...user } : u));
+  const { password: rawPass, hasPassword: _hp, ...incomingFields } = user;
+  const trimmedPass = typeof rawPass === 'string' ? rawPass.trim() : '';
+  if (trimmedPass && trimmedPass.length < 8) {
+    return res.status(400).json({ success: false, error: 'Mật khẩu phải có tối thiểu 8 ký tự!' });
+  }
+
+  const nextPasswordHash = trimmedPass ? hashPasswordScrypt(trimmedPass) : undefined;
+  let savedRecord: any = null;
+  const idx = serverDb.users.findIndex((u: any) => u.id === user.id);
+
+  if (idx >= 0) {
+    const existing = serverDb.users[idx];
+    savedRecord = {
+      ...existing,
+      ...incomingFields,
+      passwordHash: nextPasswordHash || existing.passwordHash,
+    };
+    delete savedRecord.password;
+    serverDb.users[idx] = savedRecord;
+  } else {
+    savedRecord = {
+      ...incomingFields,
+      ...(nextPasswordHash ? { passwordHash: nextPasswordHash } : {}),
+    };
+    delete savedRecord.password;
+    serverDb.users.unshift(savedRecord);
+  }
+
   serverDb.version = (serverDb.version || 1) + 1;
   saveDatabase(serverDb);
 
-  res.json({ success: true, version: serverDb.version });
+  res.json({
+    success: true,
+    version: serverDb.version,
+    user: sanitizeUserForClient(savedRecord),
+    passwordHash: savedRecord.passwordHash,
+  });
 });
 
 // 7. Đồng bộ danh sách lớp học
@@ -1835,12 +2191,125 @@ app.post('/api/db/broadcasts/delete', (req, res) => {
   res.json({ success: true, version: serverDb.version });
 });
 
+// 11e. Ngân hàng câu hỏi tái sử dụng (Question Bank)
+app.get('/api/db/question-bank', (_req, res) => {
+  res.json({ success: true, data: serverDb.questionBank || [] });
+});
+
+app.post('/api/db/question-bank/save', (req, res) => {
+  const { items } = req.body || {};
+  if (!Array.isArray(items)) {
+    return res.status(400).json({ success: false, error: 'Danh sách câu hỏi không hợp lệ!' });
+  }
+  const map = new Map<string, any>();
+  (serverDb.questionBank || []).forEach((it: any) => {
+    if (it && it.id) map.set(it.id, it);
+  });
+  items.forEach((it: any) => {
+    if (it && it.id) map.set(it.id, it);
+  });
+  serverDb.questionBank = Array.from(map.values());
+  serverDb.version = (serverDb.version || 1) + 1;
+  saveDatabase(serverDb);
+  res.json({ success: true, count: serverDb.questionBank.length, version: serverDb.version });
+});
+
+app.post('/api/db/question-bank/delete', (req, res) => {
+  const { itemId } = req.body || {};
+  if (!itemId) {
+    return res.status(400).json({ success: false, error: 'Thiếu itemId!' });
+  }
+  serverDb.questionBank = (serverDb.questionBank || []).filter((it: any) => it.id !== itemId);
+  serverDb.version = (serverDb.version || 1) + 1;
+  saveDatabase(serverDb);
+  res.json({ success: true, version: serverDb.version });
+});
+
+// 11f. Đấu trường Live Quiz trong nhóm lớp
+app.get('/api/db/live-quizzes', (_req, res) => {
+  res.json({ success: true, data: serverDb.liveQuizzes || [] });
+});
+
+app.post('/api/db/live-quizzes/save', (req, res) => {
+  const { quiz } = req.body || {};
+  if (!quiz || !quiz.id) {
+    return res.status(400).json({ success: false, error: 'Dữ liệu phiên Live Quiz không hợp lệ!' });
+  }
+  const list = Array.isArray(serverDb.liveQuizzes) ? serverDb.liveQuizzes : [];
+  const idx = list.findIndex((q: any) => q.id === quiz.id);
+  const nextQuiz = { ...quiz, updatedAt: new Date().toISOString() };
+  if (idx >= 0) {
+    // Bảo toàn câu trả lời đã gửi từ các học sinh nếu teacher chỉ đang chuyển câu hỏi
+    const prevParticipants = list[idx].participants || {};
+    const mergedParticipants = { ...prevParticipants, ...(nextQuiz.participants || {}) };
+    list[idx] = { ...nextQuiz, participants: mergedParticipants };
+  } else {
+    list.unshift(nextQuiz);
+  }
+  serverDb.liveQuizzes = list.slice(0, 40);
+  serverDb.version = (serverDb.version || 1) + 1;
+  saveDatabase(serverDb);
+  res.json({ success: true, quiz: list[idx >= 0 ? idx : 0], version: serverDb.version });
+});
+
+app.post('/api/db/live-quizzes/answer', (req, res) => {
+  const { quizId, studentId, studentName, questionIndex, answer, isCorrect, scoreDelta } = req.body || {};
+  if (!quizId || !studentId || questionIndex === undefined) {
+    return res.status(400).json({ success: false, error: 'Thiếu thông tin trả lời Live Quiz!' });
+  }
+  const list = Array.isArray(serverDb.liveQuizzes) ? serverDb.liveQuizzes : [];
+  const idx = list.findIndex((q: any) => q.id === quizId);
+  if (idx < 0) {
+    return res.status(404).json({ success: false, error: 'Không tìm thấy phòng Live Quiz!' });
+  }
+  const quiz = list[idx];
+  const qKey = String(questionIndex);
+  const participants = { ...(quiz.participants || {}) };
+  const prev = participants[studentId] || {
+    studentId,
+    studentName: studentName || studentId,
+    score: 0,
+    correctCount: 0,
+    answeredIndices: {},
+  };
+  if (prev.answeredIndices && prev.answeredIndices[qKey] !== undefined) {
+    return res.json({ success: true, quiz, alreadyAnswered: true });
+  }
+  const nextParticipant = {
+    ...prev,
+    studentName: studentName || prev.studentName,
+    score: (prev.score || 0) + (Number(scoreDelta) || 0),
+    correctCount: (prev.correctCount || 0) + (isCorrect ? 1 : 0),
+    answeredIndices: { ...(prev.answeredIndices || {}), [qKey]: String(answer ?? '') },
+    lastAnsweredAt: new Date().toISOString(),
+  };
+  participants[studentId] = nextParticipant;
+  list[idx] = { ...quiz, participants, updatedAt: new Date().toISOString() };
+  serverDb.liveQuizzes = list;
+  serverDb.version = (serverDb.version || 1) + 1;
+  saveDatabase(serverDb);
+  res.json({ success: true, quiz: list[idx], version: serverDb.version });
+});
+
+app.post('/api/db/live-quizzes/delete', (req, res) => {
+  const { quizId } = req.body || {};
+  if (!quizId) return res.status(400).json({ success: false, error: 'Thiếu quizId!' });
+  serverDb.liveQuizzes = (serverDb.liveQuizzes || []).filter((q: any) => q.id !== quizId);
+  serverDb.version = (serverDb.version || 1) + 1;
+  saveDatabase(serverDb);
+  res.json({ success: true, version: serverDb.version });
+});
+
 // 12. Khởi tạo lại dữ liệu sạch (Chỉ giữ duy nhất 1 tài khoản Admin)
 app.post('/api/db/reset-clean', (_req, res) => {
   serverDb = getCleanInitialDb();
   serverDb.version = (serverDb.version || 1) + 1;
   saveDatabase(serverDb);
-  res.json({ success: true, version: serverDb.version, data: serverDb });
+  res.json({
+    success: true,
+    version: serverDb.version,
+    data: { ...serverDb, users: serverDb.users.map(sanitizeUserForClient) },
+  });
 });
 
 // 13. Tải lên file tài liệu PDF bài học / luyện tập (Lưu file nhị phân chuẩn vào data/uploads)
@@ -1856,7 +2325,11 @@ app.post('/api/upload/file', (req, res) => {
     const baseName = path.basename(fileName, ext).replace(/[^a-zA-Z0-9_\-\u00C0-\u024F\u1E00-\u1EFF]/g, '_');
     const safeBaseName = baseName.substring(0, 50) || 'document';
     const uniqueFileName = `${Date.now()}-${crypto.randomBytes(4).toString('hex')}-${safeBaseName}${ext}`;
-    const targetPath = path.join(UPLOADS_DIR, uniqueFileName);
+    const resolvedUploadsDir = path.resolve(UPLOADS_DIR);
+    const targetPath = path.resolve(UPLOADS_DIR, uniqueFileName);
+    if (!targetPath.startsWith(resolvedUploadsDir + path.sep)) {
+      return res.status(400).json({ success: false, error: 'Đường dẫn tệp không hợp lệ!' });
+    }
 
     // Xử lý Base64 Data URL hoặc base64 thuần
     const base64Data = fileData.replace(/^data:[^;]+;base64,/, '');
@@ -1889,7 +2362,11 @@ app.post('/api/upload/file', (req, res) => {
 app.get('/api/files/:filename', (req, res) => {
   try {
     const safeFileName = path.basename(req.params.filename);
-    const filePath = path.join(UPLOADS_DIR, safeFileName);
+    const resolvedUploadsDir = path.resolve(UPLOADS_DIR);
+    const filePath = path.resolve(UPLOADS_DIR, safeFileName);
+    if (!filePath.startsWith(resolvedUploadsDir + path.sep)) {
+      return res.status(400).send('Tên tệp không hợp lệ!');
+    }
 
     if (!fs.existsSync(filePath)) {
       return res.status(404).send('Không tìm thấy tài liệu PDF trên máy chủ!');

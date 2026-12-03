@@ -630,7 +630,8 @@ export function computeExamQuestionStats(
               return;
             }
             optionCounts.set(clean, (optionCounts.get(clean) || 0) + 1);
-            if (clean === q.correctAnswer) {
+            const expectedMcq = String(q.correctAnswer || '').trim().toUpperCase();
+            if (clean === expectedMcq) {
               correctCount += 1;
             } else {
               wrongCount += 1;
@@ -643,7 +644,7 @@ export function computeExamQuestionStats(
               label: optKey,
               count,
               percent: totalSubs > 0 ? Number(((count / totalSubs) * 100).toFixed(1)) : 0,
-              isCorrect: optKey === q.correctAnswer,
+              isCorrect: optKey === String(q.correctAnswer || '').trim().toUpperCase(),
             })
           );
 
@@ -856,11 +857,28 @@ export function computeExamQuestionStats(
           const buckets = new Map<string, number>();
           let unansweredCount = 0;
 
+          const isPart2Group = examSubs.some((sub) =>
+            (['a', 'b', 'c', 'd'] as const).some(
+              (sk) => sub.answers?.[`${baseKey}_${sk}`] !== undefined
+            )
+          );
+
           examSubs.forEach((sub) => {
-            const raw = sub.answers?.[baseKey];
-            const val = raw !== undefined && raw !== null ? String(raw).trim() : '';
-            if (!val) unansweredCount += 1;
-            else buckets.set(val, (buckets.get(val) || 0) + 1);
+            if (isPart2Group) {
+              const tfSummary = (['a', 'b', 'c', 'd'] as const)
+                .map((sk) => `${sk}:${formatTFStatVal(sub.answers?.[`${baseKey}_${sk}`])}`)
+                .join(' ');
+              const hasAny = (['a', 'b', 'c', 'd'] as const).some(
+                (sk) => formatTFStatVal(sub.answers?.[`${baseKey}_${sk}`]) !== '—'
+              );
+              if (!hasAny) unansweredCount += 1;
+              else buckets.set(tfSummary, (buckets.get(tfSummary) || 0) + 1);
+            } else {
+              const raw = sub.answers?.[baseKey];
+              const val = raw !== undefined && raw !== null ? String(raw).trim() : '';
+              if (!val) unansweredCount += 1;
+              else buckets.set(val, (buckets.get(val) || 0) + 1);
+            }
           });
 
           const optionStats: QuestionOptionStat[] = Array.from(buckets.entries())
@@ -876,8 +894,8 @@ export function computeExamQuestionStats(
           return {
             questionId: baseKey,
             questionNumber: qNum,
-            part: 'unknown' as const,
-            partLabel: 'Câu hỏi',
+            part: isPart2Group ? ('part_2_true_false' as const) : ('unknown' as const),
+            partLabel: isPart2Group ? 'P.II (Đ/S)' : 'Câu hỏi',
             prompt: '',
             points: 0,
             correctAnswerDisplay: 'Đề gốc đã xóa',

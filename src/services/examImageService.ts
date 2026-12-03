@@ -1,5 +1,6 @@
 import { doc, getDoc, getDocFromServer, setDoc, collection, query, where, getDocs, deleteDoc } from 'firebase/firestore';
-import { db } from '../lib/firebase';
+import { ref as storageRef, uploadString, getDownloadURL } from 'firebase/storage';
+import { db, storage } from '../lib/firebase';
 import { Exam } from '../types/math';
 
 const resolvedImageCache = new Map<string, string>();
@@ -112,7 +113,7 @@ export async function fetchExamImageFromFirestore(assetId: string): Promise<stri
   return promise;
 }
 
-export async function compressImageDataUrl(dataUrl: string, maxChars = 480_000): Promise<string> {
+export async function compressImageDataUrl(dataUrl: string, maxChars = 220_000): Promise<string> {
   if (!dataUrl || !dataUrl.startsWith('data:image/') || dataUrl.length <= maxChars) {
     return dataUrl;
   }
@@ -124,8 +125,8 @@ export async function compressImageDataUrl(dataUrl: string, maxChars = 480_000):
       try {
         const origW = img.naturalWidth || img.width || 800;
         const origH = img.naturalHeight || img.height || 600;
-        const widthSteps = [1200, 960, 720, 520];
-        const qualitySteps = [0.84, 0.7, 0.56, 0.42];
+        const widthSteps = [1080, 860, 680, 480];
+        const qualitySteps = [0.82, 0.68, 0.54, 0.4];
         let bestCandidate = '';
 
         for (const maxW of widthSteps) {
@@ -268,8 +269,33 @@ async function writeImageDocWithRetry(colName: string, docId: string, payload: R
   return false;
 }
 
+let storageBucketAvailable: boolean | null = null;
+
+async function uploadToFirebaseStorageIfAvailable(
+  assetId: string,
+  compressedDataUrl: string,
+  examId: string
+): Promise<string | null> {
+  if (!storage || storageBucketAvailable === false) return null;
+  try {
+    const safeExam = (examId || 'exam').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 40);
+    const fileRef = storageRef(storage, `exam_images/${safeExam}/${assetId}.jpg`);
+    const uploadTask = uploadString(fileRef, compressedDataUrl, 'data_url').then(() => getDownloadURL(fileRef));
+    const timeoutTask = new Promise<null>((resolve) => setTimeout(() => resolve(null), 2600));
+    const downloadUrl = await Promise.race([uploadTask, timeoutTask]);
+    if (downloadUrl) {
+      storageBucketAvailable = true;
+      return downloadUrl;
+    }
+    return null;
+  } catch {
+    storageBucketAvailable = false;
+    return null;
+  }
+}
+
 /**
- * Lưu ảnh cắt lên Cloud Firestore (để mọi thiết bị/điện thoại đều đọc được đồng nhất)
+ * Lưu ảnh cắt lên Firebase Storage / Cloud Firestore (để mọi thiết bị/điện thoại đều đọc được đồng nhất)
  * và lưu song song lên Server /api/files/... nếu khả dụng.
  */
 export async function uploadImageToCloudAndServer(
@@ -281,8 +307,8 @@ export async function uploadImageToCloudAndServer(
     return { url: rawInputUrl, changed: false };
   }
 
-  // Đã có liên kết Firestore fsImg rồi thì giữ nguyên
-  if (extractFsImgId(rawInputUrl)) {
+  // Đã có liên kết đám mây Storage hoặc Firestore fsImg rồi thì giữ nguyên
+  if (extractFsImgId(rawInputUrl) || rawInputUrl.includes('firebasestorage.googleapis.com')) {
     return { url: rawInputUrl, changed: false };
   }
 
@@ -307,6 +333,14 @@ export async function uploadImageToCloudAndServer(
   const assetId = `img_${safeExamId}_${hashStringDeterministic(compressedDataUrl)}`;
   resolvedImageCache.set(assetId, compressedDataUrl);
 
+  // 1. Thử đẩy lên Firebase Storage trước để giảm dung lượng Firestore
+  const storageDownloadUrl = await uploadToFirebaseStorageIfAvailable(assetId, compressedDataUrl, examId);
+  if (storageDownloadUrl) {
+    uploadToServerEndpoint(fileNameHint, compressedDataUrl).catch(() => {});
+    return { url: storageDownloadUrl, changed: true };
+  }
+
+  // 2. Dự phòng lưu vào Cloud Firestore exam_images
   const firestorePayload = {
     id: assetId,
     examId: examId || '',

@@ -402,9 +402,12 @@ function wavelengthToRgb(nm: number): [number, number, number] {
   ];
 }
 
-export const PhysicsSimulationLabView: React.FC = () => {
-  const [activeModule, setActiveModule] = useState<PhysicsModuleId | null>(null);
-  const [selectedCategory, setSelectedCategory] = useState<PhysicsCategoryId | null>(null);
+export const PhysicsSimulationLabView: React.FC<{ initialModule?: PhysicsModuleId }> = ({
+  initialModule,
+}) => {
+  const matchedMeta = initialModule ? PHYSICS_EXPERIMENTS.find((e) => e.id === initialModule) : undefined;
+  const [activeModule, setActiveModule] = useState<PhysicsModuleId | null>(initialModule ?? null);
+  const [selectedCategory, setSelectedCategory] = useState<PhysicsCategoryId | null>(matchedMeta?.category ?? null);
   const [isRunning, setIsRunning] = useState<boolean>(true);
   const [timeScale, setTimeScale] = useState<number>(1);
 

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { UserProfile, AutoApprovalSettings, TeachingSubject, TEACHING_SUBJECTS } from '../../types/math';
-import { dbRegisterUser } from '../../services/dbSyncService';
+import { dbRegisterUser, dbLoginWithCredentials } from '../../services/dbSyncService';
 import { UserGuideModal } from '../common/UserGuideModal';
 import {
   BookOpen,
@@ -74,8 +74,8 @@ export const AuthLoginView: React.FC<AuthLoginViewProps> = ({
   const [forgotSubmitted, setForgotSubmitted] = useState<boolean>(false);
   const [showGuideModal, setShowGuideModal] = useState<boolean>(false);
 
-  // Handle Login
-  const handleLoginSubmit = (e: React.FormEvent) => {
+  // Handle Login (Xác thực mật khẩu an toàn qua Server scrypt)
+  const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoginError(null);
 
@@ -88,43 +88,41 @@ export const AuthLoginView: React.FC<AuthLoginViewProps> = ({
     }
 
     setIsLoading(true);
-
-    setTimeout(() => {
-      // Tìm người dùng theo email hoặc ID (an toàn với khoảng trắng / giá trị thiếu)
-      const user = allUsers.find(
+    try {
+      const matchedUser = allUsers.find(
         (u) =>
           (u.email || '').trim().toLowerCase() === iden ||
           (u.id || '').trim().toLowerCase() === iden
       );
 
-      if (!user) {
-        setIsLoading(false);
-        setLoginError('Không tìm thấy tài khoản với Email hoặc ID này trên hệ thống!');
-        return;
-      }
-
-      // Kiểm tra trạng thái phê duyệt từ Admin
-      if (user.status === 'pending_approval') {
-        setIsLoading(false);
+      if (matchedUser?.status === 'pending_approval') {
         setLoginError('Tài khoản của bạn đang chờ Admin phê duyệt! Vui lòng liên hệ Ban Quản Trị hoặc đợi duyệt trước khi đăng nhập.');
         return;
       }
-      if (user.status === 'rejected') {
-        setIsLoading(false);
-        setLoginError(`Tài khoản đã bị từ chối phê duyệt.${user.rejectionReason ? ` Lý do: ${user.rejectionReason}` : ''}`);
+      if (matchedUser?.status === 'rejected') {
+        setLoginError(`Tài khoản đã bị từ chối phê duyệt.${matchedUser.rejectionReason ? ` Lý do: ${matchedUser.rejectionReason}` : ''}`);
         return;
       }
 
-      // Kiểm tra mật khẩu (nếu user có password thì đối chiếu)
-      if (user.password && user.password !== pass) {
-        setIsLoading(false);
-        setLoginError('Mật khẩu không chính xác! Vui lòng kiểm tra lại.');
+      const res = await dbLoginWithCredentials(iden, pass, matchedUser);
+      if (!res.success || !res.user) {
+        setLoginError(res.error || 'Email/ID hoặc mật khẩu không chính xác!');
         return;
       }
 
+      if (res.user.status === 'pending_approval') {
+        setLoginError('Tài khoản của bạn đang chờ Admin phê duyệt! Vui lòng liên hệ Ban Quản Trị hoặc đợi duyệt trước khi đăng nhập.');
+        return;
+      }
+      if (res.user.status === 'rejected') {
+        setLoginError(`Tài khoản đã bị từ chối phê duyệt.${res.user.rejectionReason ? ` Lý do: ${res.user.rejectionReason}` : ''}`);
+        return;
+      }
+
+      onLoginSuccess(res.user, rememberMe);
+    } finally {
       setIsLoading(false);
-      onLoginSuccess(user, rememberMe);
-    }, 450);
+    }
   };
 
   // Handle Register (Gửi yêu cầu tới Admin, TUYỆT ĐỐI KHÔNG CÓ QUYỀN TẠO ADMIN)
@@ -210,8 +208,14 @@ export const AuthLoginView: React.FC<AuthLoginViewProps> = ({
         return;
       }
 
-      // 2. Cập nhật vào state React ứng dụng sau khi hợp lệ
-      onRegisterUser(newApplicant);
+      const { password: _droppedPassword, ...safeFallback } = newApplicant;
+      const registeredUser: UserProfile = res.user || {
+        ...safeFallback,
+        hasPassword: true,
+      };
+
+      // 2. Cập nhật vào state React ứng dụng sau khi hợp lệ (tuyệt đối không lưu plaintext password)
+      onRegisterUser(registeredUser);
 
       // 3. Kích hoạt thông báo đẩy tới Admin
       try {
@@ -220,8 +224,8 @@ export const AuthLoginView: React.FC<AuthLoginViewProps> = ({
             id: `notif_${Date.now()}`,
             title: isAutoApproved ? 'Tài Khoản Mới Đã Tự Động Kích Hoạt' : 'Yêu Cầu Cấp Tài Khoản Mới',
             message: isAutoApproved
-              ? `Tài khoản ${newApplicant.name} (${regRole === 'teacher' ? 'Giáo viên' : 'Học sinh'} - ${newApplicant.email}) đã được hệ thống tự động phê duyệt và kích hoạt thành công.`
-              : `Người dùng ${newApplicant.name} (${regRole === 'teacher' ? 'Giáo viên' : 'Học sinh'} - ${newApplicant.email}) vừa gửi yêu cầu đăng ký. Vui lòng vào Trung tâm quản trị để duyệt.`,
+              ? `Tài khoản ${registeredUser.name} (${regRole === 'teacher' ? 'Giáo viên' : 'Học sinh'} - ${registeredUser.email}) đã được hệ thống tự động phê duyệt và kích hoạt thành công.`
+              : `Người dùng ${registeredUser.name} (${regRole === 'teacher' ? 'Giáo viên' : 'Học sinh'} - ${registeredUser.email}) vừa gửi yêu cầu đăng ký. Vui lòng vào Trung tâm quản trị để duyệt.`,
             type: 'system',
             timestamp: new Date().toISOString(),
             isRead: false,
@@ -233,7 +237,7 @@ export const AuthLoginView: React.FC<AuthLoginViewProps> = ({
         // ignore
       }
 
-      setPendingModalUser(newApplicant);
+      setPendingModalUser(registeredUser);
       setRegCustomId('');
       setRegName('');
       setRegEmail('');

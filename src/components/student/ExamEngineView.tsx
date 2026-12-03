@@ -1,9 +1,17 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
-import { Exam, Question, CheatLog, StudentExamSubmission, canStudentViewExamScore } from '../../types/math';
+import {
+  Exam,
+  Question,
+  CheatLog,
+  StudentExamSubmission,
+  InteractiveEmbedConfig,
+  canStudentViewExamScore,
+} from '../../types/math';
 import { gradeExamSubmissionAnswers, validatePart3ShortAnswerFormat, isAnswerEquivalent } from '../../lib/scoringEngine';
 import { MathView } from '../MathView';
 import { ExamImage } from '../common/ExamImage';
 import { ConfettiCelebration } from '../common/ConfettiCelebration';
+import { InteractiveEmbedButton, InteractiveEmbedModal } from '../common/InteractiveEmbedModal';
 import {
   Clock,
   ShieldAlert,
@@ -133,6 +141,7 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
 
   // Modal xem phóng to ảnh đính kèm câu hỏi
   const [zoomedImage, setZoomedImage] = useState<string | null>(null);
+  const [activeEmbedModal, setActiveEmbedModal] = useState<InteractiveEmbedConfig | null>(null);
   const [showExitModal, setShowExitModal] = useState<boolean>(false);
   const [showSubmitModal, setShowSubmitModal] = useState<boolean>(false);
 
@@ -258,8 +267,10 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
       const draft = localStorage.getItem(draftKey);
       if (draft && !isMaxAttemptsReached && isExamTimeActive) {
         const parsedDraft = JSON.parse(draft);
-        setAnswers(parsedDraft);
-        answersRef.current = parsedDraft;
+        if (parsedDraft && typeof parsedDraft === 'object' && !Array.isArray(parsedDraft)) {
+          setAnswers(parsedDraft);
+          answersRef.current = parsedDraft;
+        }
       }
       const flagsRaw = localStorage.getItem(`math_flags_${studentId}_${exam.id}`);
       if (flagsRaw && !isMaxAttemptsReached && isExamTimeActive) {
@@ -308,8 +319,9 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
     return () => clearInterval(saveTimer);
   }, [exam.id, studentId, isSubmitted, isDisqualified, isMaxAttemptsReached, isExamTimeActive]);
 
-  // Cấu hình kiểm soát màn hình từ đề thi (chỉ áp dụng cho học sinh, giáo viên xem đề không tính gian lận)
-  const isScreenMonitoringEnabled = !isTeacherPreview && exam.enableScreenMonitoring !== false;
+  // Cấu hình kiểm soát màn hình từ đề thi (chỉ áp dụng cho học sinh thi thật, không áp dụng khi giáo viên xem hoặc luyện câu sai)
+  const isScreenMonitoringEnabled =
+    !isTeacherPreview && !exam.isPracticeWrongBank && exam.enableScreenMonitoring !== false;
   const maxAllowedInfractions = exam.maxInfractions && exam.maxInfractions > 0 ? exam.maxInfractions : 3;
 
   // 4. Cơ chế chống gian lận đa tầng: Bắt sự kiện rời màn hình / đổi tab (chỉ khi BẬT kiểm soát màn hình)
@@ -435,7 +447,7 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
       disqualifyReason,
     });
 
-    const timeSpent = exam.durationMinutes * 60 - latestTimeLeft;
+    const timeSpent = (exam.durationMinutes || 90) * 60 - latestTimeLeft;
 
     if (onSubmitExam) {
       const submission: StudentExamSubmission = {
@@ -545,7 +557,11 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
             <div>
               <div className="flex items-center gap-2 mb-0.5">
                 <span className="text-[11px] font-black uppercase tracking-wider text-blue-600">
-                  {isTeacherPreview ? 'Xem Đề Thi (Giáo Viên)' : 'Phòng Thi Trực Tuyến'}
+                  {isTeacherPreview
+                    ? 'Xem Đề Thi (Giáo Viên)'
+                    : exam.isPracticeWrongBank
+                    ? 'Luyện Tập Câu Sai'
+                    : 'Phòng Thi Trực Tuyến'}
                 </span>
                 <span className="text-slate-300">·</span>
                 <span className="text-xs font-semibold text-slate-500">
@@ -1001,6 +1017,16 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
                       </div>
                     )}
 
+                    {/* Mô phỏng 3D / Thí nghiệm tương tác nếu có */}
+                    {q.interactiveEmbed && (
+                      <div className="pt-1">
+                        <InteractiveEmbedButton
+                          embed={q.interactiveEmbed}
+                          onOpen={setActiveEmbedModal}
+                        />
+                      </div>
+                    )}
+
                     {/* Ảnh khối đáp án đính kèm nếu có */}
                     {q.optionsAttachmentUrl && (
                       <div
@@ -1183,6 +1209,16 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
                         <div className="absolute inset-0 bg-slate-900/30 opacity-0 group-hover:opacity-100 rounded-xl flex items-center justify-center text-white text-xs font-bold transition-opacity">
                           <ZoomIn size={16} className="mr-1" /> Phóng to bảng ý
                         </div>
+                      </div>
+                    )}
+
+                    {/* Mô phỏng 3D / Thí nghiệm tương tác nếu có */}
+                    {q.interactiveEmbed && (
+                      <div className="pt-1">
+                        <InteractiveEmbedButton
+                          embed={q.interactiveEmbed}
+                          onOpen={setActiveEmbedModal}
+                        />
                       </div>
                     )}
 
@@ -1369,6 +1405,16 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
                       <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 text-amber-700 border border-amber-200 font-semibold text-xs">
                         <Paperclip size={13} />
                         <span>Tài liệu đính kèm: {q.pdfAttachmentName}</span>
+                      </div>
+                    )}
+
+                    {/* Mô phỏng 3D / Thí nghiệm tương tác nếu có */}
+                    {q.interactiveEmbed && (
+                      <div className="pt-1">
+                        <InteractiveEmbedButton
+                          embed={q.interactiveEmbed}
+                          onOpen={setActiveEmbedModal}
+                        />
                       </div>
                     )}
 
@@ -1672,6 +1718,11 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
           </div>
         </div>
       )}
+
+      <InteractiveEmbedModal
+        embed={activeEmbedModal}
+        onClose={() => setActiveEmbedModal(null)}
+      />
 
       {/* Anti-Cheat Warning Modal */}
       {showWarningModal && (

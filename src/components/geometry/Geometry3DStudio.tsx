@@ -103,11 +103,12 @@ export interface Plane3D {
 
 interface Geometry3DStudioProps {
   onExportImage?: (dataUrl: string, title: string) => void;
+  initialShape?: Shape3DType;
 }
 
-export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImage }) => {
+export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImage, initialShape }) => {
   // Chọn hình khối không gian & dạng đáy cho hình chóp tứ giác
-  const [selectedShape, setSelectedShape] = useState<Shape3DType>('pyramid_quad');
+  const [selectedShape, setSelectedShape] = useState<Shape3DType>(initialShape || 'pyramid_quad');
   const [quadBaseType, setQuadBaseType] = useState<QuadBaseType>('parallelogram');
   const [trapezoidVariant, setTrapezoidVariant] = useState<TrapezoidVariant>('normal');
 
@@ -143,9 +144,6 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
   const [lengthDrafts, setLengthDrafts] = useState<Record<string, string>>({});
   const [lengthUnitScale, setLengthUnitScale] = useState<number>(45);
   const [lengthWarning, setLengthWarning] = useState<string | null>(null);
-  const [showEdgeLengths, setShowEdgeLengths] = useState<boolean>(false);
-  const [editingEdgeKey, setEditingEdgeKey] = useState<string | null>(null);
-  const [editingEdgeDraft, setEditingEdgeDraft] = useState<string>('');
 
   // Phân chia danh mục công cụ 3D rõ ràng theo yêu cầu
   const [activeCategory, setActiveCategory] = useState<'points' | 'lines' | 'planes' | 'lengths' | 'move'>('points');
@@ -370,7 +368,6 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
     setLengthDrafts({});
     setLengthUnitScale(45);
     setLengthWarning(null);
-    setEditingEdgeKey(null);
   };
 
   // Chuyển hình khối và reset đối tượng người dùng
@@ -737,7 +734,6 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
     setConstrainedLengths(nextConstraints);
     setLengthUnitScale(solved.scale);
     setLengthWarning(solved.warning);
-    setShowEdgeLengths(true);
 
     if (!options?.silent) {
       setStatusMessage(
@@ -2034,7 +2030,6 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
   // Bắt đầu kéo rê hoặc chọn để đổi tên điểm trực tiếp trên hình
   const handlePointMouseDown = (ptName: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    setEditingEdgeKey(null);
     setSelectedPointName(ptName);
     setDraggingPointName(ptName);
     dragMovedRef.current = false;
@@ -2355,10 +2350,7 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
 
             <button
               type="button"
-              onClick={() => {
-                setActiveCategory('lengths');
-                setShowEdgeLengths(true);
-              }}
+              onClick={() => setActiveCategory('lengths')}
               className={`py-2 rounded-xl transition-all flex items-center justify-center gap-1 cursor-pointer ${
                 activeCategory === 'lengths'
                   ? 'bg-blue-600 text-white shadow-xs'
@@ -3832,16 +3824,6 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
               />
               <span>Tô bóng mặt khối 3D mềm mại</span>
             </label>
-
-            <label className="flex items-center gap-2 cursor-pointer font-bold text-slate-700">
-              <input
-                type="checkbox"
-                checked={showEdgeLengths}
-                onChange={(e) => setShowEdgeLengths(e.target.checked)}
-                className="rounded text-blue-600 focus:ring-blue-500"
-              />
-              <span>Hiện số đo độ dài trên đoạn thẳng</span>
-            </label>
           </div>
 
           {/* Nút xoay 360 */}
@@ -3933,49 +3915,7 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
               </span>
             </span>
           </div>
-        ) : editingEdgeKey && editableLengthEdges.find((ed) => ed.key === editingEdgeKey) ? (() => {
-          const ed = editableLengthEdges.find((item) => item.key === editingEdgeKey)!;
-          return (
-            <div className="w-full max-w-[520px] mb-2 px-3 py-1.5 rounded-xl bg-sky-50 border border-sky-300 text-sky-950 text-[11px] font-bold flex flex-wrap items-center justify-between gap-2 shadow-2xs">
-              <span>
-                Độ dài đoạn <strong className="font-mono text-sky-700">{ed.disp1}{ed.disp2}</strong>:
-              </span>
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  handleCommitSingleEdgeLength(ed.key, editingEdgeDraft);
-                  setEditingEdgeKey(null);
-                }}
-                className="flex items-center gap-1.5"
-              >
-                <input
-                  type="number"
-                  step="any"
-                  min="0.01"
-                  autoFocus
-                  value={editingEdgeDraft}
-                  onChange={(e) => setEditingEdgeDraft(e.target.value)}
-                  placeholder={formatEdgeUnitLength(ed.currentUnitLen)}
-                  className="w-20 h-7 px-2 rounded-lg border border-sky-300 bg-white text-slate-900 font-mono font-bold text-xs text-center focus:outline-none focus:border-sky-600"
-                />
-                <button
-                  type="submit"
-                  className="h-7 px-2.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer"
-                >
-                  <Check size={12} />
-                  <span>Áp dụng</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setEditingEdgeKey(null)}
-                  className="h-7 px-2 rounded-lg bg-white hover:bg-slate-100 text-slate-600 border border-slate-200 text-[11px] font-bold flex items-center cursor-pointer"
-                >
-                  <X size={12} />
-                </button>
-              </form>
-            </div>
-          );
-        })() : selectedPointName && allPointsMap[selectedPointName] ? (
+        ) : selectedPointName && allPointsMap[selectedPointName] ? (
           <div className="w-full max-w-[520px] mb-2 px-3 py-1.5 rounded-xl bg-blue-50 border border-blue-200 text-blue-900 text-[11px] font-bold flex flex-wrap items-center justify-between gap-2 shadow-2xs">
             <span>
               Đang chọn đỉnh: <strong className="text-blue-700">[{allPointsMap[selectedPointName]?.name || selectedPointName}]</strong>
@@ -5086,69 +5026,6 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
                 );
               }
             })}
-
-            {/* 2.5. NHÃN ĐỘ DÀI ĐOẠN THẲNG TƯƠNG TÁC TRÊN HÌNH */}
-            {showEdgeLengths &&
-              editableLengthEdges
-                .filter((ed) => {
-                  const isLocked = constrainedLengths[ed.key] !== undefined;
-                  if (isLocked) return true;
-                  // Ẩn bớt đường chéo khi chưa khóa để hình thoáng gọn
-                  return !ed.category.startsWith('Đường chéo') && !ed.category.startsWith('Chéo');
-                })
-                .map((ed) => {
-                  const p1 = allPointsMap[ed.p1];
-                  const p2 = allPointsMap[ed.p2];
-                  if (!p1 || !p2) return null;
-                  const s1 = project3D(p1.x, p1.y, p1.z);
-                  const s2 = project3D(p2.x, p2.y, p2.z);
-                  const mx = (s1.x + s2.x) / 2;
-                  const my = (s1.y + s2.y) / 2;
-                  const isLocked = constrainedLengths[ed.key] !== undefined;
-                  const labelText = isLocked
-                    ? formatEdgeUnitLength(constrainedLengths[ed.key])
-                    : formatEdgeUnitLength(ed.currentUnitLen);
-                  const pillWidth = Math.max(24, labelText.length * 6.5 + 10);
-
-                  return (
-                    <g
-                      key={`len-${ed.key}`}
-                      onMouseDown={(e) => {
-                        e.stopPropagation();
-                        setEditingEdgeKey(ed.key);
-                        setEditingEdgeDraft(
-                          constrainedLengths[ed.key] !== undefined
-                            ? String(constrainedLengths[ed.key])
-                            : formatEdgeUnitLength(ed.currentUnitLen)
-                        );
-                      }}
-                      className="cursor-pointer select-none"
-                    >
-                      <rect
-                        x={mx - pillWidth / 2}
-                        y={my - 8}
-                        width={pillWidth}
-                        height={16}
-                        rx={6}
-                        fill={isLocked ? '#0284c7' : '#ffffff'}
-                        fillOpacity={isLocked ? 0.94 : 0.88}
-                        stroke={isLocked ? '#0369a1' : '#94a3b8'}
-                        strokeWidth={1}
-                      />
-                      <text
-                        x={mx}
-                        y={my + 3}
-                        textAnchor="middle"
-                        fontSize="9.5"
-                        fontWeight="bold"
-                        className="font-mono"
-                        fill={isLocked ? '#ffffff' : '#334155'}
-                      >
-                        {labelText}
-                      </text>
-                    </g>
-                  );
-                })}
 
             {/* 3. CÁC ĐIỂM TỰ TẠO (TRUNG ĐIỂM, TỈ LỆ, TRỌNG TÂM, MỚI) */}
             {customPoints.map((pt) => {

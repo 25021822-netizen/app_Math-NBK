@@ -50,7 +50,9 @@ export interface UserProfile {
   schoolName?: string;
   phone?: string;
   bio?: string;
-  password?: string; // Mật khẩu đăng nhập tối thiểu 8 ký tự
+  password?: string; // Chỉ dùng truyền tải khi tạo mới/đổi mật khẩu, không lưu plaintext
+  passwordHash?: string; // Hàm băm scrypt có salt bảo mật
+  hasPassword?: boolean; // Cờ cho biết tài khoản đã đặt mật khẩu
   status?: 'active' | 'pending_approval' | 'rejected'; // Trạng thái tài khoản (phê duyệt bởi admin)
   requestedAt?: string; // Thời gian gửi yêu cầu đăng ký
   rejectionReason?: string; // Lý do từ chối nếu có
@@ -93,6 +95,14 @@ export type ExamPartType =
   | 'part_2_true_false' 
   | 'part_3_short_answer';
 
+export type QuestionDifficulty = 'nb' | 'th' | 'vd' | 'vdc';
+
+export interface InteractiveEmbedConfig {
+  kind: 'geometry3d' | 'physics' | 'chemistry';
+  moduleId: string;
+  label?: string;
+}
+
 export interface QuestionPart1MCQ {
   id: string;
   part: 'part_1_mcq';
@@ -112,6 +122,10 @@ export interface QuestionPart1MCQ {
   pdfAttachmentName?: string; // Tên file tài liệu / hình vẽ đính kèm
   pdfAttachmentUrl?: string;
   optionsAttachmentUrl?: string; // Ảnh cắt khối 4 đáp án A, B, C, D
+  topic?: string;
+  difficulty?: QuestionDifficulty;
+  grade?: 10 | 11 | 12;
+  interactiveEmbed?: InteractiveEmbedConfig;
 }
 
 export interface QuestionPart2TrueFalseItem {
@@ -136,6 +150,10 @@ export interface QuestionPart2TrueFalse {
   pdfAttachmentName?: string;
   pdfAttachmentUrl?: string;
   optionsAttachmentUrl?: string; // Ảnh cắt khối 4 ý a, b, c, d
+  topic?: string;
+  difficulty?: QuestionDifficulty;
+  grade?: 10 | 11 | 12;
+  interactiveEmbed?: InteractiveEmbedConfig;
 }
 
 export interface QuestionPart3ShortAnswer {
@@ -151,6 +169,10 @@ export interface QuestionPart3ShortAnswer {
   pdfAttachmentName?: string;
   pdfAttachmentUrl?: string;
   optionsAttachmentUrl?: string; // Ảnh cắt vùng đáp số / lời giải
+  topic?: string;
+  difficulty?: QuestionDifficulty;
+  grade?: 10 | 11 | 12;
+  interactiveEmbed?: InteractiveEmbedConfig;
 }
 
 // Chỉ gồm 3 phần thi trắc nghiệm khách quan chuẩn BGD (đã loại bỏ hoàn toàn tự luận)
@@ -158,6 +180,19 @@ export type Question =
   | QuestionPart1MCQ 
   | QuestionPart2TrueFalse 
   | QuestionPart3ShortAnswer;
+
+export interface QuestionBankItem {
+  id: string;
+  grade: 10 | 11 | 12;
+  subject?: string;
+  topic: string;
+  difficulty: QuestionDifficulty;
+  createdById: string;
+  createdByName: string;
+  createdAt: string;
+  sourceExamTitle?: string;
+  question: Question;
+}
 
 export type ScoreVisibilityMode = 'immediate' | 'after_close' | 'hidden';
 
@@ -185,6 +220,9 @@ export interface Exam {
   scoreVisibility?: ScoreVisibilityMode; // Cho biết điểm ngay ('immediate'), sau khi đóng/công bố ('after_close'), hoặc không cho biết điểm ('hidden')
   enableScreenMonitoring?: boolean; // Bật/tắt ô kiểm soát màn hình: bắt buộc toàn màn hình, cấm chuyển tab, ghi nhật ký rời màn hình
   maxInfractions?: number; // Số lần vi phạm tối đa trước khi tự động nộp bài (mặc định: 3)
+  variantCode?: string; // Mã đề khi trộn đề (VD: '101', '102')
+  parentExamId?: string; // ID đề gốc tạo nên mã đề này
+  isPracticeWrongBank?: boolean; // Đề tự luyện tạo từ kho câu sai
 }
 
 export function canStudentViewExamScore(exam?: Exam | null, nowMs: number = Date.now()): boolean {
@@ -309,6 +347,7 @@ export interface ClassroomLesson {
   }[];
   exercisesCount?: number; // Số câu luyện tập
   completedStudentIds?: string[];
+  interactiveEmbed?: InteractiveEmbedConfig;
 }
 
 export interface StudentExamSubmission {
@@ -518,4 +557,53 @@ export function getBroadcastAudienceLabel(target?: BroadcastTargetAudience): str
   return 'Tất cả mọi người';
 }
 
+// ==========================================
+// ĐẤU TRƯỜNG LIVE TRONG NHÓM LỚP (LIVE QUIZ ARENA)
+// ==========================================
+export interface LiveQuizParticipant {
+  studentId: string;
+  studentName: string;
+  score: number;
+  correctCount: number;
+  answeredIndices: Record<string, string>; // key: questionIndex -> answer string
+  lastAnsweredAt?: string;
+}
 
+export interface LiveQuizSession {
+  id: string;
+  classId: string;
+  examId: string;
+  title: string;
+  teacherId: string;
+  teacherName: string;
+  status: 'waiting' | 'in_progress' | 'finished';
+  currentQuestionIndex: number;
+  questionStartedAt?: string;
+  secondsPerQuestion: number;
+  questions: Question[];
+  participants: Record<string, LiveQuizParticipant>;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DatabaseHealthReport {
+  version: number;
+  lastUpdated: string;
+  dbFileBytes: number;
+  uploadsBytes: number;
+  uploadsCount: number;
+  counts: {
+    users: number;
+    classrooms: number;
+    exams: number;
+    submissions: number;
+    cheatLogs: number;
+    classroomLessons: number;
+    messagesTotal: number;
+    adminBroadcasts: number;
+    questionBank: number;
+    liveQuizzes: number;
+  };
+  estimatedFirestoreMB: number;
+  inlineBase64ImagesCount: number;
+}

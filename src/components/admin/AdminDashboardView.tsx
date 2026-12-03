@@ -1,5 +1,13 @@
-import React, { useState, useMemo, useEffect } from 'react';
-import { UserProfile, CheatLog, AutoApprovalSettings, TeachingSubject, TEACHING_SUBJECTS } from '../../types/math';
+import React, { useState, useMemo, useEffect, useCallback } from 'react';
+import {
+  UserProfile,
+  CheatLog,
+  AutoApprovalSettings,
+  TeachingSubject,
+  TEACHING_SUBJECTS,
+  DatabaseHealthReport,
+} from '../../types/math';
+import { dbFetchHealthStats, dbRunAdminCleanup } from '../../services/dbSyncService';
 import {
   Users,
   ShieldAlert,
@@ -10,20 +18,20 @@ import {
   Search,
   UserPlus,
   X,
-  Check,
   ShieldCheck,
   GraduationCap,
   Eye,
   EyeOff,
   Key,
-  Copy,
   RefreshCw,
   Trash2,
   ToggleLeft,
   ToggleRight,
   UserCheck,
+  HardDrive,
+  Database,
+  Server,
 } from 'lucide-react';
-import { copyTextSafe } from '../../utils/clipboard';
 import {
   compareVietnamesePersonNames,
   loadPersistedSortMode,
@@ -62,11 +70,53 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   onDeleteCheatLog,
   onClearCheatLogs,
 }) => {
-  const [activeTab, setActiveTab] = useState<'users' | 'pending_requests' | 'cheat_logs'>('users');
+  const [activeTab, setActiveTab] = useState<'users' | 'pending_requests' | 'cheat_logs' | 'db_health'>('users');
   const [approvalMessage, setApprovalMessage] = useState<string | null>(null);
   const [isBulkApproving, setIsBulkApproving] = useState(false);
   const [confirmClearAllLogs, setConfirmClearAllLogs] = useState(false);
   const [isClearingLogs, setIsClearingLogs] = useState(false);
+
+  // DB Health & Maintenance state
+  const [dbHealth, setDbHealth] = useState<DatabaseHealthReport | null>(null);
+  const [isLoadingHealth, setIsLoadingHealth] = useState(false);
+  const [runningCleanupAction, setRunningCleanupAction] = useState<string | null>(null);
+  const [cleanupNotice, setCleanupNotice] = useState<string | null>(null);
+
+  const loadDbHealth = useCallback(async () => {
+    setIsLoadingHealth(true);
+    try {
+      const report = await dbFetchHealthStats();
+      if (report) setDbHealth(report);
+    } finally {
+      setIsLoadingHealth(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (activeTab === 'db_health') {
+      loadDbHealth();
+    }
+  }, [activeTab, loadDbHealth]);
+
+  const handleRunCleanup = async (
+    action: 'purge_old_cheat_logs' | 'purge_finished_live_quizzes' | 'dedupe_submissions' | 'trim_tombstones',
+    label: string
+  ) => {
+    setRunningCleanupAction(action);
+    setCleanupNotice(null);
+    try {
+      const res = await dbRunAdminCleanup(action, 30);
+      if (res.health) setDbHealth(res.health);
+      setCleanupNotice(
+        res.success
+          ? `${label}: đã tối ưu ${res.removedCount} mục dữ liệu.`
+          : `Không thể thực hiện ${label}. Vui lòng kiểm tra kết nối máy chủ.`
+      );
+      setTimeout(() => setCleanupNotice(null), 4500);
+    } finally {
+      setRunningCleanupAction(null);
+    }
+  };
 
   // Auto-Approval Configuration State
   const [autoApproval, setAutoApproval] = useState<AutoApprovalSettings>(
@@ -183,9 +233,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [createUserError, setCreateUserError] = useState<string | null>(null);
   const [createUserSuccess, setCreateUserSuccess] = useState<string | null>(null);
 
-  // Quản lý hiển thị và chỉnh sửa mật khẩu trong bảng tài khoản
-  const [revealedPasswordUserIds, setRevealedPasswordUserIds] = useState<string[]>([]);
-  const [copiedPasswordUserId, setCopiedPasswordUserId] = useState<string | null>(null);
+  // Quản lý đổi mật khẩu an toàn trong bảng tài khoản (chỉ thiết lập mật khẩu mới, không đọc lại mật khẩu cũ)
   const [editingPasswordUser, setEditingPasswordUser] = useState<UserProfile | null>(null);
   const [editNewPassword, setEditNewPassword] = useState('');
   const [showEditNewPassword, setShowEditNewPassword] = useState(false);
@@ -222,22 +270,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     return res;
   };
 
-  const toggleRevealPassword = (userId: string) => {
-    setRevealedPasswordUserIds((prev) =>
-      prev.includes(userId) ? prev.filter((id) => id !== userId) : [...prev, userId]
-    );
-  };
-
-  const handleCopyPassword = (userId: string, password?: string) => {
-    if (!password) return;
-    copyTextSafe(password);
-    setCopiedPasswordUserId(userId);
-    setTimeout(() => setCopiedPasswordUserId(null), 2000);
-  };
-
   const handleOpenEditPassword = (u: UserProfile) => {
     setEditingPasswordUser(u);
-    setEditNewPassword(u.password || generateRandomPassword());
+    setEditNewPassword(generateRandomPassword());
     setShowEditNewPassword(false);
     setEditPasswordError(null);
     setEditPasswordSuccess(null);
@@ -437,6 +472,16 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               <ShieldAlert size={14} />
               <span className="tabular-nums">Nhật Ký Thi ({allLogs.length})</span>
             </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('db_health')}
+              className={`px-3.5 py-2 rounded-xl transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+                activeTab === 'db_health' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <HardDrive size={14} />
+              <span>Dung Lượng &amp; Bảo Trì DB</span>
+            </button>
           </div>
         </div>
 
@@ -602,7 +647,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                     <th className="px-6 py-3">Họ Tên & Email</th>
                     <th className="px-6 py-3">Mã ID Hệ Thống</th>
                     <th className="px-6 py-3">Vai Trò / Khối</th>
-                    <th className="px-6 py-3">Mật Khẩu (Admin Quản Lý)</th>
+                    <th className="px-6 py-3">Bảo Mật Mật Khẩu</th>
                     <th className="px-6 py-3">Trạng Thái</th>
                     <th className="px-6 py-3 text-right">Thao Tác</th>
                   </tr>
@@ -670,41 +715,18 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                           </div>
                         </td>
                         <td className="px-6 py-3.5">
-                          <div className="flex items-center gap-1.5 font-mono text-xs">
-                            {revealedPasswordUserIds.includes(u.id) ? (
-                              <span className="font-bold text-slate-800 bg-slate-100 px-2 py-0.5 rounded border border-slate-200">
-                                {u.password || '(Chưa đặt)'}
-                              </span>
-                            ) : (
-                              <span className="text-slate-400 font-black tracking-widest bg-slate-100 px-2 py-0.5 rounded">
-                                ••••••••
-                              </span>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => toggleRevealPassword(u.id)}
-                              className="p-1 rounded text-slate-400 hover:text-blue-600 transition-colors cursor-pointer"
-                              title={revealedPasswordUserIds.includes(u.id) ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
-                            >
-                              {revealedPasswordUserIds.includes(u.id) ? <EyeOff size={14} /> : <Eye size={14} />}
-                            </button>
-                            {u.password && (
-                              <button
-                                type="button"
-                                onClick={() => handleCopyPassword(u.id, u.password)}
-                                className="p-1 rounded text-slate-400 hover:text-emerald-600 transition-colors cursor-pointer"
-                                title="Sao chép mật khẩu"
-                              >
-                                {copiedPasswordUserId === u.id ? <Check size={14} className="text-emerald-500" /> : <Copy size={14} />}
-                              </button>
-                            )}
+                          <div className="flex items-center gap-2 text-xs">
+                            <span className={`font-semibold ${u.hasPassword !== false ? 'text-emerald-700' : 'text-amber-700'}`}>
+                              {u.hasPassword !== false ? 'Đã mã hóa (scrypt)' : 'Chưa đặt mật khẩu'}
+                            </span>
                             <button
                               type="button"
                               onClick={() => handleOpenEditPassword(u)}
-                              className="p-1 rounded text-slate-400 hover:text-purple-600 transition-colors ml-0.5 cursor-pointer"
-                              title="Đổi mật khẩu người dùng này"
+                              className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-purple-50 text-slate-700 hover:text-purple-700 font-bold text-[11px] inline-flex items-center gap-1 transition-colors cursor-pointer"
+                              title="Cấp mật khẩu mới cho người dùng này"
                             >
-                              <Key size={14} />
+                              <Key size={12} />
+                              <span>Đặt lại</span>
                             </button>
                           </div>
                         </td>
@@ -1129,6 +1151,210 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               ))}
             </div>
           )}
+        </div>
+      )}
+
+      {/* TAB 4: DUNG LƯỢNG & BẢO TRÌ CSDL */}
+      {activeTab === 'db_health' && (
+        <div className="space-y-5">
+          <div className="bg-white rounded-3xl border border-slate-200 p-6 shadow-xs space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-100">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
+                  <Database size={20} />
+                </div>
+                <div>
+                  <h3 className="font-extrabold text-base text-slate-900">
+                    Theo Dõi Dung Lượng &amp; Tối Ưu Cơ Sở Dữ Liệu
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Ước lượng mức sử dụng máy chủ, tệp đính kèm và công cụ dọn dẹp dữ liệu thừa
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={loadDbHealth}
+                disabled={isLoadingHealth}
+                className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs inline-flex items-center gap-1.5 transition-colors cursor-pointer self-start sm:self-auto"
+              >
+                <RefreshCw size={14} className={isLoadingHealth ? 'animate-spin' : ''} />
+                <span>{isLoadingHealth ? 'Đang đo...' : 'Làm mới số liệu'}</span>
+              </button>
+            </div>
+
+            {cleanupNotice && (
+              <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold flex items-center gap-2">
+                <CheckCircle2 size={16} />
+                <span>{cleanupNotice}</span>
+              </div>
+            )}
+
+            {!dbHealth ? (
+              <div className="py-10 text-center text-xs text-slate-500">
+                {isLoadingHealth ? 'Đang thu thập thông số cơ sở dữ liệu...' : 'Chưa tải được thống kê dung lượng từ máy chủ.'}
+              </div>
+            ) : (
+              <>
+                {(() => {
+                  const quotaHintMB = 1024;
+                  const totalUsedMB = dbHealth.estimatedFirestoreMB || 0;
+                  const pct = Math.min(100, Math.round((totalUsedMB / quotaHintMB) * 100));
+                  const dbMB = (dbHealth.dbFileBytes / (1024 * 1024)).toFixed(2);
+                  const uploadMB = (dbHealth.uploadsBytes / (1024 * 1024)).toFixed(2);
+                  const recommendations: string[] = [];
+                  if (dbHealth.inlineBase64ImagesCount > 0) {
+                    recommendations.push(`Phát hiện ${dbHealth.inlineBase64ImagesCount} ảnh nhúng dạng Base64 trong đề thi. Các đề mới sẽ tự động nén nhẹ và tải lên kho tệp.`);
+                  }
+                  if (dbHealth.counts.cheatLogs > 200) {
+                    recommendations.push(`Có ${dbHealth.counts.cheatLogs} nhật ký giám sát thi — nên dọn nhật ký cũ (> 30 ngày) để giữ DB gọn nhẹ.`);
+                  }
+                  if (dbHealth.counts.liveQuizzes > 10) {
+                    recommendations.push(`Có ${dbHealth.counts.liveQuizzes} phiên Đấu Trường Live đã lưu — có thể xóa các phiên đã kết thúc.`);
+                  }
+                  return (
+                    <div className="p-5 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                        <div className="flex items-center gap-2 font-bold text-slate-800">
+                          <Server size={15} className="text-blue-600" />
+                          <span>
+                            Đã dùng <strong className="font-mono text-blue-700">{totalUsedMB.toFixed(2)} MB</strong> / {quotaHintMB} MB ngưỡng an toàn Firestore Free
+                          </span>
+                        </div>
+                        <span className="font-mono font-bold text-slate-600 tabular-nums">
+                          JSON DB: {dbMB} MB · Tệp tải lên: {uploadMB} MB ({pct}%)
+                        </span>
+                      </div>
+                      <div className="w-full h-3 rounded-full bg-slate-200 overflow-hidden">
+                        <div
+                          className={`h-full rounded-full transition-all ${
+                            pct > 80 ? 'bg-rose-600' : pct > 55 ? 'bg-amber-500' : 'bg-blue-600'
+                          }`}
+                          style={{ width: `${Math.max(2, pct)}%` }}
+                        />
+                      </div>
+                      {recommendations.length > 0 && (
+                        <ul className="text-[11px] text-slate-600 space-y-1 pt-1">
+                          {recommendations.map((rec, i) => (
+                            <li key={i} className="flex items-start gap-1.5">
+                              <span className="text-blue-600 font-bold">•</span>
+                              <span>{rec}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  );
+                })()}
+
+                {/* Breakdown counts */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                  <div className="p-3.5 rounded-2xl border border-slate-200 bg-white">
+                    <span className="text-[11px] text-slate-500 block">Đề thi &amp; Ảnh</span>
+                    <span className="text-lg font-black text-slate-900 font-mono tabular-nums">
+                      {dbHealth.counts.exams}
+                    </span>
+                    <span className="text-[10px] text-slate-400 block">
+                      {dbHealth.inlineBase64ImagesCount} ảnh Base64
+                    </span>
+                  </div>
+                  <div className="p-3.5 rounded-2xl border border-slate-200 bg-white">
+                    <span className="text-[11px] text-slate-500 block">Bài nộp học sinh</span>
+                    <span className="text-lg font-black text-slate-900 font-mono tabular-nums">
+                      {dbHealth.counts.submissions}
+                    </span>
+                    <span className="text-[10px] text-slate-400 block">
+                      {dbHealth.counts.classrooms} nhóm lớp
+                    </span>
+                  </div>
+                  <div className="p-3.5 rounded-2xl border border-slate-200 bg-white">
+                    <span className="text-[11px] text-slate-500 block">Ngân hàng &amp; Live Quiz</span>
+                    <span className="text-lg font-black text-slate-900 font-mono tabular-nums">
+                      {dbHealth.counts.questionBank} / {dbHealth.counts.liveQuizzes}
+                    </span>
+                    <span className="text-[10px] text-slate-400 block">Câu hỏi / Phiên live</span>
+                  </div>
+                  <div className="p-3.5 rounded-2xl border border-slate-200 bg-white">
+                    <span className="text-[11px] text-slate-500 block">Nhật ký &amp; Tin nhắn</span>
+                    <span className="text-lg font-black text-slate-900 font-mono tabular-nums">
+                      {dbHealth.counts.cheatLogs} / {dbHealth.counts.messagesTotal}
+                    </span>
+                    <span className="text-[10px] text-slate-400 block">
+                      {dbHealth.uploadsCount} tệp · {dbHealth.counts.users} tài khoản
+                    </span>
+                  </div>
+                </div>
+
+                {/* Cleanup actions */}
+                <div className="pt-2 border-t border-slate-100 space-y-3">
+                  <h4 className="font-extrabold text-xs uppercase tracking-wider text-slate-500">
+                    Công Cụ Dọn Dẹp &amp; Tối Ưu Nhanh
+                  </h4>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                    <button
+                      type="button"
+                      disabled={runningCleanupAction !== null}
+                      onClick={() => handleRunCleanup('purge_old_cheat_logs', 'Dọn nhật ký thi > 30 ngày')}
+                      className="p-3.5 rounded-2xl border border-slate-200 hover:border-blue-300 hover:bg-blue-50/40 text-left flex items-center justify-between gap-3 transition-colors cursor-pointer"
+                    >
+                      <div>
+                        <span className="font-bold text-slate-900 block">Xóa nhật ký thi cũ (&gt; 30 ngày)</span>
+                        <span className="text-[11px] text-slate-500">Giữ lại log vi phạm gần đây</span>
+                      </div>
+                      <span className="px-2.5 py-1 rounded-lg bg-slate-900 text-white font-bold text-[11px] shrink-0">
+                        {runningCleanupAction === 'purge_old_cheat_logs' ? 'Đang chạy...' : 'Chạy'}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={runningCleanupAction !== null}
+                      onClick={() => handleRunCleanup('purge_finished_live_quizzes', 'Dọn phiên Live Quiz đã kết thúc')}
+                      className="p-3.5 rounded-2xl border border-slate-200 hover:border-blue-300 hover:bg-blue-50/40 text-left flex items-center justify-between gap-3 transition-colors cursor-pointer"
+                    >
+                      <div>
+                        <span className="font-bold text-slate-900 block">Dọn phiên Đấu Trường Live đã kết thúc</span>
+                        <span className="text-[11px] text-slate-500">Chỉ giữ phiên đang mở hoặc gần nhất</span>
+                      </div>
+                      <span className="px-2.5 py-1 rounded-lg bg-slate-900 text-white font-bold text-[11px] shrink-0">
+                        {runningCleanupAction === 'purge_finished_live_quizzes' ? 'Đang chạy...' : 'Chạy'}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={runningCleanupAction !== null}
+                      onClick={() => handleRunCleanup('dedupe_submissions', 'Loại bỏ bài nộp trùng lặp')}
+                      className="p-3.5 rounded-2xl border border-slate-200 hover:border-blue-300 hover:bg-blue-50/40 text-left flex items-center justify-between gap-3 transition-colors cursor-pointer"
+                    >
+                      <div>
+                        <span className="font-bold text-slate-900 block">Gộp bài nộp bị trùng ID</span>
+                        <span className="text-[11px] text-slate-500">Bảo đảm toàn vẹn bảng điểm</span>
+                      </div>
+                      <span className="px-2.5 py-1 rounded-lg bg-slate-900 text-white font-bold text-[11px] shrink-0">
+                        {runningCleanupAction === 'dedupe_submissions' ? 'Đang chạy...' : 'Chạy'}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={runningCleanupAction !== null}
+                      onClick={() => handleRunCleanup('trim_tombstones', 'Thu gọn danh sách ID đã xóa')}
+                      className="p-3.5 rounded-2xl border border-slate-200 hover:border-blue-300 hover:bg-blue-50/40 text-left flex items-center justify-between gap-3 transition-colors cursor-pointer"
+                    >
+                      <div>
+                        <span className="font-bold text-slate-900 block">Thu gọn lịch sử xóa đề thi</span>
+                        <span className="text-[11px] text-slate-500">Giảm kích thước gói đồng bộ JSON</span>
+                      </div>
+                      <span className="px-2.5 py-1 rounded-lg bg-slate-900 text-white font-bold text-[11px] shrink-0">
+                        {runningCleanupAction === 'trim_tombstones' ? 'Đang chạy...' : 'Chạy'}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
         </div>
       )}
 

@@ -19,6 +19,8 @@ import {
   AdminBroadcastMessage,
   BroadcastTargetAudience,
   BroadcastCategory,
+  QuestionBankItem,
+  LiveQuizSession,
   sortAdminBroadcasts,
   isBroadcastVisibleToRole,
   getBroadcastAudienceLabel,
@@ -66,6 +68,11 @@ import {
   dbTogglePinAdminBroadcast,
   dbDismissBroadcastForUser,
   dbDeleteAdminBroadcastGlobally,
+  dbSaveQuestionBankItems,
+  dbDeleteQuestionBankItem,
+  dbSaveLiveQuiz,
+  dbSubmitLiveQuizAnswer,
+  dbDeleteLiveQuiz,
   getLocallyDismissedBroadcastIds,
   markBroadcastDismissedLocally,
   isExamDeletedLocally,
@@ -158,6 +165,54 @@ const INITIAL_USER_PROFILE: UserProfile = {
   status: 'active',
 };
 
+function sanitizeUserForClient(user: UserProfile): UserProfile {
+  if (!user || typeof user !== 'object') return user;
+  const { password: _pw, passwordHash: _hash, ...rest } = user as any;
+  return {
+    ...rest,
+    hasPassword: Boolean(user.hasPassword || _pw || _hash),
+  };
+}
+
+function writeExamsCacheSafe(exams: Exam[]) {
+  try {
+    const slim = (exams || []).map((ex) => {
+      if (!ex || !Array.isArray(ex.questions)) return ex;
+      return {
+        ...ex,
+        questions: ex.questions.map((q: any) => {
+          const copy = { ...q };
+          if (typeof copy.pdfAttachmentUrl === 'string' && copy.pdfAttachmentUrl.startsWith('data:') && copy.pdfAttachmentUrl.length > 8_000) {
+            delete copy.pdfAttachmentUrl;
+          }
+          if (typeof copy.imageAttachment === 'string' && copy.imageAttachment.startsWith('data:') && copy.imageAttachment.length > 8_000) {
+            delete copy.imageAttachment;
+          }
+          if (typeof copy.optionsAttachmentUrl === 'string' && copy.optionsAttachmentUrl.startsWith('data:') && copy.optionsAttachmentUrl.length > 8_000) {
+            delete copy.optionsAttachmentUrl;
+          }
+          if (Array.isArray(copy.options)) {
+            copy.options = copy.options.map((opt: any) =>
+              typeof opt?.imageUrl === 'string' && opt.imageUrl.startsWith('data:') && opt.imageUrl.length > 8_000
+                ? { ...opt, imageUrl: '' }
+                : opt
+            );
+          }
+          if (Array.isArray(copy.items)) {
+            copy.items = copy.items.map((it: any) =>
+              typeof it?.imageUrl === 'string' && it.imageUrl.startsWith('data:') && it.imageUrl.length > 8_000
+                ? { ...it, imageUrl: '' }
+                : it
+            );
+          }
+          return copy;
+        }),
+      };
+    });
+    localStorage.setItem('math_liki_exams', JSON.stringify(slim));
+  } catch {}
+}
+
 function clearStoredAuthSession() {
   try {
     localStorage.removeItem('math_nbk_auth_user');
@@ -209,7 +264,7 @@ function getRestoredAuthSession(): {
 
     return {
       isAuth: true,
-      user: parsed as UserProfile,
+      user: sanitizeUserForClient(parsed as UserProfile),
       remembered: Boolean(localSaved),
       loginAt,
       expiredNotice: null,
@@ -324,6 +379,9 @@ export default function App() {
     }
   });
   const [broadcastDismissTick, setBroadcastDismissTick] = useState<number>(0);
+  const [questionBank, setQuestionBank] = useState<QuestionBankItem[]>([]);
+  const [liveQuizzes, setLiveQuizzes] = useState<LiveQuizSession[]>([]);
+  const [practiceOverrideExam, setPracticeOverrideExam] = useState<Exam | null>(null);
 
   // Cấu hình Duyệt Tự Động của Admin (Auto-Approval Settings)
   const [autoApprovalSettings, setAutoApprovalSettings] = useState<AutoApprovalSettings>({
@@ -872,7 +930,7 @@ export default function App() {
         knownPendingIds = new Set(freshPending.map((u) => u.id));
         hasLoadedUsersOnce = true;
 
-        setAllUsers(remoteData.users);
+        setAllUsers(remoteData.users.map(sanitizeUserForClient));
 
         // Đồng bộ trạng thái tài khoản đang đăng nhập (CHỈ KHI ĐANG ĐĂNG NHẬP VÀ CÓ ID HỢP LỆ)
         const curr = userProfileRef.current;
@@ -886,7 +944,7 @@ export default function App() {
               setUserProfile(INITIAL_USER_PROFILE);
               setUserRole('student');
             } else {
-              const mergedUser = { ...curr, ...fresh };
+              const mergedUser = sanitizeUserForClient({ ...curr, ...fresh });
               if (JSON.stringify(mergedUser) !== JSON.stringify(curr)) {
                 setUserProfile(mergedUser);
                 // Tuyệt đối không tự động ghi đè admin vào localStorage để tránh auto-login khi mở lại trang
@@ -1096,9 +1154,7 @@ export default function App() {
             .filter((e) => e && e.id && !deletedExamIdsRef.current.has(e.id) && !isExamDeletedLocally(e.id))
             .sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
 
-          try {
-            localStorage.setItem('math_liki_exams', JSON.stringify(finalExams));
-          } catch {}
+          writeExamsCacheSafe(finalExams);
           return finalExams;
         });
       }
@@ -1237,6 +1293,14 @@ export default function App() {
 
         setAdminBroadcasts(remoteData.adminBroadcasts);
       }
+
+      if (Array.isArray(remoteData.questionBank)) {
+        setQuestionBank(remoteData.questionBank);
+      }
+
+      if (Array.isArray(remoteData.liveQuizzes)) {
+        setLiveQuizzes(remoteData.liveQuizzes);
+      }
     });
 
     return () => {
@@ -1276,12 +1340,13 @@ export default function App() {
   // Đăng nhập thành công (Đặt mốc thời gian phiên 24 giờ)
   const handleLoginSuccess = (user: UserProfile, rememberMe = true) => {
     const loginAt = Date.now();
-    setUserProfile(user);
-    setUserRole(user.role);
+    const safeUser = sanitizeUserForClient(user);
+    setUserProfile(safeUser);
+    setUserRole(safeUser.role);
     setSessionLoginAt(loginAt);
     setSessionExpiredNotice(null);
     setIsAuthenticated(true);
-    if (user.role === 'admin') {
+    if (safeUser.role === 'admin') {
       // BẢO MẬT: KHÔNG LƯU TÀI KHOẢN ADMIN VÀO LOCALSTORAGE
       try {
         localStorage.removeItem('math_nbk_auth_user');
@@ -1295,12 +1360,12 @@ export default function App() {
       rememberSessionRef.current = rememberMe;
       try {
         if (rememberMe) {
-          localStorage.setItem('math_nbk_auth_user', JSON.stringify(user));
+          localStorage.setItem('math_nbk_auth_user', JSON.stringify(safeUser));
           localStorage.setItem(SESSION_LOGIN_AT_KEY, String(loginAt));
           sessionStorage.removeItem('math_nbk_auth_session');
           sessionStorage.removeItem(SESSION_LOGIN_AT_KEY);
         } else {
-          sessionStorage.setItem('math_nbk_auth_session', JSON.stringify(user));
+          sessionStorage.setItem('math_nbk_auth_session', JSON.stringify(safeUser));
           sessionStorage.setItem(SESSION_LOGIN_AT_KEY, String(loginAt));
           localStorage.removeItem('math_nbk_auth_user');
           localStorage.removeItem(SESSION_LOGIN_AT_KEY);
@@ -1466,14 +1531,15 @@ export default function App() {
 
   // Cập nhật thông tin hồ sơ (ảnh đại diện, mật khẩu, thông tin cá nhân) đồng bộ vào allUsers và Server DB
   const handleUpdateProfile = (updated: UserProfile) => {
-    setUserProfile(updated);
-    setAllUsers((prev) => prev.map((u) => (u.id === updated.id ? { ...u, ...updated } : u)));
-    if (updated.role !== 'admin') {
+    const safe = sanitizeUserForClient(updated);
+    setUserProfile(safe);
+    setAllUsers((prev) => prev.map((u) => (u.id === safe.id ? { ...u, ...safe } : u)));
+    if (safe.role !== 'admin') {
       try {
         if (rememberSessionRef.current) {
-          localStorage.setItem('math_nbk_auth_user', JSON.stringify(updated));
+          localStorage.setItem('math_nbk_auth_user', JSON.stringify(safe));
         } else {
-          sessionStorage.setItem('math_nbk_auth_session', JSON.stringify(updated));
+          sessionStorage.setItem('math_nbk_auth_session', JSON.stringify(safe));
         }
       } catch {}
     }
@@ -1482,22 +1548,24 @@ export default function App() {
 
   // Admin cấp mới tài khoản
   const handleCreateUser = (newUser: UserProfile) => {
-    setAllUsers((prev) => [newUser, ...prev]);
+    const safe = sanitizeUserForClient(newUser);
+    setAllUsers((prev) => [safe, ...prev]);
     dbUpdateUser(newUser).catch(console.error);
   };
 
   // Admin cập nhật tài khoản / đổi mật khẩu người dùng
   const handleUpdateUser = (updatedUser: UserProfile) => {
-    setAllUsers((prev) => prev.map((u) => (u.id === updatedUser.id ? { ...u, ...updatedUser } : u)));
+    const safe = sanitizeUserForClient(updatedUser);
+    setAllUsers((prev) => prev.map((u) => (u.id === safe.id ? { ...u, ...safe } : u)));
     dbUpdateUser(updatedUser).catch(console.error);
-    if (userProfile.id === updatedUser.id) {
-      setUserProfile(updatedUser);
-      if (updatedUser.role !== 'admin') {
+    if (userProfile.id === safe.id) {
+      setUserProfile(safe);
+      if (safe.role !== 'admin') {
         try {
           if (rememberSessionRef.current) {
-            localStorage.setItem('math_nbk_auth_user', JSON.stringify(updatedUser));
+            localStorage.setItem('math_nbk_auth_user', JSON.stringify(safe));
           } else {
-            sessionStorage.setItem('math_nbk_auth_session', JSON.stringify(updatedUser));
+            sessionStorage.setItem('math_nbk_auth_session', JSON.stringify(safe));
           }
         } catch {}
       }
@@ -1661,12 +1729,10 @@ export default function App() {
     const target = examsList.find((e) => e.id === examId);
     const title = target?.title || 'Đề thi';
 
-    // 1. Cập nhật state danh sách đề thi & localStorage
+    // 1. Cập nhật state danh sách đề thi & localStorage (đã lược bỏ ảnh nặng)
     const nextExams = examsList.filter((e) => e.id !== examId);
     setExamsList(nextExams);
-    try {
-      localStorage.setItem('math_liki_exams', JSON.stringify(nextExams));
-    } catch {}
+    writeExamsCacheSafe(nextExams);
 
     // 2. Xóa toàn bộ bài làm / bài nộp của đề thi này trong state
     setSubmissions((prev) => prev.filter((s) => s.examId !== examId));
@@ -1785,9 +1851,7 @@ export default function App() {
 
     setExamsList((prev) => {
       const next = prev.map((e) => (e.id === examId ? updatedExam : e));
-      try {
-        localStorage.setItem('math_liki_exams', JSON.stringify(next));
-      } catch {}
+      writeExamsCacheSafe(next);
       return next;
     });
 
@@ -1934,13 +1998,11 @@ export default function App() {
       targetClassIds: targetClassIds.length > 0 ? targetClassIds : undefined,
     };
 
-    // Lưu ngay lập tức vào React state + localStorage trước khi đẩy lên DB để không bao giờ mất khi F5
+    // Lưu ngay lập tức vào React state + localStorage (đã lược bỏ ảnh nặng) trước khi đẩy lên DB để không bao giờ mất khi F5
     setExamsList((prev) => {
       const filtered = prev.filter((e) => e.id !== examWithTargets.id);
       const next = [examWithTargets, ...filtered];
-      try {
-        localStorage.setItem('math_liki_exams', JSON.stringify(next));
-      } catch {}
+      writeExamsCacheSafe(next);
       return next;
     });
     setActiveExamId(examWithTargets.id);
@@ -1997,9 +2059,7 @@ export default function App() {
   // Cập nhật danh sách đề thi (Đồng bộ lên Firestore & Server DB)
   const handleUpdateExamsList = (updated: Exam[]) => {
     setExamsList(updated);
-    try {
-      localStorage.setItem('math_liki_exams', JSON.stringify(updated));
-    } catch {}
+    writeExamsCacheSafe(updated);
     dbSaveExams(updated).catch(console.error);
   };
 
@@ -2008,9 +2068,7 @@ export default function App() {
     markExamRecentlySaved(updatedExam.id);
     setExamsList((prev) => {
       const next = prev.map((e) => (e.id === updatedExam.id ? updatedExam : e));
-      try {
-        localStorage.setItem('math_liki_exams', JSON.stringify(next));
-      } catch {}
+      writeExamsCacheSafe(next);
       return next;
     });
     const regradedCount = regradeAndSyncSubmissionsForExam(updatedExam);
@@ -2104,6 +2162,76 @@ export default function App() {
     const idSet = new Set(submissionIds);
     setSubmissions((prev) => prev.filter((s) => !idSet.has(s.id)));
     await dbDeleteSubmissionsBatch(submissionIds);
+  };
+
+  const handleSaveQuestionBankItems = async (items: QuestionBankItem[]): Promise<boolean> => {
+    if (!items || items.length === 0) return false;
+    setQuestionBank((prev) => {
+      const map = new Map<string, QuestionBankItem>();
+      prev.forEach((it) => map.set(it.id, it));
+      items.forEach((it) => map.set(it.id, it));
+      return Array.from(map.values());
+    });
+    return await dbSaveQuestionBankItems(items);
+  };
+
+  const handleDeleteQuestionBankItem = async (itemId: string): Promise<boolean> => {
+    if (!itemId) return false;
+    setQuestionBank((prev) => prev.filter((it) => it.id !== itemId));
+    return await dbDeleteQuestionBankItem(itemId);
+  };
+
+  const handleSaveLiveQuiz = async (quiz: LiveQuizSession): Promise<boolean> => {
+    setLiveQuizzes((prev) => {
+      const exists = prev.some((q) => q.id === quiz.id);
+      return exists ? prev.map((q) => (q.id === quiz.id ? quiz : q)) : [quiz, ...prev];
+    });
+    return dbSaveLiveQuiz(quiz);
+  };
+
+  const handleSubmitLiveQuizAnswer = async (payload: {
+    quizId: string;
+    studentId: string;
+    studentName: string;
+    questionIndex: number;
+    answer: string;
+    isCorrect: boolean;
+    scoreDelta: number;
+  }): Promise<boolean> => {
+    setLiveQuizzes((prev) =>
+      prev.map((q) => {
+        if (q.id !== payload.quizId) return q;
+        const qKey = String(payload.questionIndex);
+        const prevP = q.participants?.[payload.studentId] || {
+          studentId: payload.studentId,
+          studentName: payload.studentName,
+          score: 0,
+          correctCount: 0,
+          answeredIndices: {},
+        };
+        if (prevP.answeredIndices && prevP.answeredIndices[qKey] !== undefined) return q;
+        return {
+          ...q,
+          participants: {
+            ...(q.participants || {}),
+            [payload.studentId]: {
+              ...prevP,
+              studentName: payload.studentName || prevP.studentName,
+              score: (prevP.score || 0) + (payload.scoreDelta || 0),
+              correctCount: (prevP.correctCount || 0) + (payload.isCorrect ? 1 : 0),
+              answeredIndices: { ...(prevP.answeredIndices || {}), [qKey]: payload.answer },
+              lastAnsweredAt: new Date().toISOString(),
+            },
+          },
+        };
+      })
+    );
+    return dbSubmitLiveQuizAnswer(payload);
+  };
+
+  const handleDeleteLiveQuiz = async (quizId: string): Promise<boolean> => {
+    setLiveQuizzes((prev) => prev.filter((q) => q.id !== quizId));
+    return dbDeleteLiveQuiz(quizId);
   };
 
   // Nội dung màn hình theo tab hiện tại và vai trò người dùng
@@ -2222,6 +2350,10 @@ export default function App() {
             resetGridNonce={classroomResetNonce}
             adminBroadcasts={visibleBroadcastsForUser}
             onDismissBroadcast={handleDismissBroadcastForUser}
+            liveQuizzes={liveQuizzes}
+            onSaveLiveQuiz={handleSaveLiveQuiz}
+            onSubmitLiveQuizAnswer={handleSubmitLiveQuizAnswer}
+            onDeleteLiveQuiz={handleDeleteLiveQuiz}
           />
         );
       }
@@ -2251,6 +2383,7 @@ export default function App() {
             submissions={visibleTeacherSubmissions}
             examsList={visibleTeacherExams}
             userRole={userProfile.role}
+            teacherName={userProfile.name}
             onSelectClassroom={() => {
               setCurrentTab('classroom');
             }}
@@ -2300,6 +2433,9 @@ export default function App() {
               setPendingExamForNotes({ exam, nonce: Date.now() });
               setCurrentTab('notes');
             }}
+            questionBankItems={questionBank}
+            onSaveQuestionBankItems={handleSaveQuestionBankItems}
+            onDeleteQuestionBankItem={handleDeleteQuestionBankItem}
           />
         );
       }
@@ -2325,6 +2461,9 @@ export default function App() {
             setPendingExamForNotes({ exam, nonce: Date.now() });
             setCurrentTab('notes');
           }}
+          questionBankItems={questionBank}
+          onSaveQuestionBankItems={handleSaveQuestionBankItems}
+          onDeleteQuestionBankItem={handleDeleteQuestionBankItem}
         />
       );
     }
@@ -2344,6 +2483,7 @@ export default function App() {
             examsList={examsList}
             onUpdateExamsList={handleUpdateExamsList}
             onSelectExamToTake={(examId, classId) => {
+              setPracticeOverrideExam(null);
               setActiveExamId(examId);
               setActiveExamClassId(classId || '');
               setCurrentTab('exam');
@@ -2363,6 +2503,10 @@ export default function App() {
             resetGridNonce={classroomResetNonce}
             adminBroadcasts={visibleBroadcastsForUser}
             onDismissBroadcast={handleDismissBroadcastForUser}
+            liveQuizzes={liveQuizzes}
+            onSaveLiveQuiz={handleSaveLiveQuiz}
+            onSubmitLiveQuizAnswer={handleSubmitLiveQuizAnswer}
+            onDeleteLiveQuiz={handleDeleteLiveQuiz}
           />
         );
       case 'student_history':
@@ -2373,22 +2517,38 @@ export default function App() {
             examsList={examsList}
             classrooms={classrooms}
             onRetakeExam={(examId) => {
+              setPracticeOverrideExam(null);
               setActiveExamId(examId);
               setCurrentTab('exam');
             }}
             onOpenExamHub={() => setCurrentTab('classroom')}
+            onStartWrongBankPractice={(practiceExam) => {
+              setPracticeOverrideExam(practiceExam);
+              setActiveExamId(practiceExam.id);
+              setCurrentTab('exam');
+            }}
           />
         );
       case 'exam':
         return (
           <ExamEngineView
             onRecordCheatLog={handleRecordCheatLog}
-            examsList={visibleStudentExams}
+            examsList={
+              practiceOverrideExam
+                ? [practiceOverrideExam, ...visibleStudentExams]
+                : visibleStudentExams
+            }
             activeExamId={activeExamId}
             onSelectExamId={setActiveExamId}
             onSubmitExam={handleAddSubmission}
-            onViewHistory={() => setCurrentTab('student_history')}
-            onExitExam={() => setCurrentTab('classroom')}
+            onViewHistory={() => {
+              setPracticeOverrideExam(null);
+              setCurrentTab('student_history');
+            }}
+            onExitExam={() => {
+              setPracticeOverrideExam(null);
+              setCurrentTab('classroom');
+            }}
             studentProfile={{ id: userProfile.id, name: userProfile.name, email: userProfile.email }}
             defaultClassId={
               activeExamClassId ||
@@ -2412,6 +2572,7 @@ export default function App() {
             examsList={examsList}
             onUpdateExamsList={handleUpdateExamsList}
             onSelectExamToTake={(examId, classId) => {
+              setPracticeOverrideExam(null);
               setActiveExamId(examId);
               setActiveExamClassId(classId || '');
               setCurrentTab('exam');
@@ -2431,6 +2592,10 @@ export default function App() {
             resetGridNonce={classroomResetNonce}
             adminBroadcasts={visibleBroadcastsForUser}
             onDismissBroadcast={handleDismissBroadcastForUser}
+            liveQuizzes={liveQuizzes}
+            onSaveLiveQuiz={handleSaveLiveQuiz}
+            onSubmitLiveQuizAnswer={handleSubmitLiveQuizAnswer}
+            onDeleteLiveQuiz={handleDeleteLiveQuiz}
           />
         );
     }
@@ -2451,7 +2616,10 @@ export default function App() {
         <AuthLoginView
           allUsers={allUsers}
           onLoginSuccess={handleLoginSuccess}
-          onRegisterUser={handleCreateUser}
+          onRegisterUser={(user) => {
+            const safe = sanitizeUserForClient(user);
+            setAllUsers((prev) => (prev.some((u) => u.id === safe.id) ? prev : [safe, ...prev]));
+          }}
           autoApprovalSettings={autoApprovalSettings}
           sessionExpiredNotice={sessionExpiredNotice}
           onDismissSessionNotice={() => setSessionExpiredNotice(null)}

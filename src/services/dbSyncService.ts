@@ -25,6 +25,9 @@ import {
   Exam,
   AutoApprovalSettings,
   AdminBroadcastMessage,
+  QuestionBankItem,
+  LiveQuizSession,
+  DatabaseHealthReport,
   resolveBroadcastCategory,
   sortAdminBroadcasts,
 } from '../types/math';
@@ -266,6 +269,8 @@ export interface DatabaseState {
   classroomLessons: ClassroomLesson[];
   classroomMessages: Record<string, ClassroomChatMessage[]>;
   exams: Exam[];
+  questionBank?: QuestionBankItem[];
+  liveQuizzes?: LiveQuizSession[];
   deletedExamIds?: string[];
   deletedSubmissionIds?: string[];
   deletedCheatLogIds?: string[];
@@ -289,17 +294,16 @@ export const DEFAULT_ADMIN_PROFILE: UserProfile = {
   schoolName: 'Toán Học LIKI',
   phone: '024 3858 1234',
   bio: 'Quản trị viên toàn quyền hệ thống Toán Học LIKI.',
-  password: 'Anhhungxom8@',
+  hasPassword: true,
   status: 'active',
 };
 
-// Đảm bảo luôn có tài khoản Admin mẫu trên Firestore khi khởi động
+// Đảm bảo luôn có tài khoản Admin trên Firestore khi khởi động (không lưu plaintext password)
 let adminSeeded = false;
 async function ensureAdminSeeded() {
   if (adminSeeded) return;
   adminSeeded = true;
   try {
-    // Dọn dẹp tài khoản admin cũ usr_admin_01 nếu còn tồn tại
     try {
       const oldRef = doc(db, 'users', 'usr_admin_01');
       const oldSnap = await getDoc(oldRef);
@@ -313,7 +317,11 @@ async function ensureAdminSeeded() {
     if (!snap.exists()) {
       await setDoc(adminRef, DEFAULT_ADMIN_PROFILE);
     } else {
-      await setDoc(adminRef, DEFAULT_ADMIN_PROFILE, { merge: true });
+      const data = snap.data() || {};
+      if ('password' in data) {
+        const { password: _drop, ...cleaned } = data;
+        await setDoc(adminRef, { ...cleaned, ...DEFAULT_ADMIN_PROFILE });
+      }
     }
   } catch (err) {
     console.warn('Lỗi kiểm tra admin Firestore:', err);
@@ -395,85 +403,105 @@ export async function dbSaveAdminSettings(settings: AutoApprovalSettings): Promi
 }
 
 /**
- * Gửi yêu cầu đăng ký tài khoản mới lên Firestore & Server (hỗ trợ Duyệt Tự Động)
+ * Xác thực đăng nhập an toàn qua Server (/api/auth/login với scrypt)
  */
-export async function dbRegisterUser(newUser: UserProfile): Promise<{ success: boolean; error?: string; user?: UserProfile; isAutoApproved?: boolean }> {
+export async function dbLoginWithCredentials(
+  identifier: string,
+  password: string,
+  fallbackUser?: UserProfile
+): Promise<{ success: boolean; user?: UserProfile; error?: string }> {
   try {
-    const resolvedId = (newUser.id || `${newUser.role === 'teacher' ? 'usr_teacher' : 'usr_student'}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`).trim().toLowerCase();
-    const userRef = doc(db, 'users', resolvedId);
-    const snap = await getDoc(userRef);
-
-    if (snap.exists()) {
-      return {
-        success: false,
-        error: 'Mã ID tài khoản này đã tồn tại trên hệ thống! Vui lòng chọn ID khác.',
-      };
-    }
-
-    // Kiểm tra trùng Email trên Firestore
-    const qEmail = query(collection(db, 'users'), where('email', '==', newUser.email.trim().toLowerCase()));
-    const emailSnap = await getDocs(qEmail);
-    if (!emailSnap.empty) {
-      return {
-        success: false,
-        error: 'Địa chỉ Email này đã tồn tại trên hệ thống!',
-      };
-    }
-
-    // Đọc cấu hình Duyệt Tự Động từ LocalStorage hoặc mặc định
-    let autoApproval: AutoApprovalSettings | null = null;
-    try {
-      const cached = localStorage.getItem('math_liki_auto_approval_settings');
-      if (cached) autoApproval = JSON.parse(cached);
-    } catch {}
-
-    const isAutoApprove = Boolean(
-      autoApproval?.enabled &&
-      ((newUser.role === 'student' && autoApproval.autoApproveStudents) ||
-       (newUser.role === 'teacher' && autoApproval.autoApproveTeachers))
-    );
-
-    const initialStatus = isAutoApprove ? 'active' : 'pending_approval';
-    const initialTier = isAutoApprove ? (autoApproval?.defaultTier || newUser.tier || 'free') : (newUser.tier || 'free');
-
-    const payload = {
-      ...newUser,
-      id: resolvedId,
-      email: newUser.email.trim().toLowerCase(),
-      status: initialStatus as 'active' | 'pending_approval',
-      tier: initialTier,
-      requestedAt: new Date().toISOString(),
-      ...(isAutoApprove ? { approvedAt: new Date().toISOString() } : {}),
-    };
-
-    await setDoc(userRef, payload);
-
-    // Gửi tới server endpoint để đồng bộ song song
-    fetch('/api/db/register', {
+    const res = await fetch('/api/auth/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ user: payload }),
-    }).catch(() => {});
-
-    return { success: true, user: payload, isAutoApproved: isAutoApprove };
-  } catch (err: any) {
-    // Fallback qua server nếu Firestore bị gián đoạn
-    try {
-      const res = await fetch('/api/db/register', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ user: newUser }),
-      });
-      const data = await res.json();
-      return {
-        success: data.success,
-        error: data.error,
-        user: data.user,
-        isAutoApproved: data.isAutoApproved,
-      };
-    } catch {
-      return { success: false, error: err.message || 'Lỗi kết nối cơ sở dữ liệu đám mây.' };
+      body: JSON.stringify({ identifier, password, fallbackUser }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.success && data.user) {
+      return { success: true, user: data.user as UserProfile };
     }
+    return { success: false, error: data.error || 'Đăng nhập không thành công!' };
+  } catch {
+    return { success: false, error: 'Không thể kết nối máy chủ xác thực. Vui lòng thử lại!' };
+  }
+}
+
+/**
+ * Lấy báo cáo dung lượng & sức khỏe CSDL
+ */
+export async function dbFetchHealthStats(): Promise<DatabaseHealthReport | null> {
+  try {
+    const res = await fetch('/api/db/health', { headers: { 'Cache-Control': 'no-cache' } });
+    if (res.ok) {
+      const json = await res.json();
+      if (json.success && json.health) return json.health as DatabaseHealthReport;
+    }
+  } catch {}
+  return null;
+}
+
+/**
+ * Chạy tác vụ dọn dẹp / tối ưu CSDL từ Admin
+ */
+export async function dbRunAdminCleanup(
+  action: 'purge_old_cheat_logs' | 'purge_finished_live_quizzes' | 'dedupe_submissions' | 'trim_tombstones',
+  days = 30
+): Promise<{ success: boolean; removedCount: number; health?: DatabaseHealthReport }> {
+  try {
+    const res = await fetch('/api/db/cleanup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, days }),
+    });
+    const json = await res.json();
+    if (res.ok && json.success) {
+      return { success: true, removedCount: json.removedCount || 0, health: json.health };
+    }
+  } catch {}
+  return { success: false, removedCount: 0 };
+}
+
+/**
+ * Gửi yêu cầu đăng ký tài khoản mới (Server băm scrypt trước rồi đồng bộ Firestore)
+ */
+export async function dbRegisterUser(
+  newUser: UserProfile
+): Promise<{ success: boolean; error?: string; user?: UserProfile; isAutoApproved?: boolean }> {
+  try {
+    // 1. Gửi tới Server API để băm mật khẩu an toàn bằng scrypt và kiểm tra trùng
+    const serverRes = await fetch('/api/db/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ user: newUser }),
+    });
+    const serverData = await serverRes.json().catch(() => ({}));
+    if (!serverRes.ok || !serverData.success) {
+      return {
+        success: false,
+        error: serverData.error || 'Không thể đăng ký tài khoản!',
+      };
+    }
+
+    const sanitizedUser = serverData.user as UserProfile;
+    const cloudRecord = cleanForFirestore({
+      ...sanitizedUser,
+      ...(serverData.passwordHash ? { passwordHash: serverData.passwordHash } : {}),
+    });
+
+    // 2. Đồng bộ lên Firestore (tuyệt đối không lưu plaintext password)
+    try {
+      await setDoc(doc(db, 'users', sanitizedUser.id), cloudRecord, { merge: true });
+    } catch (fsErr) {
+      console.warn('Cảnh báo lưu đăng ký lên Firestore:', fsErr);
+    }
+
+    return {
+      success: true,
+      user: sanitizedUser,
+      isAutoApproved: Boolean(serverData.isAutoApproved),
+    };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Lỗi kết nối máy chủ đăng ký.' };
   }
 }
 
@@ -605,18 +633,31 @@ export async function dbDeleteUser(userId: string): Promise<boolean> {
 }
 
 /**
- * Cập nhật thông tin hồ sơ
+ * Cập nhật thông tin hồ sơ (server băm mật khẩu mới trước khi đồng bộ Firestore)
  */
 export async function dbUpdateUser(user: UserProfile): Promise<boolean> {
   try {
-    await setDoc(doc(db, 'users', user.id), user, { merge: true });
+    let cloudUser = { ...user };
+    delete cloudUser.password;
 
-    fetch('/api/db/user/update', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ user }),
-    }).catch(() => {});
+    try {
+      const serverRes = await fetch('/api/db/user/update', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ user }),
+      });
+      if (serverRes.ok) {
+        const json = await serverRes.json();
+        if (json?.user) {
+          cloudUser = {
+            ...json.user,
+            ...(json.passwordHash ? { passwordHash: json.passwordHash } : {}),
+          };
+        }
+      }
+    } catch {}
 
+    await setDoc(doc(db, 'users', user.id), cleanForFirestore(cloudUser), { merge: true });
     return true;
   } catch {
     return false;
@@ -1260,6 +1301,10 @@ function sanitizeExamForFirestore(exam: Exam): any {
       if (q.latex) cleanQ.latex = q.latex;
       if (q.explanation) cleanQ.explanation = q.explanation;
       if (q.pdfAttachmentName) cleanQ.pdfAttachmentName = q.pdfAttachmentName;
+      if (q.topic) cleanQ.topic = q.topic;
+      if (q.difficulty) cleanQ.difficulty = q.difficulty;
+      if (q.grade) cleanQ.grade = q.grade;
+      if (q.interactiveEmbed) cleanQ.interactiveEmbed = q.interactiveEmbed;
 
       // Bảo toàn ảnh cắt đề bài (hỗ trợ cả pdfAttachmentUrl và imageAttachment)
       const promptImg = q.pdfAttachmentUrl || q.imageAttachment;
@@ -1375,6 +1420,49 @@ function examHasInlineImages(exam: Exam): boolean {
   });
 }
 
+function stripHeavyImagesForLocalStorage(exams: Exam[]): Exam[] {
+  return exams.map((ex) => {
+    if (!ex || !Array.isArray(ex.questions)) return ex;
+    return {
+      ...ex,
+      questions: ex.questions.map((q: any) => {
+        const copy = { ...q };
+        if (typeof copy.pdfAttachmentUrl === 'string' && copy.pdfAttachmentUrl.startsWith('data:') && copy.pdfAttachmentUrl.length > 8_000) {
+          delete copy.pdfAttachmentUrl;
+        }
+        if (typeof copy.imageAttachment === 'string' && copy.imageAttachment.startsWith('data:') && copy.imageAttachment.length > 8_000) {
+          delete copy.imageAttachment;
+        }
+        if (typeof copy.optionsAttachmentUrl === 'string' && copy.optionsAttachmentUrl.startsWith('data:') && copy.optionsAttachmentUrl.length > 8_000) {
+          delete copy.optionsAttachmentUrl;
+        }
+        if (Array.isArray(copy.options)) {
+          copy.options = copy.options.map((opt: any) =>
+            typeof opt?.imageUrl === 'string' && opt.imageUrl.startsWith('data:') && opt.imageUrl.length > 8_000
+              ? { ...opt, imageUrl: '' }
+              : opt
+          );
+        }
+        if (Array.isArray(copy.items)) {
+          copy.items = copy.items.map((it: any) =>
+            typeof it?.imageUrl === 'string' && it.imageUrl.startsWith('data:') && it.imageUrl.length > 8_000
+              ? { ...it, imageUrl: '' }
+              : it
+          );
+        }
+        return copy;
+      }),
+    };
+  });
+}
+
+function writeExamsCacheSafe(exams: Exam[]) {
+  try {
+    if (typeof window === 'undefined') return;
+    localStorage.setItem('math_liki_exams', JSON.stringify(stripHeavyImagesForLocalStorage(exams)));
+  } catch {}
+}
+
 function saveExamToLocalStorageImmediate(exam: Exam) {
   try {
     if (typeof window === 'undefined') return;
@@ -1382,7 +1470,7 @@ function saveExamToLocalStorageImmediate(exam: Exam) {
     const existingList: Exam[] = raw ? JSON.parse(raw) : [];
     const safeList = Array.isArray(existingList) ? existingList : [];
     const nextList = [exam, ...safeList.filter((e) => e && e.id && e.id !== exam.id && !deletedExamIdsSet.has(e.id))];
-    localStorage.setItem('math_liki_exams', JSON.stringify(nextList));
+    writeExamsCacheSafe(nextList);
   } catch {}
 }
 
@@ -1460,15 +1548,13 @@ export async function dbSaveExam(exam: Exam): Promise<boolean> {
       return null;
     });
 
-  // 4. Đồng bộ lên Firestore Real-time Database (cả 'exams', 'published_exams', và gỡ khỏi 'meta/deleted_exams')
+  // 4. Đồng bộ lên Firestore Real-time Database (chỉ ghi 1 collection 'exams' để tránh nhân đôi dung lượng & lượt ghi)
   const firestoreExam = ensureFirestoreDocSizeSafe(cleanExam);
-  const publishedExamPayload = ensureFirestoreDocSizeSafe(sanitizePublishedExamForFirestore(firestoreExam));
   let firestoreSaved = false;
   const firestorePromise = (async () => {
     try {
       await Promise.all([
         setDoc(doc(db, 'exams', cleanExam.id), firestoreExam, { merge: true }),
-        setDoc(doc(db, 'published_exams', cleanExam.id), publishedExamPayload, { merge: true }),
         setDoc(doc(db, 'meta', 'deleted_exams'), { ids: arrayRemove(cleanExam.id) }, { merge: true }).catch(() => {}),
       ]);
       firestoreSaved = true;
@@ -1699,9 +1785,7 @@ export async function dbSaveExams(exams: Exam[]): Promise<boolean> {
     activeAccumulatorRef.exams = cleanExams;
   }
 
-  try {
-    localStorage.setItem('math_liki_exams', JSON.stringify(cleanExams));
-  } catch {}
+  writeExamsCacheSafe(cleanExams);
 
   const serverPromise = fetch('/api/db/exams', {
     method: 'POST',
@@ -1714,11 +1798,7 @@ export async function dbSaveExams(exams: Exam[]): Promise<boolean> {
       for (const ex of cleanExams) {
         if (ex && ex.id) {
           const firestoreExam = ensureFirestoreDocSizeSafe(ex);
-          const publishedPayload = ensureFirestoreDocSizeSafe(sanitizePublishedExamForFirestore(firestoreExam));
-          await Promise.all([
-            setDoc(doc(db, 'exams', ex.id), firestoreExam, { merge: true }),
-            setDoc(doc(db, 'published_exams', ex.id), publishedPayload, { merge: true }),
-          ]);
+          await setDoc(doc(db, 'exams', ex.id), firestoreExam, { merge: true });
         }
       }
     } catch (err) {
@@ -2372,16 +2452,150 @@ function mergeNonDeletedExams(existingExams: Exam[], incomingExams: Exam[]): Exa
 }
 
 /**
+ * Lưu / thêm mới danh sách câu hỏi vào Ngân hàng câu hỏi
+ */
+export async function dbSaveQuestionBankItems(items: QuestionBankItem[]): Promise<boolean> {
+  const valid = items.filter((it) => it && it.id).map((it) => cleanForFirestore(it));
+  if (valid.length === 0) return true;
+
+  if (activeAccumulatorRef) {
+    const map = new Map<string, QuestionBankItem>();
+    (activeAccumulatorRef.questionBank || []).forEach((it) => map.set(it.id, it));
+    valid.forEach((it) => map.set(it.id, it));
+    activeAccumulatorRef.questionBank = Array.from(map.values());
+    activeDispatchRef?.();
+  }
+
+  const serverPromise = fetch('/api/db/question-bank/save', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ items: valid }),
+  }).catch(() => null);
+
+  const firestorePromise = Promise.allSettled(
+    valid.map((it) => setDoc(doc(db, 'question_bank', it.id), it, { merge: true }))
+  );
+
+  await Promise.allSettled([serverPromise, firestorePromise]);
+  return true;
+}
+
+export async function dbDeleteQuestionBankItem(itemId: string): Promise<boolean> {
+  if (!itemId) return false;
+  if (activeAccumulatorRef) {
+    activeAccumulatorRef.questionBank = (activeAccumulatorRef.questionBank || []).filter((it) => it.id !== itemId);
+    activeDispatchRef?.();
+  }
+  const serverPromise = fetch('/api/db/question-bank/delete', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ itemId }),
+  }).catch(() => null);
+  const firestorePromise = deleteDoc(doc(db, 'question_bank', itemId)).catch(() => null);
+  await Promise.allSettled([serverPromise, firestorePromise]);
+  return true;
+}
+
+/**
+ * Đấu trường Live Quiz trong nhóm lớp
+ */
+export async function dbSaveLiveQuiz(quiz: LiveQuizSession): Promise<boolean> {
+  if (!quiz || !quiz.id) return false;
+  const cleaned = cleanForFirestore({ ...quiz, updatedAt: new Date().toISOString() });
+  if (activeAccumulatorRef) {
+    const list = activeAccumulatorRef.liveQuizzes || [];
+    const idx = list.findIndex((q) => q.id === cleaned.id);
+    activeAccumulatorRef.liveQuizzes =
+      idx >= 0 ? list.map((q) => (q.id === cleaned.id ? cleaned : q)) : [cleaned, ...list];
+    activeDispatchRef?.();
+  }
+
+  const serverPromise = fetch('/api/db/live-quizzes/save', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ quiz: cleaned }),
+  }).catch(() => null);
+
+  const firestorePromise = setDoc(doc(db, 'live_quizzes', cleaned.id), cleaned, { merge: true }).catch(() => null);
+  await Promise.allSettled([serverPromise, firestorePromise]);
+  return true;
+}
+
+export async function dbSubmitLiveQuizAnswer(payload: {
+  quizId: string;
+  studentId: string;
+  studentName: string;
+  questionIndex: number;
+  answer: string;
+  isCorrect: boolean;
+  scoreDelta: number;
+}): Promise<boolean> {
+  const serverPromise = fetch('/api/db/live-quizzes/answer', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  }).catch(() => null);
+
+  const firestorePromise = (async () => {
+    try {
+      const ref = doc(db, 'live_quizzes', payload.quizId);
+      const snap = await getDoc(ref);
+      if (!snap.exists()) return;
+      const quiz = snap.data() as LiveQuizSession;
+      const qKey = String(payload.questionIndex);
+      const prev = quiz.participants?.[payload.studentId] || {
+        studentId: payload.studentId,
+        studentName: payload.studentName,
+        score: 0,
+        correctCount: 0,
+        answeredIndices: {},
+      };
+      if (prev.answeredIndices && prev.answeredIndices[qKey] !== undefined) return;
+      const updatedParticipant = {
+        ...prev,
+        studentName: payload.studentName || prev.studentName,
+        score: (prev.score || 0) + (Number(payload.scoreDelta) || 0),
+        correctCount: (prev.correctCount || 0) + (payload.isCorrect ? 1 : 0),
+        answeredIndices: { ...(prev.answeredIndices || {}), [qKey]: String(payload.answer ?? '') },
+        lastAnsweredAt: new Date().toISOString(),
+      };
+      await updateDoc(ref, {
+        [`participants.${payload.studentId}`]: cleanForFirestore(updatedParticipant),
+        updatedAt: new Date().toISOString(),
+      });
+    } catch {}
+  })();
+
+  await Promise.allSettled([serverPromise, firestorePromise]);
+  return true;
+}
+
+export async function dbDeleteLiveQuiz(quizId: string): Promise<boolean> {
+  if (!quizId) return false;
+  if (activeAccumulatorRef) {
+    activeAccumulatorRef.liveQuizzes = (activeAccumulatorRef.liveQuizzes || []).filter((q) => q.id !== quizId);
+    activeDispatchRef?.();
+  }
+  const serverPromise = fetch('/api/db/live-quizzes/delete', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ quizId }),
+  }).catch(() => null);
+  const firestorePromise = deleteDoc(doc(db, 'live_quizzes', quizId)).catch(() => null);
+  await Promise.allSettled([serverPromise, firestorePromise]);
+  return true;
+}
+
+/**
  * Thiết lập cơ chế tự động đồng bộ Real-Time qua Firestore onSnapshot
- * Đồng bộ ngay lập tức (<100ms) giữa Điện thoại, Máy tính, Máy tính bảng và mọi trình duyệt.
+ * Kết hợp kiểm tra version nhẹ mỗi 15s (chỉ tải full state khi có thay đổi).
  */
 export function startDbPolling(
   onRemoteUpdate: (state: DatabaseState) => void,
-  intervalMs = 1500
+  intervalMs = 15000
 ): () => void {
   testConnection();
   ensureAdminSeeded();
-  dbSyncExistingExamsToPublished();
 
   // Khởi tạo ngay từ localStorage cache để màn hình không bị chớp hay mất đề thi khi F5
   let initialCachedClassrooms: Classroom[] = [];
@@ -2409,6 +2623,8 @@ export function startDbPolling(
     classroomLessons: [],
     classroomMessages: {},
     exams: initialCachedExams.filter((e) => e && e.id && e.id !== 'exam_bgd_2025_01' && !deletedExamIdsSet.has(e.id)),
+    questionBank: [],
+    liveQuizzes: [],
     deletedExamIds: Array.from(deletedExamIdsSet),
     deletedCheatLogIds: Array.from(deletedCheatLogIdsSet),
     adminBroadcasts: initialCachedBroadcasts.filter((b) => b && b.id && !deletedBroadcastIdsSet.has(b.id)),
@@ -2427,17 +2643,18 @@ export function startDbPolling(
   activeAccumulatorRef = stateAccumulator;
   activeDispatchRef = dispatchUpdate;
 
-  // 1. Lắng nghe thay đổi User trên Firestore Real-time
+  // 1. Lắng nghe thay đổi User trên Firestore Real-time (ẩn mật khẩu plaintext)
   const unsubUsers = onSnapshot(collection(db, 'users'), (snapshot) => {
     const usersList: UserProfile[] = [];
     snapshot.forEach((d) => {
-      usersList.push(d.data() as UserProfile);
+      const raw = d.data() as UserProfile;
+      if (raw) {
+        const { password: _drop, ...safe } = raw;
+        usersList.push({ ...safe, hasPassword: Boolean(raw.passwordHash || _drop) });
+      }
     });
 
-    // Loại bỏ tài khoản mẫu cũ usr_admin_01 nếu còn sót lại
     const filteredUsers = usersList.filter((u) => u.id !== 'usr_admin_01');
-
-    // Luôn bảo đảm có tài khoản admin duy nhất đã cấu hình
     if (!filteredUsers.some((u) => u.id === DEFAULT_ADMIN_PROFILE.id)) {
       filteredUsers.unshift(DEFAULT_ADMIN_PROFILE);
     }
@@ -2660,45 +2877,45 @@ export function startDbPolling(
       }));
     }
 
-    try {
-      localStorage.setItem('math_liki_exams', JSON.stringify(stateAccumulator.exams));
-    } catch {}
+    writeExamsCacheSafe(stateAccumulator.exams);
     dispatchUpdate();
     scheduleExamImageCloudMigration(stateAccumulator.exams);
   }, (err) => {
     console.warn('Lỗi Firestore exams onSnapshot:', err);
   });
 
-  // 5c. Lắng nghe mục 'published_exams' trên Firestore Real-time (Kho các đề đã xuất bản)
-  const unsubPublishedExams = onSnapshot(collection(db, 'published_exams'), (snapshot) => {
-    snapshot.docChanges().forEach((change) => {
-      if (change.type === 'removed' && !isExamRecentlySaved(change.doc.id)) {
-        deletedExamIdsSet.add(change.doc.id);
-        recentlySavedExamIds.delete(change.doc.id);
-      }
-    });
-    persistDeletedExamIds();
-
-    const publishedList: Exam[] = [];
-    snapshot.forEach((d) => {
-      const data = d.data() as Exam;
-      if (data && data.id && data.id !== 'exam_bgd_2025_01' && !deletedExamIdsSet.has(data.id)) {
-        publishedList.push(data);
-      }
-    });
-
-    const merged = mergeNonDeletedExams(stateAccumulator.exams, publishedList);
-    if (merged.length !== stateAccumulator.exams.length || JSON.stringify(merged) !== JSON.stringify(stateAccumulator.exams)) {
+  // 5c. Đọc dự phòng 1 lần từ published_exams cũ nếu chưa có đề (không mở listener thứ hai để tiết kiệm 50% lượt đọc)
+  dbFetchPublishedExams().then((legacyPublished) => {
+    if (legacyPublished.length === 0) return;
+    const merged = mergeNonDeletedExams(stateAccumulator.exams, legacyPublished);
+    if (merged.length !== stateAccumulator.exams.length) {
       stateAccumulator.exams = merged;
-      try {
-        localStorage.setItem('math_liki_exams', JSON.stringify(stateAccumulator.exams));
-      } catch {}
+      writeExamsCacheSafe(stateAccumulator.exams);
       dispatchUpdate();
-      scheduleExamImageCloudMigration(stateAccumulator.exams);
     }
-  }, (err) => {
-    console.warn('Lỗi Firestore published_exams onSnapshot:', err);
-  });
+  }).catch(() => {});
+
+  // 5d. Lắng nghe Ngân hàng câu hỏi & Đấu trường Live Quiz trên Firestore
+  const unsubQuestionBank = onSnapshot(collection(db, 'question_bank'), (snapshot) => {
+    const items: QuestionBankItem[] = [];
+    snapshot.forEach((d) => {
+      const it = d.data() as QuestionBankItem;
+      if (it && it.id) items.push(it);
+    });
+    stateAccumulator.questionBank = items;
+    dispatchUpdate();
+  }, () => {});
+
+  const unsubLiveQuizzes = onSnapshot(collection(db, 'live_quizzes'), (snapshot) => {
+    const list: LiveQuizSession[] = [];
+    snapshot.forEach((d) => {
+      const q = d.data() as LiveQuizSession;
+      if (q && q.id) list.push(q);
+    });
+    list.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+    stateAccumulator.liveQuizzes = list;
+    dispatchUpdate();
+  }, () => {});
 
   // 6. Lắng nghe Tin nhắn chat nhóm lớp trên Firestore Real-time (Đồng bộ tức thời mọi máy)
   const unsubMessages = onSnapshot(collection(db, 'messages'), (snapshot) => {
@@ -2775,14 +2992,27 @@ export function startDbPolling(
     console.warn('Lỗi Firestore admin_broadcasts onSnapshot:', err);
   });
 
-  // 7. Polling dự phòng qua server endpoint song song (Bảo đảm luôn đồng bộ kể cả khi Firestore mất mạng)
-  const fallbackPoll = async () => {
+  // 7. Polling dự phòng thông minh: kiểm tra /api/db/version trước, chỉ tải full /api/db/state khi version thay đổi
+  let lastSyncedServerVersion = -1;
+  const fallbackPoll = async (forceFull = false) => {
     try {
+      if (!forceFull && lastSyncedServerVersion >= 0) {
+        const vRes = await fetch('/api/db/version', { headers: { 'Cache-Control': 'no-cache' } });
+        if (vRes.ok) {
+          const vJson = await vRes.json();
+          if (vJson?.success && typeof vJson.version === 'number' && vJson.version === lastSyncedServerVersion) {
+            return;
+          }
+        }
+      }
       const res = await fetch('/api/db/state', {
         headers: { 'Cache-Control': 'no-cache' },
       });
       if (res.ok) {
         const json = await res.json();
+        if (typeof json.version === 'number') {
+          lastSyncedServerVersion = json.version;
+        }
         if (json.success && json.data) {
           let hasChanges = false;
 
@@ -2885,9 +3115,7 @@ export function startDbPolling(
             const mergedExams = mergeNonDeletedExams(stateAccumulator.exams, serverExams);
             if (mergedExams.length !== stateAccumulator.exams.length || JSON.stringify(mergedExams) !== JSON.stringify(stateAccumulator.exams)) {
               stateAccumulator.exams = mergedExams;
-              try {
-                localStorage.setItem('math_liki_exams', JSON.stringify(mergedExams));
-              } catch {}
+              writeExamsCacheSafe(mergedExams);
               hasChanges = true;
             }
 
@@ -2974,6 +3202,22 @@ export function startDbPolling(
               hasChanges = true;
             }
           }
+          if (Array.isArray(json.data.questionBank)) {
+            const qbMap = new Map<string, QuestionBankItem>();
+            (stateAccumulator.questionBank || []).forEach((it) => qbMap.set(it.id, it));
+            (json.data.questionBank as QuestionBankItem[]).forEach((it) => {
+              if (it && it.id) qbMap.set(it.id, it);
+            });
+            const mergedQb = Array.from(qbMap.values());
+            if (mergedQb.length !== (stateAccumulator.questionBank || []).length) {
+              stateAccumulator.questionBank = mergedQb;
+              hasChanges = true;
+            }
+          }
+          if (Array.isArray(json.data.liveQuizzes)) {
+            stateAccumulator.liveQuizzes = json.data.liveQuizzes as LiveQuizSession[];
+            hasChanges = true;
+          }
           if (hasChanges) {
             dispatchUpdate();
           }
@@ -2985,9 +3229,9 @@ export function startDbPolling(
   };
 
   // Kích hoạt nạp ngay lập tức khi mở trang / F5 để không bị trễ
-  fallbackPoll();
+  fallbackPoll(true);
 
-  const timer = setInterval(fallbackPoll, intervalMs * 2);
+  const timer = setInterval(() => fallbackPoll(false), Math.max(8000, intervalMs));
 
   return () => {
     unsubUsers();
@@ -2997,7 +3241,8 @@ export function startDbPolling(
     unsubLessons();
     unsubDeletedExamsMeta();
     unsubExams();
-    unsubPublishedExams();
+    unsubQuestionBank();
+    unsubLiveQuizzes();
     unsubMessages();
     unsubBroadcasts();
     clearInterval(timer);

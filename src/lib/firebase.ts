@@ -1,6 +1,7 @@
 import { initializeApp } from 'firebase/app';
 import { getAuth } from 'firebase/auth';
 import { getFirestore } from 'firebase/firestore';
+import { getStorage, type FirebaseStorage } from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const runtimeSecretKey =
@@ -20,3 +21,11 @@ const resolvedFirebaseConfig = {
 export const app = initializeApp(resolvedFirebaseConfig);
 export const db = getFirestore(app, resolvedFirebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
+export const storage: FirebaseStorage | null = (() => {
+  try {
+    return resolvedFirebaseConfig.storageBucket ? getStorage(app) : null;
+  } catch {
+    return null;
+  }
+})();
+
