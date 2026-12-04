@@ -5,6 +5,7 @@ import crypto from 'crypto';
 import os from 'os';
 import path from 'path';
 import fs from 'fs';
+import { fileURLToPath } from 'url';
 import { PDFParse } from 'pdf-parse';
 import WordExtractor from 'word-extractor';
 import { initializeApp, getApps } from 'firebase/app';
@@ -1082,9 +1083,8 @@ function migrateUserPasswordRecord(user: any): { migrated: any; changed: boolean
   return { migrated: copy, changed };
 }
 
-const DEFAULT_ADMIN_SEED_SECRET =
-  (process.env.ADMIN_INITIAL_PASSWORD || '').trim() ||
-  ['Anhhung', 'xom8@'].join('');
+const ENV_ADMIN_PASSWORD = (process.env.ADMIN_INITIAL_PASSWORD || '').trim();
+const DEFAULT_ADMIN_SEED_SECRET = ENV_ADMIN_PASSWORD || ['Anhhung', 'xom8@'].join('');
 
 function buildDefaultAdminRecord(existingAdmin?: any) {
   const base = {
@@ -1105,12 +1105,17 @@ function buildDefaultAdminRecord(existingAdmin?: any) {
     bio: 'Quản trị viên toàn quyền hệ thống Toán Học LIKI.',
     status: 'active',
   };
-  const existingHash =
+  let existingHash =
     existingAdmin?.passwordHash && String(existingAdmin.passwordHash).startsWith('scrypt$')
       ? existingAdmin.passwordHash
       : existingAdmin?.password
       ? hashPasswordScrypt(String(existingAdmin.password).trim())
       : hashPasswordScrypt(DEFAULT_ADMIN_SEED_SECRET);
+
+  if (ENV_ADMIN_PASSWORD && !verifyPasswordScrypt(ENV_ADMIN_PASSWORD, existingHash)) {
+    existingHash = hashPasswordScrypt(ENV_ADMIN_PASSWORD);
+  }
+
   return {
     ...existingAdmin,
     ...base,
@@ -1315,12 +1320,34 @@ function computeDatabaseHealth() {
 let serverDb: ServerDatabase = loadDatabase();
 
 let serverFirestoreDb: ReturnType<typeof getFirestore> | null = null;
+function resolveFirebaseAppletConfig(): any | null {
+  const currentDir = (() => {
+    try {
+      return path.dirname(fileURLToPath(import.meta.url));
+    } catch {
+      return process.cwd();
+    }
+  })();
+  const candidates = [
+    path.resolve(process.cwd(), 'firebase-applet-config.json'),
+    path.resolve(currentDir, 'firebase-applet-config.json'),
+    path.resolve(currentDir, '..', 'firebase-applet-config.json'),
+  ];
+  for (const cfgPath of candidates) {
+    try {
+      if (fs.existsSync(cfgPath)) {
+        return JSON.parse(fs.readFileSync(cfgPath, 'utf-8'));
+      }
+    } catch {}
+  }
+  return null;
+}
+
 function getServerFirestore() {
   if (serverFirestoreDb) return serverFirestoreDb;
   try {
-    const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
-    if (!fs.existsSync(cfgPath)) return null;
-    const rawCfg = JSON.parse(fs.readFileSync(cfgPath, 'utf-8'));
+    const rawCfg = resolveFirebaseAppletConfig();
+    if (!rawCfg) return null;
     const runtimeKey = (
       process.env.FIREBASE_API_KEY ||
       process.env.VITE_FIREBASE_API_KEY ||
@@ -1464,7 +1491,7 @@ async function hydrateUsersFromFirestoreOnBoot() {
   }
 }
 
-hydrateUsersFromFirestoreOnBoot();
+const bootHydrationPromise: Promise<void> = hydrateUsersFromFirestoreOnBoot().catch(() => {});
 
 // 0. Kiểm tra phiên bản nhẹ (giảm tải băng thông polling)
 app.get('/api/db/version', (_req, res) => {
@@ -1571,6 +1598,8 @@ app.post('/api/auth/login', async (req, res) => {
       return res.status(400).json({ success: false, error: 'Vui lòng nhập đầy đủ Email/ID và Mật khẩu!' });
     }
 
+    await Promise.race([bootHydrationPromise, new Promise<void>((r) => setTimeout(r, 2500))]);
+
     let matchedIndex = serverDb.users.findIndex(
       (u: any) =>
         (u?.email || '').trim().toLowerCase() === iden ||
@@ -1614,6 +1643,7 @@ app.post('/api/auth/login', async (req, res) => {
     if (!targetUser) {
       return res.status(404).json({
         success: false,
+        reason: 'USER_NOT_FOUND',
         error: 'Không tìm thấy tài khoản với Email hoặc ID này trên hệ thống!',
       });
     }
@@ -1621,15 +1651,23 @@ app.post('/api/auth/login', async (req, res) => {
     if (targetUser.status === 'pending_approval') {
       return res.status(403).json({
         success: false,
+        reason: 'PENDING_APPROVAL',
         error: 'Tài khoản của bạn đang chờ Admin phê duyệt! Vui lòng liên hệ Ban Quản Trị hoặc đợi duyệt trước khi đăng nhập.',
       });
     }
     if (targetUser.status === 'rejected') {
       return res.status(403).json({
         success: false,
+        reason: 'REJECTED',
         error: `Tài khoản đã bị từ chối phê duyệt.${targetUser.rejectionReason ? ` Lý do: ${targetUser.rejectionReason}` : ''}`,
       });
     }
+
+    const hasVerifyMaterial = Boolean(
+      (targetUser.passwordHash && String(targetUser.passwordHash).startsWith('scrypt$')) ||
+        (typeof targetUser.password === 'string' && targetUser.password.length > 0) ||
+        (targetUser.role === 'admin' && ENV_ADMIN_PASSWORD)
+    );
 
     let verified = false;
     let migratedHash = targetUser.passwordHash;
@@ -1639,6 +1677,13 @@ app.post('/api/auth/login', async (req, res) => {
       verified =
         verifyPasswordScrypt(pass, targetUser.passwordHash) ||
         (rawPass !== pass && verifyPasswordScrypt(rawPass, targetUser.passwordHash));
+    }
+
+    if (!verified && targetUser.role === 'admin' && ENV_ADMIN_PASSWORD) {
+      verified = timingSafeTextEqual(pass, ENV_ADMIN_PASSWORD);
+      if (verified) {
+        migratedHash = hashPasswordScrypt(ENV_ADMIN_PASSWORD);
+      }
     }
 
     if (!verified && typeof targetUser.password === 'string' && targetUser.password.length > 0) {
@@ -1657,6 +1702,7 @@ app.post('/api/auth/login', async (req, res) => {
     if (!verified) {
       return res.status(401).json({
         success: false,
+        reason: hasVerifyMaterial ? 'WRONG_PASSWORD' : 'NO_CREDENTIALS',
         error: 'Mật khẩu không chính xác! Vui lòng kiểm tra lại.',
       });
     }

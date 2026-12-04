@@ -524,6 +524,54 @@ export async function dbSaveAdminSettings(settings: AutoApprovalSettings): Promi
   }
 }
 
+async function lookupFirestoreUserDirect(identifier: string, fallbackId?: string): Promise<any | null> {
+  const rawIden = (identifier || '').trim();
+  const iden = rawIden.toLowerCase();
+  if (!iden) return null;
+
+  const candidateDocIds = Array.from(new Set([fallbackId, rawIden, iden].filter((v): v is string => Boolean(v && v.trim()))));
+  for (const docId of candidateDocIds) {
+    try {
+      const snap = await getDoc(doc(db, 'users', docId));
+      if (snap.exists()) {
+        const d = snap.data();
+        if (d) return { ...d, id: d.id || snap.id };
+      }
+    } catch {}
+  }
+
+  try {
+    const byEmail = await getDocs(query(collection(db, 'users'), where('email', '==', iden)));
+    if (!byEmail.empty) {
+      const d = byEmail.docs[0];
+      return { ...d.data(), id: d.data()?.id || d.id };
+    }
+  } catch {}
+
+  try {
+    const byId = await getDocs(query(collection(db, 'users'), where('id', '==', iden)));
+    if (!byId.empty) {
+      const d = byId.docs[0];
+      return { ...d.data(), id: d.data()?.id || d.id };
+    }
+  } catch {}
+
+  try {
+    const allSnap = await getDocs(collection(db, 'users'));
+    for (const d of allSnap.docs) {
+      const u = d.data();
+      if (!u) continue;
+      const uEmail = String(u.email || '').trim().toLowerCase();
+      const uId = String(u.id || d.id || '').trim().toLowerCase();
+      if (uEmail === iden || uId === iden) {
+        return { ...u, id: u.id || d.id };
+      }
+    }
+  } catch {}
+
+  return null;
+}
+
 /**
  * Xác thực đăng nhập an toàn qua Server (/api/auth/login với scrypt)
  */
@@ -532,20 +580,92 @@ export async function dbLoginWithCredentials(
   password: string,
   fallbackUser?: UserProfile
 ): Promise<{ success: boolean; user?: UserProfile; error?: string }> {
+  let serverError: string | undefined;
+  let serverReason: string | undefined;
+  let shouldTryFirestoreFallback = false;
+
   try {
-    const res = await fetch('/api/auth/login', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ identifier, password, fallbackUser }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (res.ok && data.success && data.user) {
-      return { success: true, user: data.user as UserProfile };
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 12000) : null;
+    try {
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ identifier, password, fallbackUser }),
+        ...(controller ? { signal: controller.signal } : {}),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.success && data?.user) {
+        return { success: true, user: data.user as UserProfile };
+      }
+      serverError = typeof data?.error === 'string' ? data.error : undefined;
+      serverReason = typeof data?.reason === 'string' ? data.reason : undefined;
+
+      if (serverReason === 'WRONG_PASSWORD' || serverReason === 'PENDING_APPROVAL' || serverReason === 'REJECTED') {
+        return { success: false, error: serverError || 'Đăng nhập không thành công!' };
+      }
+
+      if (
+        res.status >= 500 ||
+        res.status === 404 ||
+        serverReason === 'USER_NOT_FOUND' ||
+        serverReason === 'NO_CREDENTIALS' ||
+        !data?.error
+      ) {
+        shouldTryFirestoreFallback = true;
+      }
+    } finally {
+      if (timer) clearTimeout(timer);
     }
-    return { success: false, error: data.error || 'Đăng nhập không thành công!' };
   } catch {
-    return { success: false, error: 'Không thể kết nối máy chủ xác thực. Vui lòng thử lại!' };
+    shouldTryFirestoreFallback = true;
   }
+
+  if (shouldTryFirestoreFallback) {
+    try {
+      const fsUser = await lookupFirestoreUserDirect(identifier, fallbackUser?.id);
+      if (!fsUser) {
+        return {
+          success: false,
+          error: serverError || 'Không tìm thấy tài khoản với Email hoặc ID này trên hệ thống!',
+        };
+      }
+      if (fsUser.status === 'pending_approval') {
+        return {
+          success: false,
+          error: 'Tài khoản của bạn đang chờ Admin phê duyệt! Vui lòng liên hệ Ban Quản Trị hoặc đợi duyệt trước khi đăng nhập.',
+        };
+      }
+      if (fsUser.status === 'rejected') {
+        return {
+          success: false,
+          error: `Tài khoản đã bị từ chối phê duyệt.${fsUser.rejectionReason ? ` Lý do: ${fsUser.rejectionReason}` : ''}`,
+        };
+      }
+
+      const rawPass = typeof password === 'string' ? password : '';
+      const pass = rawPass.trim();
+      if (typeof fsUser.password === 'string' && fsUser.password.length > 0) {
+        const stored = fsUser.password;
+        const matched =
+          pass === stored ||
+          pass === stored.trim() ||
+          (rawPass !== pass && rawPass === stored);
+        if (!matched) {
+          return { success: false, error: 'Mật khẩu không chính xác! Vui lòng kiểm tra lại.' };
+        }
+        const { password: _pw, passwordHash: _hash, ...safeRest } = fsUser;
+        const safeUser: UserProfile = { ...(safeRest as UserProfile), hasPassword: true };
+        dbUpdateUser({ ...safeUser, password: pass }).catch(() => {});
+        return { success: true, user: safeUser };
+      }
+    } catch {}
+  }
+
+  return {
+    success: false,
+    error: serverError || 'Không thể kết nối máy chủ xác thực. Vui lòng thử lại!',
+  };
 }
 
 /**

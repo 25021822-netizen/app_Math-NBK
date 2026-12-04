@@ -982,11 +982,13 @@ export default function App() {
                 setUserProfile(mergedUser);
                 // Tuyệt đối không tự động ghi đè admin vào localStorage để tránh auto-login khi mở lại trang
                 if (fresh.role !== 'admin') {
-                  if (rememberSessionRef.current) {
-                    localStorage.setItem('math_nbk_auth_user', JSON.stringify(mergedUser));
-                  } else {
-                    sessionStorage.setItem('math_nbk_auth_session', JSON.stringify(mergedUser));
-                  }
+                  try {
+                    if (rememberSessionRef.current) {
+                      localStorage.setItem('math_nbk_auth_user', JSON.stringify(mergedUser));
+                    } else {
+                      sessionStorage.setItem('math_nbk_auth_session', JSON.stringify(mergedUser));
+                    }
+                  } catch {}
                 }
               }
             }

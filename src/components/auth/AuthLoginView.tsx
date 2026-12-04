@@ -95,15 +95,6 @@ export const AuthLoginView: React.FC<AuthLoginViewProps> = ({
           (u.id || '').trim().toLowerCase() === iden
       );
 
-      if (matchedUser?.status === 'pending_approval') {
-        setLoginError('Tài khoản của bạn đang chờ Admin phê duyệt! Vui lòng liên hệ Ban Quản Trị hoặc đợi duyệt trước khi đăng nhập.');
-        return;
-      }
-      if (matchedUser?.status === 'rejected') {
-        setLoginError(`Tài khoản đã bị từ chối phê duyệt.${matchedUser.rejectionReason ? ` Lý do: ${matchedUser.rejectionReason}` : ''}`);
-        return;
-      }
-
       const res = await dbLoginWithCredentials(iden, pass, matchedUser);
       if (!res.success || !res.user) {
         setLoginError(res.error || 'Email/ID hoặc mật khẩu không chính xác!');
@@ -120,6 +111,8 @@ export const AuthLoginView: React.FC<AuthLoginViewProps> = ({
       }
 
       onLoginSuccess(res.user, rememberMe);
+    } catch (err: any) {
+      setLoginError(err?.message || 'Đã xảy ra lỗi khi đăng nhập. Vui lòng thử lại!');
     } finally {
       setIsLoading(false);
     }
@@ -407,10 +400,10 @@ export const AuthLoginView: React.FC<AuthLoginViewProps> = ({
                     </div>
                   )}
 
-                  {/* Input Email */}
+                  {/* Input Email / ID */}
                   <div className="space-y-1.5">
                     <label className="text-xs font-bold text-slate-300 block">
-                      Email tài khoản
+                      Email hoặc Mã ID tài khoản
                     </label>
                     <div className="relative">
                       <Mail size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
@@ -418,7 +411,7 @@ export const AuthLoginView: React.FC<AuthLoginViewProps> = ({
                         type="text"
                         value={loginIdentifier}
                         onChange={(e) => setLoginIdentifier(e.target.value)}
-                        placeholder="VD: an.nguyen@thpt-nbk.edu.vn"
+                        placeholder="VD: hs_nbk hoặc email@thpt-nbk.edu.vn"
                         className="w-full h-11 pl-10 pr-3 rounded-2xl bg-black/40 border border-white/20 text-white placeholder-slate-500 text-xs focus:border-cyan-400 focus:outline-none transition-colors"
                       />
                     </div>
