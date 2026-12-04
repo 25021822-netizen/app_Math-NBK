@@ -4,6 +4,11 @@
   "installCommand": "npm install --no-audit --no-fund",
   "buildCommand": "npm run build && npx esbuild server.ts --bundle --platform=node --format=esm --packages=external --outfile=api/_server.mjs",
   "outputDirectory": "dist",
+  "functions": {
+    "api/index.mjs": {
+      "includeFiles": "firebase-applet-config.json"
+    }
+  },
   "rewrites": [
     {
       "source": "/api/(.*)",

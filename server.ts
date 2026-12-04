@@ -6,8 +6,7 @@ import os from 'os';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
-import { PDFParse } from 'pdf-parse';
-import WordExtractor from 'word-extractor';
+import { createRequire } from 'module';
 import { initializeApp, getApps } from 'firebase/app';
 import {
   getFirestore,
@@ -22,6 +21,8 @@ import {
 } from 'firebase/firestore';
 import { parseExamFromLatexOrText } from './src/lib/latexExamParser';
 import { cleanPdfNoiseAndOcr } from './src/lib/ocrNoiseCleaner';
+
+const requireFromHere = createRequire(import.meta.url);
 
 dotenv.config();
 
@@ -652,7 +653,9 @@ app.post('/api/word/extract', async (req, res) => {
     }
     const cleanB64 = fileBase64.replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, '');
     const buffer = Buffer.from(cleanB64, 'base64');
-    const extractor = new WordExtractor();
+    const wordMod: any = await import('word-extractor');
+    const WordExtractorCtor = wordMod?.default || wordMod;
+    const extractor = new WordExtractorCtor();
     const doc = await extractor.extract(buffer);
     const parts = [
       doc.getHeaders?.({ includeFooters: false }) || '',
@@ -682,6 +685,7 @@ app.post('/api/gemini/parse-pdf', async (req, res) => {
       try {
         cleanBase64 = String(pdfBase64).replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, '');
         const pdfBuffer = Buffer.from(cleanBase64, 'base64');
+        const { PDFParse } = await import('pdf-parse');
         const parser = new PDFParse({ data: pdfBuffer });
         const textResult = await parser.getText();
         if (textResult && textResult.text) {
@@ -699,7 +703,9 @@ app.post('/api/gemini/parse-pdf', async (req, res) => {
       try {
         const cleanWordB64 = String(wordBase64).replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, '');
         const wordBuffer = Buffer.from(cleanWordB64, 'base64');
-        const extractor = new WordExtractor();
+        const wordMod: any = await import('word-extractor');
+        const WordExtractorCtor = wordMod?.default || wordMod;
+        const extractor = new WordExtractorCtor();
         const doc = await extractor.extract(wordBuffer);
         const wordBody = (doc.getBody?.() || '').trim();
         if (wordBody) {
@@ -1321,6 +1327,14 @@ let serverDb: ServerDatabase = loadDatabase();
 
 let serverFirestoreDb: ReturnType<typeof getFirestore> | null = null;
 function resolveFirebaseAppletConfig(): any | null {
+  try {
+    const loaded = requireFromHere('./firebase-applet-config.json');
+    if (loaded && typeof loaded === 'object') return loaded;
+  } catch {}
+  try {
+    const loadedParent = requireFromHere('../firebase-applet-config.json');
+    if (loadedParent && typeof loadedParent === 'object') return loadedParent;
+  } catch {}
   const currentDir = (() => {
     try {
       return path.dirname(fileURLToPath(import.meta.url));
@@ -1341,6 +1355,18 @@ function resolveFirebaseAppletConfig(): any | null {
     } catch {}
   }
   return null;
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, fallbackValue: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  return Promise.race([
+    promise,
+    new Promise<T>((resolve) => {
+      timer = setTimeout(() => resolve(fallbackValue), ms);
+    }),
+  ]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
 }
 
 function getServerFirestore() {
@@ -1373,55 +1399,58 @@ async function findFirestoreUserByIdentifier(identifier: string): Promise<any | 
   const fsDb = getServerFirestore();
   if (!fsDb || !identifier) return null;
   const iden = identifier.trim().toLowerCase();
-  try {
-    // 1. Thử đọc trực tiếp theo doc ID nếu khớp
+  const lookup = async (): Promise<any | null> => {
     try {
-      const directSnap = await getDoc(doc(fsDb, 'users', identifier.trim()));
-      if (directSnap.exists()) {
-        const d = directSnap.data();
-        if (d) return { ...d, id: d.id || directSnap.id };
-      }
-      if (iden !== identifier.trim()) {
-        const lowerSnap = await getDoc(doc(fsDb, 'users', iden));
-        if (lowerSnap.exists()) {
-          const d = lowerSnap.data();
-          if (d) return { ...d, id: d.id || lowerSnap.id };
+      // 1. Thử đọc trực tiếp theo doc ID nếu khớp
+      try {
+        const directSnap = await getDoc(doc(fsDb, 'users', identifier.trim()));
+        if (directSnap.exists()) {
+          const d = directSnap.data();
+          if (d) return { ...d, id: d.id || directSnap.id };
+        }
+        if (iden !== identifier.trim()) {
+          const lowerSnap = await getDoc(doc(fsDb, 'users', iden));
+          if (lowerSnap.exists()) {
+            const d = lowerSnap.data();
+            if (d) return { ...d, id: d.id || lowerSnap.id };
+          }
+        }
+      } catch {}
+
+      // 2. Truy vấn theo email hoặc id (thường lưu chữ thường)
+      try {
+        const byEmail = await getDocs(query(collection(fsDb, 'users'), where('email', '==', iden)));
+        if (!byEmail.empty) {
+          const d = byEmail.docs[0];
+          return { ...d.data(), id: d.data()?.id || d.id };
+        }
+      } catch {}
+
+      try {
+        const byId = await getDocs(query(collection(fsDb, 'users'), where('id', '==', iden)));
+        if (!byId.empty) {
+          const d = byId.docs[0];
+          return { ...d.data(), id: d.data()?.id || d.id };
+        }
+      } catch {}
+
+      // 3. Quét không phân biệt hoa thường trên collection users nếu người dùng lưu email/id có chữ hoa
+      const allSnap = await getDocs(collection(fsDb, 'users'));
+      for (const d of allSnap.docs) {
+        const u = d.data();
+        if (!u) continue;
+        const uEmail = String(u.email || '').trim().toLowerCase();
+        const uId = String(u.id || d.id || '').trim().toLowerCase();
+        if (uEmail === iden || uId === iden) {
+          return { ...u, id: u.id || d.id };
         }
       }
-    } catch {}
-
-    // 2. Truy vấn theo email hoặc id (thường lưu chữ thường)
-    try {
-      const byEmail = await getDocs(query(collection(fsDb, 'users'), where('email', '==', iden)));
-      if (!byEmail.empty) {
-        const d = byEmail.docs[0];
-        return { ...d.data(), id: d.data()?.id || d.id };
-      }
-    } catch {}
-
-    try {
-      const byId = await getDocs(query(collection(fsDb, 'users'), where('id', '==', iden)));
-      if (!byId.empty) {
-        const d = byId.docs[0];
-        return { ...d.data(), id: d.data()?.id || d.id };
-      }
-    } catch {}
-
-    // 3. Quét không phân biệt hoa thường trên collection users nếu người dùng lưu email/id có chữ hoa
-    const allSnap = await getDocs(collection(fsDb, 'users'));
-    for (const d of allSnap.docs) {
-      const u = d.data();
-      if (!u) continue;
-      const uEmail = String(u.email || '').trim().toLowerCase();
-      const uId = String(u.id || d.id || '').trim().toLowerCase();
-      if (uEmail === iden || uId === iden) {
-        return { ...u, id: u.id || d.id };
-      }
+    } catch (err) {
+      console.warn('Lỗi tìm user trên Firestore:', err);
     }
-  } catch (err) {
-    console.warn('Lỗi tìm user trên Firestore:', err);
-  }
-  return null;
+    return null;
+  };
+  return withTimeout(lookup(), 3500, null);
 }
 
 async function syncMigratedUserHashToFirestore(userId: string, passwordHash: string) {
@@ -1598,7 +1627,7 @@ app.post('/api/auth/login', async (req, res) => {
       return res.status(400).json({ success: false, error: 'Vui lòng nhập đầy đủ Email/ID và Mật khẩu!' });
     }
 
-    await Promise.race([bootHydrationPromise, new Promise<void>((r) => setTimeout(r, 2500))]);
+    await withTimeout(bootHydrationPromise, 2000, undefined);
 
     let matchedIndex = serverDb.users.findIndex(
       (u: any) =>
@@ -1640,6 +1669,11 @@ app.post('/api/auth/login', async (req, res) => {
       }
     }
 
+    if (!targetUser && (iden === '25021822' || iden === 'daon36124@gmail.com')) {
+      targetUser = buildDefaultAdminRecord();
+      fromFallback = true;
+    }
+
     if (!targetUser) {
       return res.status(404).json({
         success: false,
@@ -1663,10 +1697,11 @@ app.post('/api/auth/login', async (req, res) => {
       });
     }
 
+    const activeEnvAdminPass = (process.env.ADMIN_INITIAL_PASSWORD || ENV_ADMIN_PASSWORD || '').trim();
     const hasVerifyMaterial = Boolean(
       (targetUser.passwordHash && String(targetUser.passwordHash).startsWith('scrypt$')) ||
         (typeof targetUser.password === 'string' && targetUser.password.length > 0) ||
-        (targetUser.role === 'admin' && ENV_ADMIN_PASSWORD)
+        (targetUser.role === 'admin' && activeEnvAdminPass)
     );
 
     let verified = false;
@@ -1679,10 +1714,10 @@ app.post('/api/auth/login', async (req, res) => {
         (rawPass !== pass && verifyPasswordScrypt(rawPass, targetUser.passwordHash));
     }
 
-    if (!verified && targetUser.role === 'admin' && ENV_ADMIN_PASSWORD) {
-      verified = timingSafeTextEqual(pass, ENV_ADMIN_PASSWORD);
+    if (!verified && targetUser.role === 'admin' && activeEnvAdminPass) {
+      verified = timingSafeTextEqual(pass, activeEnvAdminPass);
       if (verified) {
-        migratedHash = hashPasswordScrypt(ENV_ADMIN_PASSWORD);
+        migratedHash = hashPasswordScrypt(activeEnvAdminPass);
       }
     }
 
@@ -2840,6 +2875,25 @@ app.get('/api/health', (_req, res) => {
     runtime: IS_VERCEL ? 'vercel' : 'node',
     timestamp: new Date().toISOString(),
   });
+});
+
+// Đảm bảo mọi đường dẫn /api/* không khớp hoặc lỗi JSON middleware luôn trả về JSON chuẩn (không rơi vào SPA HTML)
+app.all('/api/*', (_req, res) => {
+  res.status(404).json({ success: false, error: 'Đường dẫn API không tồn tại.' });
+});
+
+app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
+  if (req.path.startsWith('/api/')) {
+    console.error('Lỗi middleware API:', err?.message || err);
+    const status = Number(err?.status || err?.statusCode || 500);
+    return res.status(status >= 400 && status < 600 ? status : 500).json({
+      success: false,
+      error: err?.type === 'entity.parse.failed'
+        ? 'Dữ liệu gửi lên máy chủ không đúng định dạng JSON.'
+        : 'Máy chủ gặp lỗi khi xử lý yêu cầu API. Vui lòng thử lại!',
+    });
+  }
+  return next(err);
 });
 
 // Khởi chạy Vite Server Middleware

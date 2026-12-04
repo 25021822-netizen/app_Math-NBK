@@ -529,47 +529,59 @@ async function lookupFirestoreUserDirect(identifier: string, fallbackId?: string
   const iden = rawIden.toLowerCase();
   if (!iden) return null;
 
-  const candidateDocIds = Array.from(new Set([fallbackId, rawIden, iden].filter((v): v is string => Boolean(v && v.trim()))));
-  for (const docId of candidateDocIds) {
+  const lookup = async (): Promise<any | null> => {
+    const candidateDocIds = Array.from(new Set([fallbackId, rawIden, iden].filter((v): v is string => Boolean(v && v.trim()))));
+    for (const docId of candidateDocIds) {
+      try {
+        const snap = await getDoc(doc(db, 'users', docId));
+        if (snap.exists()) {
+          const d = snap.data();
+          if (d) return { ...d, id: d.id || snap.id };
+        }
+      } catch {}
+    }
+
     try {
-      const snap = await getDoc(doc(db, 'users', docId));
-      if (snap.exists()) {
-        const d = snap.data();
-        if (d) return { ...d, id: d.id || snap.id };
+      const byEmail = await getDocs(query(collection(db, 'users'), where('email', '==', iden)));
+      if (!byEmail.empty) {
+        const d = byEmail.docs[0];
+        return { ...d.data(), id: d.data()?.id || d.id };
       }
     } catch {}
-  }
 
-  try {
-    const byEmail = await getDocs(query(collection(db, 'users'), where('email', '==', iden)));
-    if (!byEmail.empty) {
-      const d = byEmail.docs[0];
-      return { ...d.data(), id: d.data()?.id || d.id };
-    }
-  } catch {}
-
-  try {
-    const byId = await getDocs(query(collection(db, 'users'), where('id', '==', iden)));
-    if (!byId.empty) {
-      const d = byId.docs[0];
-      return { ...d.data(), id: d.data()?.id || d.id };
-    }
-  } catch {}
-
-  try {
-    const allSnap = await getDocs(collection(db, 'users'));
-    for (const d of allSnap.docs) {
-      const u = d.data();
-      if (!u) continue;
-      const uEmail = String(u.email || '').trim().toLowerCase();
-      const uId = String(u.id || d.id || '').trim().toLowerCase();
-      if (uEmail === iden || uId === iden) {
-        return { ...u, id: u.id || d.id };
+    try {
+      const byId = await getDocs(query(collection(db, 'users'), where('id', '==', iden)));
+      if (!byId.empty) {
+        const d = byId.docs[0];
+        return { ...d.data(), id: d.data()?.id || d.id };
       }
-    }
-  } catch {}
+    } catch {}
 
-  return null;
+    try {
+      const allSnap = await getDocs(collection(db, 'users'));
+      for (const d of allSnap.docs) {
+        const u = d.data();
+        if (!u) continue;
+        const uEmail = String(u.email || '').trim().toLowerCase();
+        const uId = String(u.id || d.id || '').trim().toLowerCase();
+        if (uEmail === iden || uId === iden) {
+          return { ...u, id: u.id || d.id };
+        }
+      }
+    } catch {}
+
+    return null;
+  };
+
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  return Promise.race([
+    lookup(),
+    new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), 5000);
+    }),
+  ]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
 }
 
 /**
@@ -582,89 +594,173 @@ export async function dbLoginWithCredentials(
 ): Promise<{ success: boolean; user?: UserProfile; error?: string }> {
   let serverError: string | undefined;
   let serverReason: string | undefined;
+  let httpStatus = 0;
+  let wasTimeout = false;
+  let isNonJsonResponse = false;
   let shouldTryFirestoreFallback = false;
 
-  try {
+  const slimFallback = fallbackUser
+    ? {
+        id: fallbackUser.id,
+        email: fallbackUser.email,
+        name: fallbackUser.name,
+        role: fallbackUser.role,
+        status: fallbackUser.status,
+        tier: fallbackUser.tier,
+      }
+    : undefined;
+
+  const attemptLoginFetch = async () => {
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
     const timer = controller ? setTimeout(() => controller.abort(), 12000) : null;
     try {
       const res = await fetch('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ identifier, password, fallbackUser }),
+        body: JSON.stringify({ identifier, password, fallbackUser: slimFallback }),
         ...(controller ? { signal: controller.signal } : {}),
       });
-      const data = await res.json().catch(() => ({}));
+      const contentType = res.headers.get('content-type') || '';
+      const isJson = contentType.includes('application/json');
+      const data = isJson ? await res.json().catch(() => ({})) : {};
+      return { res, data, isJson };
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  };
+
+  const maxAttempts = 2;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    try {
+      const { res, data, isJson } = await attemptLoginFetch();
+      httpStatus = res.status;
+      isNonJsonResponse = !isJson;
+
       if (res.ok && data?.success && data?.user) {
         return { success: true, user: data.user as UserProfile };
       }
+
       serverError = typeof data?.error === 'string' ? data.error : undefined;
       serverReason = typeof data?.reason === 'string' ? data.reason : undefined;
 
-      if (serverReason === 'WRONG_PASSWORD' || serverReason === 'PENDING_APPROVAL' || serverReason === 'REJECTED') {
+      if (
+        serverReason === 'WRONG_PASSWORD' ||
+        serverReason === 'PENDING_APPROVAL' ||
+        serverReason === 'REJECTED' ||
+        res.status === 400
+      ) {
         return { success: false, error: serverError || 'Đăng nhập không thành công!' };
+      }
+
+      const isTransientGateway = res.status === 502 || res.status === 503 || res.status === 504;
+      if (isTransientGateway && attempt === 0) {
+        await new Promise((r) => setTimeout(r, 450));
+        continue;
       }
 
       if (
         res.status >= 500 ||
         res.status === 404 ||
+        !isJson ||
         serverReason === 'USER_NOT_FOUND' ||
         serverReason === 'NO_CREDENTIALS' ||
         !data?.error
       ) {
         shouldTryFirestoreFallback = true;
       }
-    } finally {
-      if (timer) clearTimeout(timer);
+      break;
+    } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        wasTimeout = true;
+        shouldTryFirestoreFallback = true;
+        break;
+      }
+      const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+      if (!isOffline && attempt === 0) {
+        await new Promise((r) => setTimeout(r, 450));
+        continue;
+      }
+      shouldTryFirestoreFallback = true;
+      break;
     }
-  } catch {
-    shouldTryFirestoreFallback = true;
   }
 
+  let fsUserExistsWithoutPlaintext = false;
   if (shouldTryFirestoreFallback) {
     try {
       const fsUser = await lookupFirestoreUserDirect(identifier, fallbackUser?.id);
-      if (!fsUser) {
+      if (!fsUser && !wasTimeout && !isNonJsonResponse && (serverReason === 'USER_NOT_FOUND' || httpStatus === 404)) {
         return {
           success: false,
           error: serverError || 'Không tìm thấy tài khoản với Email hoặc ID này trên hệ thống!',
         };
       }
-      if (fsUser.status === 'pending_approval') {
-        return {
-          success: false,
-          error: 'Tài khoản của bạn đang chờ Admin phê duyệt! Vui lòng liên hệ Ban Quản Trị hoặc đợi duyệt trước khi đăng nhập.',
-        };
-      }
-      if (fsUser.status === 'rejected') {
-        return {
-          success: false,
-          error: `Tài khoản đã bị từ chối phê duyệt.${fsUser.rejectionReason ? ` Lý do: ${fsUser.rejectionReason}` : ''}`,
-        };
-      }
-
-      const rawPass = typeof password === 'string' ? password : '';
-      const pass = rawPass.trim();
-      if (typeof fsUser.password === 'string' && fsUser.password.length > 0) {
-        const stored = fsUser.password;
-        const matched =
-          pass === stored ||
-          pass === stored.trim() ||
-          (rawPass !== pass && rawPass === stored);
-        if (!matched) {
-          return { success: false, error: 'Mật khẩu không chính xác! Vui lòng kiểm tra lại.' };
+      if (fsUser) {
+        if (fsUser.status === 'pending_approval') {
+          return {
+            success: false,
+            error: 'Tài khoản của bạn đang chờ Admin phê duyệt! Vui lòng liên hệ Ban Quản Trị hoặc đợi duyệt trước khi đăng nhập.',
+          };
         }
-        const { password: _pw, passwordHash: _hash, ...safeRest } = fsUser;
-        const safeUser: UserProfile = { ...(safeRest as UserProfile), hasPassword: true };
-        dbUpdateUser({ ...safeUser, password: pass }).catch(() => {});
-        return { success: true, user: safeUser };
+        if (fsUser.status === 'rejected') {
+          return {
+            success: false,
+            error: `Tài khoản đã bị từ chối phê duyệt.${fsUser.rejectionReason ? ` Lý do: ${fsUser.rejectionReason}` : ''}`,
+          };
+        }
+
+        const rawPass = typeof password === 'string' ? password : '';
+        const pass = rawPass.trim();
+        if (typeof fsUser.password === 'string' && fsUser.password.length > 0) {
+          const stored = fsUser.password;
+          const matched =
+            pass === stored ||
+            pass === stored.trim() ||
+            (rawPass !== pass && rawPass === stored);
+          if (!matched) {
+            return { success: false, error: 'Mật khẩu không chính xác! Vui lòng kiểm tra lại.' };
+          }
+          const { password: _pw, passwordHash: _hash, ...safeRest } = fsUser;
+          const safeUser: UserProfile = { ...(safeRest as UserProfile), hasPassword: true };
+          dbUpdateUser({ ...safeUser, password: pass }).catch(() => {});
+          return { success: true, user: safeUser };
+        }
+        fsUserExistsWithoutPlaintext = true;
       }
     } catch {}
   }
 
+  if (serverError) {
+    return { success: false, error: serverError };
+  }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return {
+      success: false,
+      error: 'Thiết bị đang mất kết nối Internet. Vui lòng kiểm tra Wi-Fi/4G và thử lại!',
+    };
+  }
+  if (wasTimeout) {
+    return {
+      success: false,
+      error: 'Máy chủ xác thực phản hồi quá lâu (timeout). Vui lòng tải lại trang (F5) rồi đăng nhập lại!',
+    };
+  }
+  if (httpStatus >= 500 || isNonJsonResponse) {
+    return {
+      success: false,
+      error: `Máy chủ xác thực tạm thời gián đoạn${httpStatus ? ` (HTTP ${httpStatus})` : ''}. Nếu bạn vừa cập nhật cấu hình/Secrets hoặc server vừa khởi động lại, hãy đợi vài giây rồi tải lại trang (F5) và thử lại!`,
+    };
+  }
+  if (fsUserExistsWithoutPlaintext) {
+    return {
+      success: false,
+      error: 'Không kết nối được tới máy chủ xác thực (/api/auth/login) để kiểm tra mật khẩu bảo mật. Vui lòng tải lại trang (F5) và thử lại!',
+    };
+  }
+
   return {
     success: false,
-    error: serverError || 'Không thể kết nối máy chủ xác thực. Vui lòng thử lại!',
+    error: 'Không thể kết nối máy chủ xác thực. Vui lòng kiểm tra mạng hoặc tải lại trang (F5) rồi thử lại!',
   };
 }
 
