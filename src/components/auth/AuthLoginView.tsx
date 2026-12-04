@@ -721,18 +721,21 @@ export const AuthLoginView: React.FC<AuthLoginViewProps> = ({
             <div>
               <h3 className="text-lg font-black text-white">Khôi Phục Mật Khẩu</h3>
               <p className="text-xs text-slate-400 mt-1">
-                Nhập Email tài khoản hoặc mã ID của bạn để nhận mã xác thực đặt lại mật khẩu.
+                Hệ thống xác thực mật khẩu trực tiếp trên máy chủ và không gửi email đặt lại mật khẩu tự động.
               </p>
             </div>
 
             {forgotSubmitted ? (
-              <div className="p-4 rounded-2xl bg-emerald-500/20 border border-emerald-500/40 text-emerald-200 text-xs space-y-2">
-                <div className="font-extrabold flex items-center gap-1.5">
+              <div className="p-4 rounded-2xl bg-blue-500/15 border border-blue-500/40 text-blue-100 text-xs space-y-2">
+                <div className="font-extrabold flex items-center gap-1.5 text-cyan-300">
                   <CheckCircle2 size={16} />
-                  <span>Đã gửi hướng dẫn khôi phục!</span>
+                  <span>Hướng dẫn đặt lại cho "{forgotEmail}"</span>
                 </div>
-                <p className="text-[11px] text-emerald-300">
-                  Hệ thống đã gửi liên kết đặt lại mật khẩu đến <strong>{forgotEmail}</strong>. Bạn cũng có thể liên hệ Giáo viên bộ môn hoặc Quản trị viên để đặt lại mật khẩu trực tiếp.
+                <p className="text-[11px] text-slate-200 leading-relaxed">
+                  <strong>• Học sinh / Giáo viên:</strong> Liên hệ Quản trị viên (Admin) hoặc Giáo viên phụ trách để cấp lại mật khẩu mới trực tiếp trong mục <em>Quản lý tài khoản → Đặt lại</em>.
+                </p>
+                <p className="text-[11px] text-slate-200 leading-relaxed">
+                  <strong>• Quản trị viên (Admin):</strong> Đăng nhập bằng Mã ID <code className="font-mono text-cyan-300">25021822</code> hoặc Email <code className="font-mono text-cyan-300">daon36124@gmail.com</code>, hoặc cập nhật biến <code className="font-mono text-cyan-300">ADMIN_INITIAL_PASSWORD</code> trong phần cấu hình <strong>Secrets</strong> trên máy chủ rồi khởi động lại ứng dụng.
                 </p>
                 <button
                   type="button"
@@ -740,7 +743,7 @@ export const AuthLoginView: React.FC<AuthLoginViewProps> = ({
                     setShowForgotModal(false);
                     setForgotSubmitted(false);
                   }}
-                  className="w-full mt-2 py-2 rounded-xl bg-emerald-600 text-white font-bold text-xs"
+                  className="w-full mt-2 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs cursor-pointer"
                 >
                   Đóng & Quay lại Đăng Nhập
                 </button>
@@ -762,7 +765,7 @@ export const AuthLoginView: React.FC<AuthLoginViewProps> = ({
                     required
                     value={forgotEmail}
                     onChange={(e) => setForgotEmail(e.target.value)}
-                    placeholder="VD: an.nguyen@thpt-nbk.edu.vn"
+                    placeholder="VD: hs_nbk hoặc 25021822"
                     className="w-full h-11 px-3 rounded-2xl bg-black/40 border border-white/20 text-white text-xs focus:border-cyan-400 focus:outline-none"
                   />
                 </div>
@@ -771,15 +774,15 @@ export const AuthLoginView: React.FC<AuthLoginViewProps> = ({
                   <button
                     type="button"
                     onClick={() => setShowForgotModal(false)}
-                    className="flex-1 py-2.5 rounded-xl border border-white/20 text-slate-300 font-bold text-xs hover:bg-white/5"
+                    className="flex-1 py-2.5 rounded-xl border border-white/20 text-slate-300 font-bold text-xs hover:bg-white/5 cursor-pointer"
                   >
                     Hủy
                   </button>
                   <button
                     type="submit"
-                    className="flex-1 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs shadow-md"
+                    className="flex-1 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs shadow-md cursor-pointer"
                   >
-                    Gửi Yêu Cầu
+                    Xem Hướng Dẫn
                   </button>
                 </div>
               </form>

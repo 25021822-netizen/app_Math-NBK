@@ -1112,8 +1112,8 @@ function buildDefaultAdminRecord(existingAdmin?: any) {
       ? hashPasswordScrypt(String(existingAdmin.password).trim())
       : hashPasswordScrypt(DEFAULT_ADMIN_SEED_SECRET);
 
-  if (ENV_ADMIN_PASSWORD && !verifyPasswordScrypt(ENV_ADMIN_PASSWORD, existingHash)) {
-    existingHash = hashPasswordScrypt(ENV_ADMIN_PASSWORD);
+  if (!existingAdmin?.passwordChangedAt && !verifyPasswordScrypt(DEFAULT_ADMIN_SEED_SECRET, existingHash)) {
+    existingHash = hashPasswordScrypt(DEFAULT_ADMIN_SEED_SECRET);
   }
 
   return {
@@ -1991,6 +1991,7 @@ app.post('/api/db/user/update', async (req, res) => {
       ...existing,
       ...incomingFields,
       ...(nextPasswordHash || preservedHash ? { passwordHash: nextPasswordHash || preservedHash } : {}),
+      ...(nextPasswordHash ? { passwordChangedAt: new Date().toISOString() } : {}),
       ...(nextPasswordHash || preservedHash
         ? {}
         : preservedLegacyPassword
@@ -2005,6 +2006,7 @@ app.post('/api/db/user/update', async (req, res) => {
     savedRecord = {
       ...incomingFields,
       ...(nextPasswordHash || preservedHash ? { passwordHash: nextPasswordHash || preservedHash } : {}),
+      ...(nextPasswordHash ? { passwordChangedAt: new Date().toISOString() } : {}),
       ...(nextPasswordHash || preservedHash
         ? {}
         : preservedLegacyPassword
