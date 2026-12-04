@@ -862,7 +862,7 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
       id: `exam_crop_${Date.now()}`,
       title: examTitle.trim() || 'Đề Thi Biên Soạn Từ Phòng Cắt Câu',
       grade: examGrade,
-      year: 2025,
+      year: new Date().getFullYear(),
       durationMinutes: safeDuration,
       totalPoints: Number(totalPoints.toFixed(2)),
       status: 'approved',
@@ -883,7 +883,10 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
     setIsPublishingExam(true);
     setStatusMessage('Đang lưu đề thi vào Kho Đề Thi...');
     try {
-      await onPublishExam(newExam);
+      const ok = await onPublishExam(newExam);
+      if (ok === false) {
+        setCropError('Không thể lưu đề thi lên máy chủ. Vui lòng kiểm tra kết nối và thử lại!');
+      }
     } finally {
       setIsPublishingExam(false);
     }

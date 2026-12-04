@@ -177,13 +177,20 @@ export const TeacherPortalView: React.FC<TeacherPortalViewProps> = ({
   // 1. Giới hạn số lượt làm bài (0 = Không giới hạn, 1 = Thi chính thức, 2, 3...)
   const [manualMaxAttempts, setManualMaxAttempts] = useState<number>(1);
 
-  // 2. Thời gian mở đề thi và đóng đề thi
+  const toLocalDateTimeInputValue = (value: number | string): string => {
+    const d = typeof value === 'number' ? new Date(value) : new Date(value);
+    if (Number.isNaN(d.getTime())) return '';
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  };
+
+  // 2. Thời gian mở đề thi và đóng đề thi (theo múi giờ địa phương)
   const [manualHasTimeWindow, setManualHasTimeWindow] = useState<boolean>(true);
-  const [manualOpenTime, setManualOpenTime] = useState<string>(
-    new Date(Date.now() - 3600 * 1000).toISOString().slice(0, 16)
+  const [manualOpenTime, setManualOpenTime] = useState<string>(() =>
+    toLocalDateTimeInputValue(Date.now() - 3600 * 1000)
   );
-  const [manualCloseTime, setManualCloseTime] = useState<string>(
-    new Date(Date.now() + 7 * 86400 * 1000).toISOString().slice(0, 16)
+  const [manualCloseTime, setManualCloseTime] = useState<string>(() =>
+    toLocalDateTimeInputValue(Date.now() + 7 * 86400 * 1000)
   );
 
   // 3. Khi tạo đề mới luôn lưu vào Kho Đề Thi; muốn giao lớp sẽ giao từ Kho Đề Thi -> Nhóm Lớp
@@ -1008,8 +1015,12 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
     setAssignError(null);
     setAssignMaxAttempts(exam.maxAttempts ?? 1);
     setAssignHasTimeWindow(Boolean(exam.openTime || exam.closeTime));
-    setAssignOpenTime(exam.openTime || new Date(Date.now() - 3600 * 1000).toISOString().slice(0, 16));
-    setAssignCloseTime(exam.closeTime || new Date(Date.now() + 7 * 86400 * 1000).toISOString().slice(0, 16));
+    setAssignOpenTime(
+      exam.openTime ? toLocalDateTimeInputValue(exam.openTime) : toLocalDateTimeInputValue(Date.now() - 3600 * 1000)
+    );
+    setAssignCloseTime(
+      exam.closeTime ? toLocalDateTimeInputValue(exam.closeTime) : toLocalDateTimeInputValue(Date.now() + 7 * 86400 * 1000)
+    );
     setAssignScreenMonitoring(exam.enableScreenMonitoring !== false);
     setAssignMaxInfractions(exam.maxInfractions || 3);
     setAssignScoreVisibility(exam.scoreVisibility || 'immediate');
@@ -1072,8 +1083,12 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
     setManualCreatedBy(exam.createdBy || currentUserName || '');
     setManualMaxAttempts(exam.maxAttempts ?? 0);
     setManualHasTimeWindow(Boolean(exam.openTime || exam.closeTime));
-    setManualOpenTime(exam.openTime || new Date(Date.now() - 3600 * 1000).toISOString().slice(0, 16));
-    setManualCloseTime(exam.closeTime || new Date(Date.now() + 7 * 86400 * 1000).toISOString().slice(0, 16));
+    setManualOpenTime(
+      exam.openTime ? toLocalDateTimeInputValue(exam.openTime) : toLocalDateTimeInputValue(Date.now() - 3600 * 1000)
+    );
+    setManualCloseTime(
+      exam.closeTime ? toLocalDateTimeInputValue(exam.closeTime) : toLocalDateTimeInputValue(Date.now() + 7 * 86400 * 1000)
+    );
     setManualAllowViewAnswers(exam.allowViewAnswersAfterSubmit !== false);
     setManualScoreVisibility(exam.scoreVisibility || 'immediate');
     setManualScreenMonitoring(exam.enableScreenMonitoring !== false);

@@ -78,6 +78,7 @@ export const AuthLoginView: React.FC<AuthLoginViewProps> = ({
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoginError(null);
+    setRegPendingNotice(null);
 
     const iden = loginIdentifier.trim().toLowerCase();
     const pass = loginPassword;
@@ -349,6 +350,7 @@ export const AuthLoginView: React.FC<AuthLoginViewProps> = ({
                   onClick={() => {
                     setAuthMode('register');
                     setRegError(null);
+                    setRegPendingNotice(null);
                   }}
                   className={`flex-1 py-2.5 rounded-xl transition-all ${
                     authMode === 'register'
@@ -732,10 +734,10 @@ export const AuthLoginView: React.FC<AuthLoginViewProps> = ({
                   <span>Hướng dẫn đặt lại cho "{forgotEmail}"</span>
                 </div>
                 <p className="text-[11px] text-slate-200 leading-relaxed">
-                  <strong>• Học sinh / Giáo viên:</strong> Liên hệ Quản trị viên (Admin) hoặc Giáo viên phụ trách để cấp lại mật khẩu mới trực tiếp trong mục <em>Quản lý tài khoản → Đặt lại</em>.
+                  <strong>• Học sinh / Giáo viên:</strong> Liên hệ Quản trị viên (Admin) hoặc Giáo viên phụ trách để được hỗ trợ đặt lại mật khẩu mới trực tiếp trong phần quản trị tài khoản.
                 </p>
                 <p className="text-[11px] text-slate-200 leading-relaxed">
-                  <strong>• Quản trị viên (Admin):</strong> Đăng nhập bằng Mã ID <code className="font-mono text-cyan-300">25021822</code> hoặc Email <code className="font-mono text-cyan-300">daon36124@gmail.com</code>, hoặc cập nhật biến <code className="font-mono text-cyan-300">ADMIN_INITIAL_PASSWORD</code> trong phần cấu hình <strong>Secrets</strong> trên máy chủ rồi khởi động lại ứng dụng.
+                  <strong>• Quản trị viên (Admin):</strong> Liên hệ quản trị kỹ thuật hệ thống để cấu hình lại thông tin truy cập máy chủ.
                 </p>
                 <button
                   type="button"

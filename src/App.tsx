@@ -704,7 +704,7 @@ export default function App() {
       const lastRead = lastReadChatMap[classId] || 0;
       if (Array.isArray(msgs)) {
         for (const m of msgs) {
-          if (m && m.senderId !== userProfile.id) {
+          if (m && (m.senderId || '').trim().toLowerCase() !== (userProfile.id || '').trim().toLowerCase()) {
             const msgTime = new Date(m.timestamp).getTime();
             if (msgTime > lastRead) {
               count++;
@@ -1827,8 +1827,15 @@ export default function App() {
     const targetClass = classrooms.find((c) => c.id === classId);
     const className = targetClass?.name || 'Nhóm lớp';
 
-    // 1. Cập nhật state local ngay lập tức
-    setClassrooms((prev) => prev.filter((c) => c.id !== classId));
+    // 1. Cập nhật state & ref local ngay lập tức
+    setClassrooms((prev) => {
+      const next = prev.filter((c) => c.id !== classId);
+      classroomsRef.current = next;
+      try {
+        localStorage.setItem('math_liki_classrooms', JSON.stringify(next));
+      } catch {}
+      return next;
+    });
     setClassroomLessons((prev) => prev.filter((l) => l.classId !== classId));
     setClassroomMessages((prev) => {
       const next = { ...prev };
@@ -1837,17 +1844,22 @@ export default function App() {
     });
 
     // 2. Gỡ mã lớp khỏi targetClassIds của các đề thi
-    setExamsList((prev) =>
-      prev.map((ex) => {
+    setExamsList((prev) => {
+      const next = prev.map((ex) => {
         if (ex.targetClassIds && ex.targetClassIds.includes(classId)) {
+          const nextTargets = ex.targetClassIds.filter((cid) => cid !== classId);
           return {
             ...ex,
-            targetClassIds: ex.targetClassIds.filter((cid) => cid !== classId),
+            targetClassIds: nextTargets,
+            distributionType: nextTargets.length > 0 ? ('classroom' as const) : ('repository' as const),
           };
         }
         return ex;
-      })
-    );
+      });
+      examsListRef.current = next;
+      writeExamsCacheSafe(next);
+      return next;
+    });
 
     // 3. Đồng bộ xóa vĩnh viễn trên Firestore Database & Server API
     try {
@@ -2353,7 +2365,13 @@ export default function App() {
       prev.map((q) => {
         if (q.id !== payload.quizId) return q;
         const qKey = String(payload.questionIndex);
-        const prevP = q.participants?.[payload.studentId] || {
+        const normSid = payload.studentId.trim().toLowerCase();
+        const existingParticipants = q.participants || {};
+        const matchedKey =
+          existingParticipants[payload.studentId] !== undefined
+            ? payload.studentId
+            : Object.keys(existingParticipants).find((k) => k.trim().toLowerCase() === normSid) || payload.studentId;
+        const prevP = existingParticipants[matchedKey] || {
           studentId: payload.studentId,
           studentName: payload.studentName,
           score: 0,
@@ -2364,8 +2382,8 @@ export default function App() {
         return {
           ...q,
           participants: {
-            ...(q.participants || {}),
-            [payload.studentId]: {
+            ...existingParticipants,
+            [matchedKey]: {
               ...prevP,
               studentName: payload.studentName || prevP.studentName,
               score: (prevP.score || 0) + (payload.scoreDelta || 0),

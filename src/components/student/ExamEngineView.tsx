@@ -223,7 +223,10 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
 
   // Số lượt làm bài đã thực hiện của học sinh đối với đề thi này
   const studentId = studentProfile?.id || 'usr_student_01';
-  const examSubmissions = submissions.filter((s) => s.examId === exam.id && s.studentId === studentId);
+  const normStudentId = studentId.trim().toLowerCase();
+  const examSubmissions = submissions.filter(
+    (s) => s.examId === exam.id && (s.studentId || '').trim().toLowerCase() === normStudentId
+  );
   const currentAttemptCount = examSubmissions.length;
   const maxAttemptsAllowed = exam.maxAttempts && exam.maxAttempts > 0 ? exam.maxAttempts : 0;
   const isMaxAttemptsReached = maxAttemptsAllowed > 0 && currentAttemptCount >= maxAttemptsAllowed;
@@ -503,10 +506,11 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
     }
   };
 
-  // Chỉ giữ danh sách đề thi được giao cho nhóm lớp
+  // Chỉ giữ danh sách đề thi được giao cho nhóm lớp đối với học sinh
   const filteredExamsList = examsList.filter((e) => e.distributionType !== 'repository');
+  const visibleExamsList = isTeacherPreview ? examsList : filteredExamsList;
 
-  if (examsList.length === 0 || !exam.id) {
+  if (visibleExamsList.length === 0 || !exam.id) {
     return (
       <div className="w-full min-h-screen bg-slate-100 flex items-center justify-center p-4">
         <div className="bg-white rounded-3xl border border-slate-200 p-8 max-w-md w-full text-center space-y-4 shadow-sm">
@@ -569,14 +573,14 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
                 </span>
               </div>
               <div className="flex items-center gap-2">
-                {examsList && examsList.length > 1 && onSelectExamId ? (
+                {visibleExamsList.length > 1 && onSelectExamId ? (
                   <select
                     value={exam.id}
                     onChange={(e) => onSelectExamId(e.target.value)}
                     className="text-sm sm:text-base font-black text-slate-900 bg-white border border-slate-300 rounded-xl px-2.5 py-1 focus:outline-none focus:border-blue-600 shadow-2xs max-w-[280px] sm:max-w-[420px] truncate cursor-pointer"
                     title="Chọn đề thi để làm bài"
                   >
-                    {examsList.map((ex) => (
+                    {visibleExamsList.map((ex) => (
                       <option key={ex.id} value={ex.id}>
                         {ex.title} ({ex.durationMinutes} phút · {ex.totalPoints}đ)
                       </option>

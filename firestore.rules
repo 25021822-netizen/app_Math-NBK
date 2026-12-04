@@ -34,6 +34,15 @@ service cloud.firestore {
     match /admin_broadcasts/{broadcastId} {
       allow read, write: if true;
     }
+    match /question_bank/{itemId} {
+      allow read, write: if true;
+    }
+    match /live_quizzes/{quizId} {
+      allow read, write: if true;
+    }
+    match /system_settings/{settingId} {
+      allow read, write: if true;
+    }
     match /test/{docId} {
       allow read: if true;
     }

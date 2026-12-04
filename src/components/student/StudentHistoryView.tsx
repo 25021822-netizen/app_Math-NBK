@@ -85,7 +85,8 @@ export const StudentHistoryView: React.FC<StudentHistoryViewProps> = ({
 
   // Lọc danh sách bài đã làm của riêng học sinh hiện tại
   const studentSubmissions = useMemo(() => {
-    return submissions.filter((s) => s.studentId === currentStudentId);
+    const normStudentId = (currentStudentId || '').trim().toLowerCase();
+    return submissions.filter((s) => (s.studentId || '').trim().toLowerCase() === normStudentId);
   }, [submissions, currentStudentId]);
 
   // Bộ lọc tìm kiếm và mức điểm (theo % thang điểm thực của đề)

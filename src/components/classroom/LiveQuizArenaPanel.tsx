@@ -144,7 +144,15 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
     });
   }, [currentQuiz?.participants]);
 
-  const myParticipantRecord = currentQuiz?.participants?.[currentUserId];
+  const normCurrentUserId = (currentUserId || '').trim().toLowerCase();
+  const myParticipantRecord = useMemo(() => {
+    const participants = currentQuiz?.participants;
+    if (!participants) return undefined;
+    if (participants[currentUserId]) return participants[currentUserId];
+    return Object.values(participants).find(
+      (p) => (p.studentId || '').trim().toLowerCase() === normCurrentUserId
+    );
+  }, [currentQuiz?.participants, currentUserId, normCurrentUserId]);
   const currentQKey = currentQuiz ? String(currentQuiz.currentQuestionIndex) : '0';
   const localAttempt = currentQuiz ? localAnsweredMap[`${currentQuiz.id}_${currentQKey}`] : undefined;
   const submittedAnswerForCurrentQ =
@@ -743,7 +751,7 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
                       <div
                         key={p.studentId}
                         className={`px-3 py-2 rounded-xl border flex items-center justify-between text-xs ${
-                          p.studentId === currentUserId
+                          (p.studentId || '').trim().toLowerCase() === normCurrentUserId
                             ? 'bg-indigo-50 border-indigo-300 font-bold'
                             : 'bg-white border-slate-200'
                         }`}
@@ -796,7 +804,7 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
                       className={`p-3.5 rounded-2xl border flex items-center justify-between gap-3 ${
                         idx === 0
                           ? 'bg-amber-50/80 border-amber-300'
-                          : p.studentId === currentUserId
+                          : (p.studentId || '').trim().toLowerCase() === normCurrentUserId
                           ? 'bg-indigo-50 border-indigo-200'
                           : 'bg-slate-50 border-slate-200'
                       }`}

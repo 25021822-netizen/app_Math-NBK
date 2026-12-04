@@ -646,7 +646,10 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
   const enrolledStudents: UserProfile[] = useMemo(() => {
     if (!currentClass || !isCurrentClassMember) return [];
     return (currentClass.studentIds || []).map((id) => {
-      const user = allUsers.find((u) => u.id === id);
+      const lowerId = (id || '').trim().toLowerCase();
+      const user = allUsers.find(
+        (u) => (u.id || '').trim().toLowerCase() === lowerId || (u.email || '').trim().toLowerCase() === lowerId
+      );
       if (user) return user;
       return {
         id,
@@ -678,7 +681,10 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
   const pendingStudents: UserProfile[] = useMemo(() => {
     if (!currentClass || (userRole === 'student' && !isCurrentClassMember)) return [];
     return (currentClass.pendingStudentIds || []).map((id) => {
-      const existing = allUsers.find((u) => u.id === id);
+      const lowerId = (id || '').trim().toLowerCase();
+      const existing = allUsers.find(
+        (u) => (u.id || '').trim().toLowerCase() === lowerId || (u.email || '').trim().toLowerCase() === lowerId
+      );
       if (existing) return existing;
       return {
         id,
@@ -698,7 +704,10 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
   }, [currentClass, userRole, isCurrentClassMember, allUsers]);
 
   // Tất cả thành viên trong lớp (giáo viên + học sinh) để tag tên (@mention)
-  const classTeacherUser = allUsers.find((u) => u.id === currentClass?.teacherId) || {
+  const classTeacherLower = (currentClass?.teacherId || '').trim().toLowerCase();
+  const classTeacherUser = allUsers.find(
+    (u) => (u.id || '').trim().toLowerCase() === classTeacherLower
+  ) || {
     id: currentClass?.teacherId || 'usr_teacher_01',
     name: currentClass?.teacherName || 'Giáo viên bộ môn',
     role: 'teacher' as UserRole,
@@ -730,10 +739,13 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
   }, [currentClass, isCurrentClassMember, classTeacherUser, enrolledStudents]);
 
   // Danh sách học sinh chưa có trong lớp để giáo viên thêm vào (luôn sắp xếp theo tên tiếng Việt)
+  const enrolledIdLowerSet = new Set(
+    (currentClass?.studentIds || []).map((id) => (id || '').trim().toLowerCase())
+  );
   const availableStudentsToAdd = registeredStudents
     .filter(
       (st) =>
-        !currentClass?.studentIds.includes(st.id) &&
+        !enrolledIdLowerSet.has((st.id || '').trim().toLowerCase()) &&
         (st.name.toLowerCase().includes(searchStudentTerm.toLowerCase()) ||
           st.email.toLowerCase().includes(searchStudentTerm.toLowerCase()) ||
           st.id.toLowerCase().includes(searchStudentTerm.toLowerCase()))
@@ -798,7 +810,8 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
 
     if (!studentIdToAdd) return;
 
-    if (currentClass.studentIds.includes(studentIdToAdd)) {
+    const normStudentIdToAdd = studentIdToAdd.trim().toLowerCase();
+    if (currentClass.studentIds.some((id) => (id || '').trim().toLowerCase() === normStudentIdToAdd)) {
       setStudentLookupError('Học sinh này đã có trong danh sách lớp học!');
       return;
     }
@@ -821,11 +834,12 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
   const confirmRemoveStudent = () => {
     if (!currentClass || !studentToRemove) return;
 
+    const normRemoveId = (studentToRemove.id || '').trim().toLowerCase();
     const updatedClassrooms = classrooms.map((cls) => {
       if (cls.id === currentClass.id) {
         return {
           ...cls,
-          studentIds: cls.studentIds.filter((id) => id !== studentToRemove.id),
+          studentIds: cls.studentIds.filter((id) => (id || '').trim().toLowerCase() !== normRemoveId),
         };
       }
       return cls;
@@ -1577,8 +1591,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
       setLocalLessons(updated);
       if (onDeleteLesson) {
         await onDeleteLesson(id);
-      }
-      if (onUpdateLessons) {
+      } else if (onUpdateLessons) {
         onUpdateLessons(updated);
       }
       setLessonActionSuccess(`Đã xóa vĩnh viễn bài học "${title}" và toàn bộ tài liệu liên quan thành công!`);
@@ -1614,23 +1627,28 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
 
   // 3e. Học sinh đánh dấu hoàn thành bài học
   const handleToggleCompleteLesson = (lessonId: string) => {
+    const normCurId = (currentUserId || '').trim().toLowerCase();
+    let updatedTarget: ClassroomLesson | null = null;
     const updated = localLessons.map((l) => {
       if (l.id === lessonId) {
         const studentList = l.completedStudentIds || [];
-        const isCompleted = studentList.includes(currentUserId);
+        const isCompleted = studentList.some((id) => (id || '').trim().toLowerCase() === normCurId);
         const nextList = isCompleted
-          ? studentList.filter((id) => id !== currentUserId)
+          ? studentList.filter((id) => (id || '').trim().toLowerCase() !== normCurId)
           : [...studentList, currentUserId];
-        return {
+        updatedTarget = {
           ...l,
           completedStudentIds: nextList,
         };
+        return updatedTarget;
       }
       return l;
     });
 
     setLocalLessons(updated);
-    if (onUpdateLessons) {
+    if (updatedTarget && onSaveLesson) {
+      void onSaveLesson(updatedTarget);
+    } else if (onUpdateLessons) {
       onUpdateLessons(updated);
     }
   };
@@ -1651,7 +1669,8 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
       return;
     }
 
-    if (foundClass.studentIds.includes(currentUserId)) {
+    const normCurId = (currentUserId || '').trim().toLowerCase();
+    if (foundClass.studentIds.some((id) => (id || '').trim().toLowerCase() === normCurId)) {
       setJoinMessage({
         text: `Bạn đã là thành viên chính thức của lớp "${foundClass.name}" rồi!`,
         type: 'error',
@@ -1662,7 +1681,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
     }
 
     // Nếu học sinh đã gửi yêu cầu và đang nằm trong danh sách chờ duyệt
-    if (foundClass.pendingStudentIds?.includes(currentUserId)) {
+    if (foundClass.pendingStudentIds?.some((id) => (id || '').trim().toLowerCase() === normCurId)) {
       setJoinMessage({
         text: `Bạn đã gửi yêu cầu gia nhập "${foundClass.name}" rồi. Vui lòng chờ thầy cô phê duyệt nhé!`,
         type: 'error',
@@ -1716,9 +1735,10 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
   const handleRequestJoinClassById = (classId: string) => {
     const target = classrooms.find((c) => c.id === classId);
     if (!target) return;
-    if (target.studentIds.includes(currentUserId)) return;
+    const normCurId = (currentUserId || '').trim().toLowerCase();
+    if (target.studentIds.some((id) => (id || '').trim().toLowerCase() === normCurId)) return;
 
-    if (target.pendingStudentIds?.includes(currentUserId)) {
+    if (target.pendingStudentIds?.some((id) => (id || '').trim().toLowerCase() === normCurId)) {
       setJoinMessage({
         text: `Bạn đã gửi yêu cầu tham gia "${target.name}" trước đó. Vui lòng chờ thầy cô duyệt nhé!`,
         type: 'error',
@@ -1760,15 +1780,15 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
   // 4b. Giáo viên duyệt học sinh vào lớp (Phê duyệt đơn lẻ)
   const handleApproveStudent = (studentId: string) => {
     if (!currentClass) return;
-    const studentObj = allUsers.find((u) => u.id === studentId);
+    const normSid = (studentId || '').trim().toLowerCase();
+    const studentObj = allUsers.find((u) => (u.id || '').trim().toLowerCase() === normSid);
     const studentName = studentObj?.name || studentId;
 
     const updatedClassrooms = classrooms.map((cls) => {
       if (cls.id === currentClass.id) {
-        const nextPending = (cls.pendingStudentIds || []).filter((id) => id !== studentId);
-        const nextStudents = cls.studentIds.includes(studentId)
-          ? cls.studentIds
-          : [...cls.studentIds, studentId];
+        const nextPending = (cls.pendingStudentIds || []).filter((id) => (id || '').trim().toLowerCase() !== normSid);
+        const alreadyIn = cls.studentIds.some((id) => (id || '').trim().toLowerCase() === normSid);
+        const nextStudents = alreadyIn ? cls.studentIds : [...cls.studentIds, studentId];
         return {
           ...cls,
           pendingStudentIds: nextPending,
@@ -2658,24 +2678,35 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                           }
 
                           // Thống kê nộp bài trong lớp
+                          const enrolledLowerSet = new Set(
+                            enrolledStudents.map((st) => (st.id || '').trim().toLowerCase())
+                          );
                           const examClassSubmissions = submissions.filter(
-                            (s) => s.examId === examId && enrolledStudents.some((st) => st.id === s.studentId)
+                            (s) => s.examId === examId && enrolledLowerSet.has((s.studentId || '').trim().toLowerCase())
                           );
                           const submittedByStudent = new Map<string, { bestScore: number; attempts: number }>();
                           examClassSubmissions.forEach((s) => {
-                            const cur = submittedByStudent.get(s.studentId);
+                            const normSid = (s.studentId || '').trim().toLowerCase();
+                            const cur = submittedByStudent.get(normSid);
                             if (!cur) {
-                              submittedByStudent.set(s.studentId, { bestScore: s.score, attempts: 1 });
+                              submittedByStudent.set(normSid, { bestScore: s.score, attempts: 1 });
                             } else {
-                              submittedByStudent.set(s.studentId, {
+                              submittedByStudent.set(normSid, {
                                 bestScore: Math.max(cur.bestScore, s.score),
                                 attempts: cur.attempts + 1,
                               });
                             }
                           });
-                          const submittedStudents = enrolledStudents.filter((st) => submittedByStudent.has(st.id));
-                          const unsubmittedStudents = enrolledStudents.filter((st) => !submittedByStudent.has(st.id));
-                          const myBestSub = userRole === 'student' ? submittedByStudent.get(currentUserId) : undefined;
+                          const submittedStudents = enrolledStudents.filter((st) =>
+                            submittedByStudent.has((st.id || '').trim().toLowerCase())
+                          );
+                          const unsubmittedStudents = enrolledStudents.filter(
+                            (st) => !submittedByStudent.has((st.id || '').trim().toLowerCase())
+                          );
+                          const myBestSub =
+                            userRole === 'student'
+                              ? submittedByStudent.get((currentUserId || '').trim().toLowerCase())
+                              : undefined;
                           const isProgressExpanded = Boolean(expandedProgressExamIds[examId]);
 
                           return (

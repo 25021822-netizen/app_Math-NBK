@@ -1014,6 +1014,8 @@ interface ServerDatabase {
   questionBank?: any[];
   liveQuizzes?: any[];
   deletedExamIds?: string[];
+  deletedClassIds?: string[];
+  deletedLessonIds?: string[];
   deletedSubmissionIds?: string[];
   deletedCheatLogIds?: string[];
   adminBroadcasts?: any[];
@@ -1156,6 +1158,8 @@ function getCleanInitialDb(): ServerDatabase {
     questionBank: [],
     liveQuizzes: [],
     deletedExamIds: [],
+    deletedClassIds: [],
+    deletedLessonIds: [],
     deletedSubmissionIds: [],
     deletedCheatLogIds: [],
     adminBroadcasts: [],
@@ -1185,26 +1189,36 @@ function loadDatabase(): ServerDatabase {
     const raw = fs.readFileSync(DB_FILE, 'utf-8');
     const parsed = JSON.parse(raw);
     parsed.deletedExamIds = Array.isArray(parsed.deletedExamIds) ? parsed.deletedExamIds : [];
+    parsed.deletedClassIds = Array.isArray(parsed.deletedClassIds) ? parsed.deletedClassIds : [];
+    parsed.deletedLessonIds = Array.isArray(parsed.deletedLessonIds) ? parsed.deletedLessonIds : [];
     const deletedExamSet = new Set(parsed.deletedExamIds);
-    parsed.exams = (parsed.exams || []).filter((e: any) => e && e.id && !deletedExamSet.has(e.id));
+    const deletedClassSet = new Set(parsed.deletedClassIds);
+    const deletedLessonSet = new Set(parsed.deletedLessonIds);
+    parsed.exams = (parsed.exams || []).filter((e: any) => e && e.id && e.id !== 'exam_bgd_2025_01' && !deletedExamSet.has(e.id));
     const parsedExamMap = new Map<string, any>();
     parsed.exams.forEach((e: any) => parsedExamMap.set(e.id, e));
-    parsed.classrooms = (parsed.classrooms || []).map((cls: any) => {
-      if (!cls || typeof cls !== 'object') return cls;
-      const cleanedAssigned = Array.isArray(cls.assignedExamIds)
-        ? Array.from(new Set(cls.assignedExamIds)).filter((eid: any) => {
-            if (typeof eid !== 'string' || !eid || deletedExamSet.has(eid)) return false;
-            const ex = parsedExamMap.get(eid);
-            if (!ex) return true;
-            if (ex.distributionType === 'repository') return false;
-            if (Array.isArray(ex.targetClassIds) && !ex.targetClassIds.includes(cls.id)) return false;
-            return true;
-          })
-        : [];
-      return { ...cls, assignedExamIds: cleanedAssigned };
-    });
+    parsed.classrooms = (parsed.classrooms || [])
+      .filter((cls: any) => cls && typeof cls === 'object' && cls.id && !deletedClassSet.has(cls.id))
+      .map((cls: any) => {
+        const cleanedAssigned = Array.isArray(cls.assignedExamIds)
+          ? Array.from(new Set(cls.assignedExamIds)).filter((eid: any) => {
+              if (typeof eid !== 'string' || !eid || deletedExamSet.has(eid)) return false;
+              const ex = parsedExamMap.get(eid);
+              if (!ex) return true;
+              if (ex.distributionType === 'repository') return false;
+              if (Array.isArray(ex.targetClassIds) && ex.targetClassIds.length > 0 && !ex.targetClassIds.includes(cls.id)) return false;
+              return true;
+            })
+          : [];
+        return { ...cls, assignedExamIds: cleanedAssigned };
+      });
+    parsed.classroomLessons = (parsed.classroomLessons || []).filter(
+      (l: any) => l && l.id && !deletedLessonSet.has(l.id) && (!l.classId || !deletedClassSet.has(l.classId))
+    );
     parsed.questionBank = Array.isArray(parsed.questionBank) ? parsed.questionBank : [];
-    parsed.liveQuizzes = Array.isArray(parsed.liveQuizzes) ? parsed.liveQuizzes : [];
+    parsed.liveQuizzes = (Array.isArray(parsed.liveQuizzes) ? parsed.liveQuizzes : []).filter(
+      (q: any) => q && q.id && (!q.classId || !deletedClassSet.has(q.classId))
+    );
     parsed.deletedSubmissionIds = Array.isArray(parsed.deletedSubmissionIds) ? parsed.deletedSubmissionIds : [];
     const deletedSubSet = new Set(parsed.deletedSubmissionIds);
     parsed.submissions = (parsed.submissions || []).filter(
@@ -1471,59 +1485,454 @@ async function syncMigratedUserHashToFirestore(userId: string, passwordHash: str
   }
 }
 
-async function hydrateUsersFromFirestoreOnBoot() {
+async function hydrateDatabaseFromFirestoreOnBoot() {
   const fsDb = getServerFirestore();
   if (!fsDb) return;
   try {
-    const snap = await getDocs(collection(fsDb, 'users'));
-    if (snap.empty) return;
+    const [
+      deletedExamsMetaRes,
+      deletedClassesMetaRes,
+      deletedLessonsMetaRes,
+      adminConfigMetaRes,
+      usersRes,
+      classroomsRes,
+      examsRes,
+      lessonsRes,
+      submissionsRes,
+      cheatLogsRes,
+      messagesRes,
+      broadcastsRes,
+      questionBankRes,
+      liveQuizzesRes,
+    ] = await Promise.allSettled([
+      getDoc(doc(fsDb, 'meta', 'deleted_exams')),
+      getDoc(doc(fsDb, 'meta', 'deleted_classrooms')),
+      getDoc(doc(fsDb, 'meta', 'deleted_lessons')),
+      getDoc(doc(fsDb, 'system_settings', 'admin_config')),
+      getDocs(collection(fsDb, 'users')),
+      getDocs(collection(fsDb, 'classrooms')),
+      getDocs(collection(fsDb, 'exams')),
+      getDocs(collection(fsDb, 'lessons')),
+      getDocs(collection(fsDb, 'submissions')),
+      getDocs(collection(fsDb, 'cheatLogs')),
+      getDocs(collection(fsDb, 'messages')),
+      getDocs(collection(fsDb, 'admin_broadcasts')),
+      getDocs(collection(fsDb, 'question_bank')),
+      getDocs(collection(fsDb, 'live_quizzes')),
+    ]);
+
     let changed = false;
-    const userMap = new Map<string, any>();
-    (serverDb.users || []).forEach((u: any) => {
-      if (u && u.id) userMap.set(u.id, u);
-    });
 
-    snap.forEach((d) => {
-      const raw = d.data();
-      if (!raw) return;
-      const uid = String(raw.id || d.id || '').trim();
-      if (!uid || uid === 'usr_admin_01') return;
+    const deletedExamSet = new Set<string>(serverDb.deletedExamIds || []);
+    if (deletedExamsMetaRes.status === 'fulfilled' && deletedExamsMetaRes.value.exists()) {
+      const ids = deletedExamsMetaRes.value.data()?.ids;
+      if (Array.isArray(ids)) {
+        ids.forEach((id: unknown) => {
+          if (typeof id === 'string' && id && !deletedExamSet.has(id)) {
+            deletedExamSet.add(id);
+            changed = true;
+          }
+        });
+      }
+    }
+    serverDb.deletedExamIds = Array.from(deletedExamSet).slice(-500);
 
-      const { migrated } = migrateUserPasswordRecord({ ...raw, id: uid });
-      const existing = userMap.get(uid);
-      if (!existing) {
-        userMap.set(uid, migrated);
-        changed = true;
-      } else {
-        const mergedHash = existing.passwordHash || migrated.passwordHash;
-        const mergedRecord = {
-          ...migrated,
-          ...existing,
-          ...(mergedHash ? { passwordHash: mergedHash } : {}),
+    const deletedClassSet = new Set<string>(serverDb.deletedClassIds || []);
+    if (deletedClassesMetaRes.status === 'fulfilled' && deletedClassesMetaRes.value.exists()) {
+      const ids = deletedClassesMetaRes.value.data()?.ids;
+      if (Array.isArray(ids)) {
+        ids.forEach((id: unknown) => {
+          if (typeof id === 'string' && id && !deletedClassSet.has(id)) {
+            deletedClassSet.add(id);
+            changed = true;
+          }
+        });
+      }
+    }
+    serverDb.deletedClassIds = Array.from(deletedClassSet).slice(-500);
+
+    const deletedLessonSet = new Set<string>(serverDb.deletedLessonIds || []);
+    if (deletedLessonsMetaRes.status === 'fulfilled' && deletedLessonsMetaRes.value.exists()) {
+      const ids = deletedLessonsMetaRes.value.data()?.ids;
+      if (Array.isArray(ids)) {
+        ids.forEach((id: unknown) => {
+          if (typeof id === 'string' && id && !deletedLessonSet.has(id)) {
+            deletedLessonSet.add(id);
+            changed = true;
+          }
+        });
+      }
+    }
+    serverDb.deletedLessonIds = Array.from(deletedLessonSet).slice(-500);
+
+    if (adminConfigMetaRes.status === 'fulfilled' && adminConfigMetaRes.value.exists()) {
+      const cfg = adminConfigMetaRes.value.data();
+      if (cfg && cfg.autoApproval && JSON.stringify(cfg.autoApproval) !== JSON.stringify(serverDb.adminSettings?.autoApproval)) {
+        serverDb.adminSettings = {
+          ...(serverDb.adminSettings || {}),
+          autoApproval: {
+            enabled: Boolean(cfg.autoApproval.enabled),
+            autoApproveStudents: cfg.autoApproval.autoApproveStudents !== false,
+            autoApproveTeachers: cfg.autoApproval.autoApproveTeachers !== false,
+            defaultTier: cfg.autoApproval.defaultTier === 'premium' ? 'premium' : 'free',
+            notifyAdminOnAutoApproval: cfg.autoApproval.notifyAdminOnAutoApproval !== false,
+          },
         };
-        delete mergedRecord.password;
-        if (JSON.stringify(mergedRecord) !== JSON.stringify(existing)) {
-          userMap.set(uid, mergedRecord);
+        changed = true;
+      }
+    }
+
+    // 1. Hydrate Users
+    if (usersRes.status === 'fulfilled' && !usersRes.value.empty) {
+      const userMap = new Map<string, any>();
+      (serverDb.users || []).forEach((u: any) => {
+        if (u && u.id) userMap.set(u.id, u);
+      });
+      usersRes.value.forEach((d) => {
+        const raw = d.data();
+        if (!raw) return;
+        const uid = String(raw.id || d.id || '').trim();
+        if (!uid || uid === 'usr_admin_01') return;
+
+        const { migrated } = migrateUserPasswordRecord({ ...raw, id: uid });
+        const existing = userMap.get(uid);
+        if (!existing) {
+          userMap.set(uid, migrated);
+          changed = true;
+        } else {
+          const mergedHash = existing.passwordHash || migrated.passwordHash;
+          const mergedRecord = {
+            ...migrated,
+            ...existing,
+            ...(mergedHash ? { passwordHash: mergedHash } : {}),
+          };
+          delete mergedRecord.password;
+          if (JSON.stringify(mergedRecord) !== JSON.stringify(existing)) {
+            userMap.set(uid, mergedRecord);
+            changed = true;
+          }
+        }
+      });
+      const existingAdmin = Array.from(userMap.values()).find(
+        (u: any) => u.id === '25021822' || u.email === 'daon36124@gmail.com'
+      );
+      if (existingAdmin) {
+        userMap.set(existingAdmin.id, buildDefaultAdminRecord(existingAdmin));
+      } else {
+        userMap.set('25021822', buildDefaultAdminRecord());
+      }
+      serverDb.users = Array.from(userMap.values());
+    }
+
+    // 2. Hydrate Exams
+    const examMap = new Map<string, any>();
+    (serverDb.exams || []).forEach((ex: any) => {
+      if (ex && ex.id && ex.id !== 'exam_bgd_2025_01' && !deletedExamSet.has(ex.id)) {
+        examMap.set(ex.id, ex);
+      }
+    });
+    if (examsRes.status === 'fulfilled') {
+      examsRes.value.forEach((d) => {
+        const raw = d.data();
+        const eid = String(raw?.id || d.id || '').trim();
+        if (!raw || !eid || eid === 'exam_bgd_2025_01' || deletedExamSet.has(eid)) return;
+        const existing = examMap.get(eid);
+        const normalized = { ...raw, id: eid };
+        if (!existing) {
+          examMap.set(eid, normalized);
+          changed = true;
+        } else if (JSON.stringify(normalized) !== JSON.stringify(existing)) {
+          examMap.set(eid, { ...existing, ...normalized });
           changed = true;
         }
+      });
+    }
+
+    // 3. Hydrate Classrooms
+    const classMap = new Map<string, any>();
+    (serverDb.classrooms || []).forEach((c: any) => {
+      if (c && c.id && !deletedClassSet.has(c.id)) {
+        classMap.set(c.id, c);
+      }
+    });
+    if (classroomsRes.status === 'fulfilled') {
+      classroomsRes.value.forEach((d) => {
+        const raw = d.data();
+        const cid = String(raw?.id || d.id || '').trim();
+        if (!raw || !cid || deletedClassSet.has(cid)) return;
+        const existing = classMap.get(cid);
+        const normalized = {
+          ...raw,
+          id: cid,
+          assignedExamIds: Array.isArray(raw.assignedExamIds)
+            ? Array.from(new Set(raw.assignedExamIds.filter((eid: any) => typeof eid === 'string' && eid && !deletedExamSet.has(eid))))
+            : [],
+        };
+        if (!existing) {
+          classMap.set(cid, normalized);
+          changed = true;
+        } else if (JSON.stringify(normalized) !== JSON.stringify(existing)) {
+          classMap.set(cid, {
+            ...existing,
+            ...normalized,
+            assignedExamIds: Array.from(
+              new Set([
+                ...(Array.isArray(existing.assignedExamIds) ? existing.assignedExamIds : []),
+                ...normalized.assignedExamIds,
+              ].filter((eid: any) => typeof eid === 'string' && eid && !deletedExamSet.has(eid)))
+            ),
+          });
+          changed = true;
+        }
+      });
+    }
+
+    // 3b. Reconcile bidirectional links between Classrooms and Exams
+    const activeClassesList = Array.from(classMap.values());
+    const activeExamsList = Array.from(examMap.values());
+    const activeClassIdSet = new Set(activeClassesList.map((c) => c.id));
+
+    activeExamsList.forEach((ex) => {
+      const classesContainingExam = activeClassesList
+        .filter((c) => Array.isArray(c.assignedExamIds) && c.assignedExamIds.includes(ex.id))
+        .map((c) => c.id);
+
+      if (ex.distributionType === 'repository') {
+        if (Array.isArray(ex.targetClassIds) && ex.targetClassIds.length > 0) {
+          ex.targetClassIds = [];
+          changed = true;
+        }
+        return;
+      }
+
+      const explicitTargets = Array.isArray(ex.targetClassIds)
+        ? Array.from(new Set(ex.targetClassIds.filter((cid: any) => typeof cid === 'string' && activeClassIdSet.has(cid))))
+        : [];
+      const reconciledTargets =
+        explicitTargets.length > 0 ? explicitTargets : classesContainingExam;
+
+      if (reconciledTargets.length > 0) {
+        if (JSON.stringify(ex.targetClassIds || []) !== JSON.stringify(reconciledTargets) || ex.distributionType !== 'classroom') {
+          ex.targetClassIds = reconciledTargets;
+          ex.distributionType = 'classroom';
+          changed = true;
+        }
+        reconciledTargets.forEach((cid) => {
+          const cls = classMap.get(cid);
+          if (cls && (!Array.isArray(cls.assignedExamIds) || !cls.assignedExamIds.includes(ex.id))) {
+            cls.assignedExamIds = Array.from(new Set([...(cls.assignedExamIds || []), ex.id]));
+            changed = true;
+          }
+        });
       }
     });
 
+    activeClassesList.forEach((cls) => {
+      const cleanedAssigned = (cls.assignedExamIds || []).filter((eid: string) => {
+        if (deletedExamSet.has(eid)) return false;
+        const ex = examMap.get(eid);
+        if (!ex) return true;
+        if (ex.distributionType === 'repository') return false;
+        if (Array.isArray(ex.targetClassIds) && ex.targetClassIds.length > 0 && !ex.targetClassIds.includes(cls.id)) {
+          return false;
+        }
+        return true;
+      });
+      if (JSON.stringify(cleanedAssigned) !== JSON.stringify(cls.assignedExamIds || [])) {
+        cls.assignedExamIds = cleanedAssigned;
+        changed = true;
+      }
+    });
+
+    serverDb.exams = Array.from(examMap.values());
+    serverDb.classrooms = Array.from(classMap.values());
+
+    // 4. Hydrate Classroom Lessons
+    if (lessonsRes.status === 'fulfilled') {
+      const lessonMap = new Map<string, any>();
+      (serverDb.classroomLessons || []).forEach((l: any) => {
+        if (l && l.id && !deletedLessonSet.has(l.id) && (!l.classId || !deletedClassSet.has(l.classId))) {
+          lessonMap.set(l.id, l);
+        }
+      });
+      lessonsRes.value.forEach((d) => {
+        const raw = d.data();
+        const lid = String(raw?.id || d.id || '').trim();
+        if (!raw || !lid || deletedLessonSet.has(lid)) return;
+        if (raw.classId && deletedClassSet.has(raw.classId)) return;
+        const existing = lessonMap.get(lid);
+        const normalized = { ...raw, id: lid };
+        if (!existing || JSON.stringify(normalized) !== JSON.stringify(existing)) {
+          lessonMap.set(lid, normalized);
+          changed = true;
+        }
+      });
+      serverDb.classroomLessons = Array.from(lessonMap.values());
+    }
+
+    // 5. Hydrate Submissions
+    if (submissionsRes.status === 'fulfilled') {
+      const deletedSubSet = new Set(serverDb.deletedSubmissionIds || []);
+      const subMap = new Map<string, any>();
+      (serverDb.submissions || []).forEach((s: any) => {
+        if (s && s.id && !deletedSubSet.has(s.id) && !deletedExamSet.has(s.examId)) {
+          subMap.set(s.id, s);
+        }
+      });
+      submissionsRes.value.forEach((d) => {
+        const raw = d.data();
+        const sid = String(raw?.id || d.id || '').trim();
+        if (!raw || !sid || deletedSubSet.has(sid) || deletedExamSet.has(raw.examId)) return;
+        const existing = subMap.get(sid);
+        const normalized = { ...raw, id: sid };
+        if (!existing || JSON.stringify(normalized) !== JSON.stringify(existing)) {
+          subMap.set(sid, normalized);
+          changed = true;
+        }
+      });
+      serverDb.submissions = Array.from(subMap.values()).sort(
+        (a: any, b: any) => new Date(b.submittedAt || 0).getTime() - new Date(a.submittedAt || 0).getTime()
+      );
+    }
+
+    // 6. Hydrate Cheat Logs
+    if (cheatLogsRes.status === 'fulfilled') {
+      const deletedCheatSet = new Set(serverDb.deletedCheatLogIds || []);
+      const logMap = new Map<string, any>();
+      (serverDb.cheatLogs || []).forEach((c: any) => {
+        if (c && c.id && !deletedCheatSet.has(c.id) && !deletedExamSet.has(c.examId)) {
+          logMap.set(c.id, c);
+        }
+      });
+      cheatLogsRes.value.forEach((d) => {
+        const raw = d.data();
+        const cid = String(raw?.id || d.id || '').trim();
+        if (!raw || !cid || deletedCheatSet.has(cid) || deletedExamSet.has(raw.examId)) return;
+        const existing = logMap.get(cid);
+        const normalized = { ...raw, id: cid };
+        if (!existing || JSON.stringify(normalized) !== JSON.stringify(existing)) {
+          logMap.set(cid, normalized);
+          changed = true;
+        }
+      });
+      serverDb.cheatLogs = Array.from(logMap.values()).sort(
+        (a: any, b: any) => new Date(b.timestamp || 0).getTime() - new Date(a.timestamp || 0).getTime()
+      );
+    }
+
+    // 7. Hydrate Classroom Messages
+    if (messagesRes.status === 'fulfilled') {
+      const nextMsgs: Record<string, Map<string, any>> = {};
+      Object.entries(serverDb.classroomMessages || {}).forEach(([cId, arr]) => {
+        if (!cId || deletedClassSet.has(cId) || !Array.isArray(arr)) return;
+        const mMap = new Map<string, any>();
+        arr.forEach((m: any) => {
+          if (m && m.id) mMap.set(m.id, m);
+        });
+        nextMsgs[cId] = mMap;
+      });
+      messagesRes.value.forEach((d) => {
+        const raw = d.data();
+        const mid = String(raw?.id || d.id || '').trim();
+        const cId = String(raw?.classId || '').trim();
+        if (!raw || !mid || !cId || deletedClassSet.has(cId)) return;
+        if (!nextMsgs[cId]) nextMsgs[cId] = new Map<string, any>();
+        const existing = nextMsgs[cId].get(mid);
+        const normalized = { ...raw, id: mid };
+        if (!existing || JSON.stringify(normalized) !== JSON.stringify(existing)) {
+          nextMsgs[cId].set(mid, normalized);
+          changed = true;
+        }
+      });
+      const finalizedMsgs: Record<string, any[]> = {};
+      Object.entries(nextMsgs).forEach(([cId, mMap]) => {
+        finalizedMsgs[cId] = Array.from(mMap.values()).sort(
+          (a: any, b: any) => new Date(a.timestamp || 0).getTime() - new Date(b.timestamp || 0).getTime()
+        );
+      });
+      serverDb.classroomMessages = finalizedMsgs;
+    }
+
+    // 8. Hydrate Admin Broadcasts
+    if (broadcastsRes.status === 'fulfilled') {
+      const deletedBroadcastSet = new Set(serverDb.deletedBroadcastIds || []);
+      const bMap = new Map<string, any>();
+      (serverDb.adminBroadcasts || []).forEach((b: any) => {
+        if (b && b.id && !deletedBroadcastSet.has(b.id)) bMap.set(b.id, b);
+      });
+      broadcastsRes.value.forEach((d) => {
+        const raw = d.data();
+        const bid = String(raw?.id || d.id || '').trim();
+        if (!raw || !bid || deletedBroadcastSet.has(bid)) return;
+        const existing = bMap.get(bid);
+        const normalized = { ...raw, id: bid };
+        if (!existing || JSON.stringify(normalized) !== JSON.stringify(existing)) {
+          bMap.set(bid, normalized);
+          changed = true;
+        }
+      });
+      const sortedBroadcasts = Array.from(bMap.values());
+      sortServerBroadcasts(sortedBroadcasts);
+      serverDb.adminBroadcasts = sortedBroadcasts;
+    }
+
+    // 9. Hydrate Question Bank
+    if (questionBankRes.status === 'fulfilled') {
+      const qbMap = new Map<string, any>();
+      (serverDb.questionBank || []).forEach((it: any) => {
+        if (it && it.id) qbMap.set(it.id, it);
+      });
+      questionBankRes.value.forEach((d) => {
+        const raw = d.data();
+        const qid = String(raw?.id || d.id || '').trim();
+        if (!raw || !qid) return;
+        const existing = qbMap.get(qid);
+        const normalized = { ...raw, id: qid };
+        if (!existing || JSON.stringify(normalized) !== JSON.stringify(existing)) {
+          qbMap.set(qid, normalized);
+          changed = true;
+        }
+      });
+      serverDb.questionBank = Array.from(qbMap.values());
+    }
+
+    // 10. Hydrate Live Quizzes
+    if (liveQuizzesRes.status === 'fulfilled') {
+      const lqMap = new Map<string, any>();
+      (serverDb.liveQuizzes || []).forEach((q: any) => {
+        if (q && q.id && (!q.classId || !deletedClassSet.has(q.classId))) lqMap.set(q.id, q);
+      });
+      liveQuizzesRes.value.forEach((d) => {
+        const raw = d.data();
+        const lid = String(raw?.id || d.id || '').trim();
+        if (!raw || !lid || (raw.classId && deletedClassSet.has(raw.classId))) return;
+        const existing = lqMap.get(lid);
+        const normalized = { ...raw, id: lid };
+        if (!existing || JSON.stringify(normalized) !== JSON.stringify(existing)) {
+          lqMap.set(lid, normalized);
+          changed = true;
+        }
+      });
+      serverDb.liveQuizzes = Array.from(lqMap.values()).slice(0, 40);
+    }
+
     if (changed) {
-      serverDb.users = Array.from(userMap.values());
       serverDb.version = (serverDb.version || 1) + 1;
       saveDatabase(serverDb);
-      console.log(`[Auth Sync] Đã đồng bộ ${serverDb.users.length} tài khoản từ Firestore vào máy chủ.`);
+      console.log(
+        `[Boot Sync] Đã đồng bộ Firestore -> Server: ${serverDb.users.length} users, ${serverDb.classrooms.length} classrooms, ${serverDb.classroomLessons.length} lessons, ${serverDb.exams.length} exams, ${serverDb.submissions.length} submissions.`
+      );
     }
   } catch (err) {
-    console.warn('Không thể nạp danh sách tài khoản từ Firestore khi khởi động:', err);
+    console.warn('Không thể nạp toàn bộ cơ sở dữ liệu từ Firestore khi khởi động:', err);
   }
 }
 
-const bootHydrationPromise: Promise<void> = hydrateUsersFromFirestoreOnBoot().catch(() => {});
+const bootHydrationPromise: Promise<void> = hydrateDatabaseFromFirestoreOnBoot().catch(() => {});
 
 // 0. Kiểm tra phiên bản nhẹ (giảm tải băng thông polling)
-app.get('/api/db/version', (_req, res) => {
+app.get('/api/db/version', async (_req, res) => {
+  await withTimeout(bootHydrationPromise, 2500, undefined);
   res.json({
     success: true,
     version: serverDb.version,
@@ -1532,7 +1941,8 @@ app.get('/api/db/version', (_req, res) => {
 });
 
 // 0b. Báo cáo dung lượng & sức khỏe CSDL cho Quản trị viên
-app.get('/api/db/health', (_req, res) => {
+app.get('/api/db/health', async (_req, res) => {
+  await withTimeout(bootHydrationPromise, 2500, undefined);
   res.json({
     success: true,
     health: computeDatabaseHealth(),
@@ -1603,7 +2013,8 @@ app.post('/api/db/cleanup', (req, res) => {
 });
 
 // 1. Lấy toàn bộ trạng thái cơ sở dữ liệu đồng bộ (ẩn hoàn toàn mật khẩu/hash)
-app.get('/api/db/state', (_req, res) => {
+app.get('/api/db/state', async (_req, res) => {
+  await withTimeout(bootHydrationPromise, 2500, undefined);
   res.json({
     success: true,
     version: serverDb.version,
@@ -2065,20 +2476,39 @@ app.post('/api/db/user/update', async (req, res) => {
   });
 });
 
-// 7. Đồng bộ danh sách lớp học (luôn lọc bỏ mã đề đã xóa)
+// 7. Đồng bộ danh sách lớp học (merge an toàn theo ID trừ khi replaceAll === true, luôn lọc bỏ lớp/đề đã xóa)
 app.post('/api/db/classrooms', (req, res) => {
-  const incomingClasses = Array.isArray((req.body || {}).classrooms) ? req.body.classrooms : [];
+  const { classrooms: rawIncoming, replaceAll } = req.body || {};
+  const incomingClasses = Array.isArray(rawIncoming) ? rawIncoming : [];
   const delExamSet = new Set(serverDb.deletedExamIds || []);
-  serverDb.classrooms = incomingClasses.map((cls: any) =>
-    cls && typeof cls === 'object'
-      ? {
-          ...cls,
-          assignedExamIds: Array.isArray(cls.assignedExamIds)
-            ? Array.from(new Set(cls.assignedExamIds.filter((eid: any) => typeof eid === 'string' && eid && !delExamSet.has(eid))))
-            : [],
-        }
-      : cls
-  );
+  const delClassSet = new Set(serverDb.deletedClassIds || []);
+
+  const sanitizeClass = (cls: any) => ({
+    ...cls,
+    assignedExamIds: Array.isArray(cls.assignedExamIds)
+      ? Array.from(new Set(cls.assignedExamIds.filter((eid: any) => typeof eid === 'string' && eid && !delExamSet.has(eid))))
+      : [],
+  });
+
+  if (replaceAll === true) {
+    serverDb.classrooms = incomingClasses
+      .filter((cls: any) => cls && typeof cls === 'object' && cls.id && !delClassSet.has(cls.id))
+      .map(sanitizeClass);
+  } else {
+    const classMap = new Map<string, any>();
+    (serverDb.classrooms || []).forEach((cls: any) => {
+      if (cls && cls.id && !delClassSet.has(cls.id)) {
+        classMap.set(cls.id, sanitizeClass(cls));
+      }
+    });
+    incomingClasses.forEach((cls: any) => {
+      if (cls && typeof cls === 'object' && cls.id && !delClassSet.has(cls.id)) {
+        classMap.set(cls.id, sanitizeClass(cls));
+      }
+    });
+    serverDb.classrooms = Array.from(classMap.values());
+  }
+
   serverDb.version = (serverDb.version || 1) + 1;
   saveDatabase(serverDb);
   res.json({ success: true, version: serverDb.version });
@@ -2166,15 +2596,19 @@ app.post('/api/db/exam/assign-classes', (req, res) => {
   res.json({ success: true, version: serverDb.version });
 });
 
-// 7b. Giải tán / Xóa nhóm lớp (Xóa lớp học, bài học của lớp và toàn bộ tin nhắn nhóm)
+// 7b. Giải tán / Xóa nhóm lớp (Xóa lớp học, bài học của lớp, Live Quiz và toàn bộ tin nhắn nhóm + lưu tombstone)
 app.post('/api/db/classroom/delete', (req, res) => {
   const { classId } = req.body || {};
   if (classId) {
     serverDb.classrooms = (serverDb.classrooms || []).filter((cls: any) => cls.id !== classId);
     serverDb.classroomLessons = (serverDb.classroomLessons || []).filter((l: any) => l.classId !== classId);
+    serverDb.liveQuizzes = (serverDb.liveQuizzes || []).filter((q: any) => q.classId !== classId);
     if (serverDb.classroomMessages && serverDb.classroomMessages[classId]) {
       delete serverDb.classroomMessages[classId];
     }
+    const delClassSet = new Set(serverDb.deletedClassIds || []);
+    delClassSet.add(classId);
+    serverDb.deletedClassIds = Array.from(delClassSet).slice(-500);
     serverDb.exams = (serverDb.exams || []).map((ex: any) => {
       if (!ex || !Array.isArray(ex.targetClassIds) || !ex.targetClassIds.includes(classId)) return ex;
       const nextTargets = ex.targetClassIds.filter((cid: string) => cid !== classId);
@@ -2314,9 +2748,32 @@ app.post('/api/db/cheat-logs/clear', (_req, res) => {
   res.json({ success: true, version: serverDb.version });
 });
 
-// 10. Lưu toàn bộ chuyên đề bài học
+// 10. Lưu danh sách chuyên đề bài học (merge an toàn theo ID trừ khi replaceAll === true)
 app.post('/api/db/lessons', (req, res) => {
-  serverDb.classroomLessons = (req.body || {}).lessons || [];
+  const { lessons: rawLessons, replaceAll } = req.body || {};
+  const incomingLessons = Array.isArray(rawLessons) ? rawLessons : [];
+  const delLessonSet = new Set(serverDb.deletedLessonIds || []);
+  const delClassSet = new Set(serverDb.deletedClassIds || []);
+
+  if (replaceAll === true) {
+    serverDb.classroomLessons = incomingLessons.filter(
+      (l: any) => l && l.id && !delLessonSet.has(l.id) && (!l.classId || !delClassSet.has(l.classId))
+    );
+  } else {
+    const lessonMap = new Map<string, any>();
+    (serverDb.classroomLessons || []).forEach((l: any) => {
+      if (l && l.id && !delLessonSet.has(l.id) && (!l.classId || !delClassSet.has(l.classId))) {
+        lessonMap.set(l.id, l);
+      }
+    });
+    incomingLessons.forEach((l: any) => {
+      if (l && l.id && !delLessonSet.has(l.id) && (!l.classId || !delClassSet.has(l.classId))) {
+        lessonMap.set(l.id, l);
+      }
+    });
+    serverDb.classroomLessons = Array.from(lessonMap.values());
+  }
+
   serverDb.version = (serverDb.version || 1) + 1;
   saveDatabase(serverDb);
   res.json({ success: true, version: serverDb.version });
@@ -2326,6 +2783,7 @@ app.post('/api/db/lessons', (req, res) => {
 app.post('/api/db/lesson/save', (req, res) => {
   const { lesson } = req.body || {};
   if (lesson && lesson.id) {
+    serverDb.deletedLessonIds = (serverDb.deletedLessonIds || []).filter((id) => id !== lesson.id);
     const existingIdx = (serverDb.classroomLessons || []).findIndex((l: any) => l.id === lesson.id);
     if (existingIdx >= 0) {
       serverDb.classroomLessons[existingIdx] = lesson;
@@ -2338,11 +2796,14 @@ app.post('/api/db/lesson/save', (req, res) => {
   res.json({ success: true, version: serverDb.version });
 });
 
-// 10c. Xóa 1 bài học khỏi lớp và toàn bộ dữ liệu liên quan
+// 10c. Xóa 1 bài học khỏi lớp và toàn bộ dữ liệu liên quan + lưu tombstone
 app.post('/api/db/lesson/delete', (req, res) => {
   const { lessonId } = req.body || {};
   if (lessonId) {
     serverDb.classroomLessons = (serverDb.classroomLessons || []).filter((l: any) => l.id !== lessonId);
+    const delLessonSet = new Set(serverDb.deletedLessonIds || []);
+    delLessonSet.add(lessonId);
+    serverDb.deletedLessonIds = Array.from(delLessonSet).slice(-500);
     serverDb.version = (serverDb.version || 1) + 1;
     saveDatabase(serverDb);
   }
@@ -2367,16 +2828,36 @@ app.post('/api/db/exam/save', (req, res) => {
     if (delSet.has(exam.id)) {
       return res.json({ success: false, deleted: true, version: serverDb.version });
     }
-    const existingIdx = (serverDb.exams || []).findIndex((e: any) => e.id === exam.id);
+    const existingIdx = (serverDb.exams || []).findIndex((e: any) => e && e.id === exam.id);
+    const existingExam = existingIdx >= 0 ? serverDb.exams[existingIdx] : null;
+    const rawTargets =
+      exam.distributionType === 'repository'
+        ? []
+        : Array.isArray(exam.targetClassIds)
+        ? exam.targetClassIds
+        : Array.isArray(existingExam?.targetClassIds)
+        ? existingExam.targetClassIds
+        : [];
+    const cleanTargets = Array.from(
+      new Set(rawTargets.filter((cid: any) => typeof cid === 'string' && cid.trim()))
+    );
+    const normalizedDistributionType =
+      cleanTargets.length > 0 && exam.distributionType !== 'repository' ? 'classroom' : 'repository';
+    const normalizedExam = {
+      ...exam,
+      targetClassIds: cleanTargets,
+      distributionType: normalizedDistributionType,
+    };
+
     if (existingIdx >= 0) {
-      serverDb.exams[existingIdx] = exam;
+      serverDb.exams[existingIdx] = normalizedExam;
     } else {
-      serverDb.exams = [exam, ...(serverDb.exams || [])];
+      serverDb.exams = [normalizedExam, ...(serverDb.exams || [])];
     }
-    if (exam.distributionType === 'repository') {
+    if (normalizedExam.distributionType === 'repository') {
       serverDb.classrooms = (serverDb.classrooms || []).map((cls: any) =>
-        cls && Array.isArray(cls.assignedExamIds) && cls.assignedExamIds.includes(exam.id)
-          ? { ...cls, assignedExamIds: cls.assignedExamIds.filter((eid: string) => eid !== exam.id) }
+        cls && Array.isArray(cls.assignedExamIds) && cls.assignedExamIds.includes(normalizedExam.id)
+          ? { ...cls, assignedExamIds: cls.assignedExamIds.filter((eid: string) => eid !== normalizedExam.id) }
           : cls
       );
     }
@@ -2415,7 +2896,8 @@ app.post('/api/db/exam/delete', (req, res) => {
 });
 
 // 10g. Lấy danh sách đề thi
-app.get('/api/db/exams', (_req, res) => {
+app.get('/api/db/exams', async (_req, res) => {
+  await withTimeout(bootHydrationPromise, 2500, undefined);
   res.json({ success: true, data: serverDb.exams || [] });
 });
 
@@ -2463,7 +2945,8 @@ app.post('/api/db/messages', (req, res) => {
 });
 
 // 11b. Lấy danh sách tin nhắn chat theo lớp học
-app.get('/api/db/messages', (req, res) => {
+app.get('/api/db/messages', async (req, res) => {
+  await withTimeout(bootHydrationPromise, 2500, undefined);
   const classId = req.query.classId as string;
   if (classId) {
     const list = serverDb.classroomMessages[classId] || [];
@@ -2521,7 +3004,8 @@ app.post('/api/db/message/delete', (req, res) => {
 });
 
 // 11d. Hệ thống thông báo tin nhắn toàn hệ thống từ Admin (Hiển thị tại Nhóm Lớp & xóa hẳn theo từng tài khoản)
-app.get('/api/db/broadcasts', (_req, res) => {
+app.get('/api/db/broadcasts', async (_req, res) => {
+  await withTimeout(bootHydrationPromise, 2500, undefined);
   res.json({ success: true, data: serverDb.adminBroadcasts || [] });
 });
 
@@ -2651,7 +3135,8 @@ app.post('/api/db/broadcasts/delete', (req, res) => {
 });
 
 // 11e. Ngân hàng câu hỏi tái sử dụng (Question Bank)
-app.get('/api/db/question-bank', (_req, res) => {
+app.get('/api/db/question-bank', async (_req, res) => {
+  await withTimeout(bootHydrationPromise, 2500, undefined);
   res.json({ success: true, data: serverDb.questionBank || [] });
 });
 
@@ -2685,7 +3170,8 @@ app.post('/api/db/question-bank/delete', (req, res) => {
 });
 
 // 11f. Đấu trường Live Quiz trong nhóm lớp
-app.get('/api/db/live-quizzes', (_req, res) => {
+app.get('/api/db/live-quizzes', async (_req, res) => {
+  await withTimeout(bootHydrationPromise, 2500, undefined);
   res.json({ success: true, data: serverDb.liveQuizzes || [] });
 });
 

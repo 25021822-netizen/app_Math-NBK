@@ -216,6 +216,15 @@
         "secondsPerQuestion": { "type": "number" }
       },
       "required": ["id", "classId", "teacherId", "status"]
+    },
+    "SystemSettings": {
+      "title": "SystemSettings",
+      "description": "System-wide auto-approval and platform configuration settings",
+      "type": "object",
+      "properties": {
+        "autoApproval": { "type": "object" },
+        "updatedAt": { "type": "string" }
+      }
     }
   },
   "firestore": {
@@ -266,6 +275,10 @@
     "/live_quizzes/{quizId}": {
       "schema": { "$ref": "#/entities/LiveQuizSession" },
       "description": "Live classroom quiz arena sessions"
+    },
+    "/system_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/SystemSettings" },
+      "description": "System-wide platform and approval settings"
     }
   }
 }

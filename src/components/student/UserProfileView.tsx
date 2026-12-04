@@ -45,7 +45,7 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
   // Form edit states
   const [name, setName] = useState(userProfile.name);
   const [email, setEmail] = useState(userProfile.email);
-  const [phone, setPhone] = useState(userProfile.phone || '0912 345 678');
+  const [phone, setPhone] = useState(userProfile.phone || '');
   const [schoolName, setSchoolName] = useState(userProfile.schoolName || 'Toán Học LIKI');
   const [grade, setGrade] = useState<10 | 11 | 12>(userProfile.grade);
   const [subject, setSubject] = useState(userProfile.subject || (isTeacher ? 'Toán Học' : 'Toán - Lý - Hóa THPT'));
@@ -67,7 +67,7 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
   useEffect(() => {
     setName(userProfile.name);
     setEmail(userProfile.email);
-    setPhone(userProfile.phone || '0912 345 678');
+    setPhone(userProfile.phone || '');
     setSchoolName(userProfile.schoolName || 'Toán Học LIKI');
     setGrade(userProfile.grade);
     setSubject(userProfile.subject || (userProfile.role === 'teacher' ? 'Toán Học' : 'Toán - Lý - Hóa THPT'));
@@ -89,10 +89,10 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
   const [passwordSuccess, setPasswordSuccess] = useState<string | null>(null);
 
   // Thống kê cá nhân (tính theo thang điểm thực của từng đề)
-  const mySubmissions = useMemo(
-    () => submissions.filter((s) => s.studentId === userProfile.id),
-    [submissions, userProfile.id]
-  );
+  const mySubmissions = useMemo(() => {
+    const normUserId = (userProfile.id || '').trim().toLowerCase();
+    return submissions.filter((s) => (s.studentId || '').trim().toLowerCase() === normUserId);
+  }, [submissions, userProfile.id]);
 
   const profileScoreStats = useMemo(() => {
     if (mySubmissions.length === 0) {
@@ -117,8 +117,11 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
     };
   }, [mySubmissions, examsList]);
 
+  const normProfileId = (userProfile.id || '').trim().toLowerCase();
   const myClassrooms = classrooms.filter((c) =>
-    isTeacher ? c.teacherId === userProfile.id : (c.studentIds || []).includes(userProfile.id)
+    isTeacher
+      ? (c.teacherId || '').trim().toLowerCase() === normProfileId
+      : (c.studentIds || []).some((sid) => (sid || '').trim().toLowerCase() === normProfileId)
   );
 
   const handleSaveProfile = (e: React.FormEvent) => {
