@@ -933,8 +933,8 @@ function isVisualContentEmpty(el: Element): boolean {
   return true;
 }
 
-const WORD_QUESTION_START_RE = /^(?:\[[^\]]{1,45}\]\s*)?(?:Câu|CÂU|Bài|BÀI)\s+(\d{1,3})(?:\s*[\.\:\)\-–—]|\s+(?!(?:và|hoặc|,|đến)\s*(?:câu|bài)?\s*\d)|\s*$)/i;
-const WORD_ALT_NUM_START_RE = /^(\d{1,2})[\.\)]\s+(?=[A-ZÀ-Ỹa-zà-ỹ0-9\(])/;
+const WORD_QUESTION_START_RE = /^(?:[\[\(][^\]\)]{1,45}[\]\)]\s*)?(?:Câu|CÂU|Bài|BÀI|Question)\s+(\d{1,3})(?:\s*[\.\:\)\-–—]|\s+(?!(?:và|hoặc|,|đến)\s*(?:câu|bài)?\s*\d)|\s*$)/i;
+const WORD_ALT_NUM_START_RE = /^(\d{1,2})[\.\)]\s+(?=[A-ZÀ-Ỹa-zà-ỹ0-9\(\[$])/;
 
 function detectPartFromHeading(text: string): 'part_1_mcq' | 'part_2_true_false' | 'part_3_short_answer' | null {
   const lower = text.toLowerCase();
@@ -1113,6 +1113,37 @@ export async function autoCropWordDocxToQuestions(
                 const cell = row.cells[colIdx];
                 Array.from(cell.children).forEach((child) => pushElementExpanded(child as HTMLElement));
               }
+            }
+          }
+          return;
+        }
+      }
+
+      // Nếu là div bọc nhiều khối con (p/div/table/ol/ul) -> bung từng con để không gộp cả trang vào 1 câu
+      if (tag === 'div' && el.querySelector(':scope > p, :scope > div, :scope > table, :scope > ol, :scope > ul')) {
+        Array.from(el.children).forEach((child) => pushElementExpanded(child as HTMLElement));
+        return;
+      }
+
+      // Nếu là danh sách đánh số (ol/ul) chứa nhiều mục -> bung từng li
+      if (tag === 'ol' || tag === 'ul') {
+        Array.from(el.children).forEach((child) => pushElementExpanded(child as HTMLElement));
+        return;
+      }
+
+      // Nếu là đoạn văn chứa nhiều câu hỏi ngắt bằng Shift+Enter (<br>) -> tách thành các khối riêng
+      if ((tag === 'p' || tag === 'div') && el.querySelector('br')) {
+        const cleanTxt = getCleanElementText(el);
+        const lineHits = cleanTxt.split('\n').filter((ln) => WORD_QUESTION_START_RE.test(ln.trim())).length;
+        if (lineHits >= 2) {
+          const partsHtml = el.innerHTML.split(/<br\s*\/?>/i);
+          for (const partHtml of partsHtml) {
+            const p = doc.createElement('p');
+            p.className = el.className;
+            p.setAttribute('style', el.getAttribute('style') || '');
+            p.innerHTML = partHtml;
+            if (!isVisualContentEmpty(p)) {
+              rawBlocks.push(p);
             }
           }
           return;

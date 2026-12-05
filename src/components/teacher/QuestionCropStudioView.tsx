@@ -40,6 +40,7 @@ export interface CropDocumentData {
   fileSize: string;
   fileBase64?: string;
   fileUrl?: string;
+  rawFile?: File;
   extractedText?: string;
   isPdf?: boolean;
   isWord?: boolean;
@@ -115,6 +116,7 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
   const [totalPages, setTotalPages] = useState<number>(1);
   const [isRenderingPdf, setIsRenderingPdf] = useState<boolean>(false);
   const [pdfRenderError, setPdfRenderError] = useState<string | null>(null);
+  const [pdfDocVersion, setPdfDocVersion] = useState<number>(0);
 
   // Canvas & tương tác cắt khung
   const [zoomLevel, setZoomLevel] = useState<number>(1);
@@ -160,6 +162,35 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
     vp.addEventListener('wheel', handleWheel, { passive: false });
     return () => vp.removeEventListener('wheel', handleWheel);
   }, [viewMode, isExpandedView]);
+
+  const prevAutoTitleRef = useRef<string>(examTitle);
+
+  // Đồng bộ và đặt lại trạng thái bàn cắt khi người dùng nạp tệp đề thi mới
+  useEffect(() => {
+    setCropError(null);
+    setPdfRenderError(null);
+    setCropBox(null);
+    setViewMode('canvas');
+    setCurrentPage(1);
+
+    if (documentData?.fileName) {
+      const nextAutoTitle = `Đề Thi: ${documentData.fileName.replace(/\.[^/.]+$/, '').replace(/[-_]/g, ' ')}`;
+      setExamTitle((prev) => {
+        if (!prev || prev === prevAutoTitleRef.current || prev.startsWith('Đề Thi:')) {
+          prevAutoTitleRef.current = nextAutoTitle;
+          return initialTitle && initialTitle !== 'Đề Thi Phân Đoạn Mới' ? initialTitle : nextAutoTitle;
+        }
+        return prev;
+      });
+    }
+
+    if (!documentData?.isPdf) {
+      pdfDocRef.current = null;
+      if (!documentData?.pageImages || documentData.pageImages.length === 0) {
+        setTotalPages(1);
+      }
+    }
+  }, [documentData?.fileName, documentData?.fileUrl, documentData?.fileBase64, documentData?.isPdf, documentData?.isWord, documentData?.pageImages, initialTitle]);
 
   // Khởi tạo danh sách trang ảnh khi tải tài liệu Word (hoặc tài liệu phân trang bằng ảnh)
   useEffect(() => {
@@ -207,9 +238,9 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
     };
   }, [documentData?.pageImages, currentPage, viewMode]);
 
-  // Khởi tạo tài liệu PDF qua PDF.js khi có documentData
+  // Khởi tạo tài liệu PDF qua PDF.js khi có documentData (hỗ trợ File lớn không giới hạn dung lượng, Blob URL hoặc Base64)
   useEffect(() => {
-    if (!documentData?.isPdf || !documentData?.fileBase64) return;
+    if (!documentData?.isPdf || (!documentData?.rawFile && !documentData?.fileUrl && !documentData?.fileBase64)) return;
     let isMounted = true;
 
     const loadPdfDoc = async () => {
@@ -235,25 +266,35 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
           return;
         }
 
-        const rawBase64 = documentData?.fileBase64 || '';
-        const cleanB64 = rawBase64.replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, '');
-        if (!cleanB64) {
-          setIsRenderingPdf(false);
-          return;
-        }
-        const binaryString = atob(cleanB64);
-        const bytes = new Uint8Array(binaryString.length);
-        for (let i = 0; i < binaryString.length; i++) {
-          bytes[i] = binaryString.charCodeAt(i);
+        let loadingTask: any;
+        if (documentData.rawFile) {
+          const buf = await documentData.rawFile.arrayBuffer();
+          if (!isMounted) return;
+          loadingTask = pdfjs.getDocument({ data: new Uint8Array(buf) });
+        } else if (documentData.fileUrl) {
+          loadingTask = pdfjs.getDocument({ url: documentData.fileUrl });
+        } else {
+          const rawBase64 = documentData?.fileBase64 || '';
+          const cleanB64 = rawBase64.replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, '');
+          if (!cleanB64) {
+            setIsRenderingPdf(false);
+            return;
+          }
+          const binaryString = atob(cleanB64);
+          const bytes = new Uint8Array(binaryString.length);
+          for (let i = 0; i < binaryString.length; i++) {
+            bytes[i] = binaryString.charCodeAt(i);
+          }
+          loadingTask = pdfjs.getDocument({ data: bytes });
         }
 
-        const loadingTask = pdfjs.getDocument({ data: bytes });
         const pdf = await loadingTask.promise;
         if (!isMounted) return;
 
         pdfDocRef.current = pdf;
         setTotalPages(pdf.numPages);
         setCurrentPage(1);
+        setPdfDocVersion((v) => v + 1);
       } catch (err: any) {
         console.warn('Lỗi phân giải tệp PDF trên canvas:', err);
         if (isMounted) {
@@ -269,7 +310,7 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
     return () => {
       isMounted = false;
     };
-  }, [documentData?.fileBase64, documentData?.isPdf]);
+  }, [documentData?.rawFile, documentData?.fileUrl, documentData?.fileBase64, documentData?.isPdf]);
 
   // Render trang PDF hiện tại lên Canvas khi trang hoặc tài liệu thay đổi
   useEffect(() => {
@@ -307,7 +348,7 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
     return () => {
       isMounted = false;
     };
-  }, [currentPage, totalPages, viewMode, documentData?.pageImages]);
+  }, [currentPage, totalPages, viewMode, documentData?.pageImages, pdfDocVersion]);
 
   // Tự động chọn câu đầu tiên khi danh sách câu hỏi thay đổi nếu chưa có câu nào active
   useEffect(() => {
@@ -649,6 +690,18 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
 
   // Tự động nhận diện và cắt ảnh từng câu hỏi chuẩn xác từ PDF, Word hoặc Ảnh đề thi
   const handleAutoCropAllQuestions = async () => {
+    if (
+      !documentData ||
+      (!documentData.rawFile &&
+        !documentData.fileUrl &&
+        !documentData.fileBase64 &&
+        !documentData.extractedText &&
+        (!documentData.pageImages || documentData.pageImages.length === 0))
+    ) {
+      setCropError('Chưa có tệp đề thi nào được nạp. Vui lòng tải lên tệp PDF, Word (.docx) hoặc ảnh đề thi trước!');
+      return;
+    }
+
     setIsAiCroppingAll(true);
     setCropError(null);
     setStatusMessage('Đang phân tích bố cục tài liệu và tự động cắt từng câu hỏi...');
@@ -658,6 +711,8 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
       let croppedQuestions: Question[] = [];
       let detectedMeta: { title?: string; grade?: 10 | 11 | 12; durationMinutes?: number } = {};
       let usedVisualMethodLabel = '';
+      let noticeMsg = '';
+      let visualErrMsg = '';
 
       // 1. FILE WORD (.DOCX / .DOC): Cắt trực quan từng khối câu hỏi từ DOM Word + KaTeX
       if (documentData?.isWord) {
@@ -666,15 +721,21 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
           lowerName.endsWith('.docx') ||
           Boolean(documentData.fileBase64?.includes('openxmlformats-officedocument'));
 
-        if (isDocxBinary && documentData.fileBase64) {
-          const cleanB64 = documentData.fileBase64.replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, '');
-          const binary = atob(cleanB64);
-          const bytes = new Uint8Array(binary.length);
-          for (let i = 0; i < binary.length; i++) {
-            bytes[i] = binary.charCodeAt(i);
+        if (isDocxBinary && (documentData.rawFile || documentData.fileBase64)) {
+          let docxBuffer: ArrayBuffer;
+          if (documentData.rawFile) {
+            docxBuffer = await documentData.rawFile.arrayBuffer();
+          } else {
+            const cleanB64 = documentData.fileBase64!.replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, '');
+            const binary = atob(cleanB64);
+            const bytes = new Uint8Array(binary.length);
+            for (let i = 0; i < binary.length; i++) {
+              bytes[i] = binary.charCodeAt(i);
+            }
+            docxBuffer = bytes.buffer;
           }
           const { autoCropWordDocxToQuestions } = await import('../../lib/wordExamUtils');
-          const wordResult = await autoCropWordDocxToQuestions(bytes.buffer, {
+          const wordResult = await autoCropWordDocxToQuestions(docxBuffer, {
             onProgress: (msg) => setStatusMessage(msg),
           });
           croppedQuestions = wordResult.questions;
@@ -684,7 +745,7 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
           }
         }
 
-        // Nếu là file .doc cũ hoặc Word thuần ảnh không đọc được khối DOM -> chuyển sang ảnh trang + AI Vision
+        // Nếu là file .doc cũ hoặc Word thuần ảnh không đọc được khối DOM -> chuyển sang ảnh trang + AI Vision / khe trắng
         if (croppedQuestions.length === 0 && documentData.pageImages && documentData.pageImages.length > 0) {
           const imgRes = await autoCropImagePages(documentData.pageImages, {
             onProgress: (msg) => setStatusMessage(msg),
@@ -692,44 +753,56 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
           });
           croppedQuestions = imgRes.questions;
           detectedMeta = imgRes.metadata || {};
+          noticeMsg = imgRes.noticeMessage || '';
           if (croppedQuestions.length > 0) {
-            usedVisualMethodLabel = 'AI Vision phân trang Word';
+            usedVisualMethodLabel =
+              imgRes.methodUsed === 'local_layout' ? 'Phân tích khe trắng cục bộ' : 'AI Vision phân trang Word';
+          } else if (imgRes.errorMessage) {
+            visualErrMsg = imgRes.errorMessage;
           }
         }
       }
-      // 2. FILE PDF: Hệ thống lai (Tọa độ văn bản 1-2 cột + căn khe trắng pixel, tự chuyển AI Vision nếu là PDF scan)
-      else if (documentData?.isPdf && documentData.fileBase64) {
-        const pdfRes = await autoCropPdfDocument(documentData.fileBase64, {
+      // 2. FILE PDF: Hệ thống lai (Tọa độ văn bản 1-2 cột + căn khe trắng pixel, tự chuyển AI Vision / tách khe trắng cục bộ)
+      else if (documentData?.isPdf && (documentData.rawFile || documentData.fileUrl || documentData.fileBase64)) {
+        const pdfSource = documentData.rawFile || documentData.fileUrl || documentData.fileBase64!;
+        const pdfRes = await autoCropPdfDocument(pdfSource, {
           onProgress: (msg) => setStatusMessage(msg),
         });
         croppedQuestions = pdfRes.questions;
         detectedMeta = pdfRes.metadata || {};
+        noticeMsg = pdfRes.noticeMessage || '';
         if (croppedQuestions.length > 0) {
           usedVisualMethodLabel =
-            pdfRes.methodUsed === 'gemini_vision' ? 'AI Vision (PDF Scan)' : 'Định vị tọa độ PDF & khe trắng';
+            pdfRes.methodUsed === 'gemini_vision'
+              ? 'AI Vision (PDF Scan)'
+              : pdfRes.methodUsed === 'local_layout'
+              ? 'Phân tích bố cục khe trắng (PDF Scan)'
+              : 'Định vị tọa độ PDF & khe trắng';
         } else if (pdfRes.errorMessage) {
-          setCropError(pdfRes.errorMessage);
+          visualErrMsg = pdfRes.errorMessage;
         }
       }
       // 3. FILE ẢNH ĐỀ THI HOẶC TÀI LIỆU ĐÃ PHÂN TRANG ẢNH
       else if (
         (documentData?.pageImages && documentData.pageImages.length > 0) ||
-        (documentData?.fileBase64 && documentData.fileBase64.startsWith('data:image/'))
+        (!documentData?.isPdf && !documentData?.isWord && (documentData?.fileUrl || documentData?.fileBase64))
       ) {
         const imgs =
           documentData.pageImages && documentData.pageImages.length > 0
             ? documentData.pageImages
-            : [documentData.fileBase64!];
+            : [documentData.fileUrl || documentData.fileBase64!];
         const imgRes = await autoCropImagePages(imgs, {
           onProgress: (msg) => setStatusMessage(msg),
           initialExtractedText: documentData.extractedText,
         });
         croppedQuestions = imgRes.questions;
         detectedMeta = imgRes.metadata || {};
+        noticeMsg = imgRes.noticeMessage || '';
         if (croppedQuestions.length > 0) {
-          usedVisualMethodLabel = 'AI Vision cắt ảnh trực quan';
+          usedVisualMethodLabel =
+            imgRes.methodUsed === 'local_layout' ? 'Phân tích khe trắng cục bộ' : 'AI Vision cắt ảnh trực quan';
         } else if (imgRes.errorMessage) {
-          setCropError(imgRes.errorMessage);
+          visualErrMsg = imgRes.errorMessage;
         }
       }
 
@@ -744,8 +817,15 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
         const p2 = croppedQuestions.filter((q) => q.part === 'part_2_true_false').length;
         const p3 = croppedQuestions.filter((q) => q.part === 'part_3_short_answer').length;
         setStatusMessage(
-          `Đã tự động cắt ${croppedQuestions.length} câu hỏi (${p1} MCQ, ${p2} Đúng/Sai, ${p3} Trả lời ngắn) bằng ${usedVisualMethodLabel}! Thầy/Cô có thể kiểm tra và tinh chỉnh đáp án ở cột bên phải.`
+          noticeMsg ||
+            `Đã tự động cắt ${croppedQuestions.length} câu hỏi (${p1} MCQ, ${p2} Đúng/Sai, ${p3} Trả lời ngắn) bằng ${usedVisualMethodLabel}! Thầy/Cô có thể kiểm tra và tinh chỉnh đáp án ở cột bên phải.`
         );
+        return;
+      }
+
+      if (visualErrMsg) {
+        setStatusMessage(null);
+        setCropError(visualErrMsg);
         return;
       }
 
@@ -799,10 +879,10 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
       }
     } catch (err: any) {
       console.warn('Lỗi auto crop:', err);
+      setStatusMessage(null);
       setCropError(err?.message || 'Có lỗi khi tự động cắt đề. Thầy/Cô có thể khoanh chuột cắt thủ công từng câu.');
     } finally {
       setIsAiCroppingAll(false);
-      setTimeout(() => setStatusMessage(null), 7000);
     }
   };
 
@@ -1173,7 +1253,7 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
               )}
 
               {/* Chuyển đổi giữa Xem PDF gốc và Bàn Cắt Khung */}
-              {documentData?.isPdf && documentData?.fileBase64 && (
+              {documentData?.isPdf && (documentData?.fileUrl || documentData?.fileBase64) && (
                 <div className="flex bg-slate-100 p-0.5 rounded-xl border border-slate-200 text-xs font-bold">
                   <button
                     type="button"
@@ -1278,15 +1358,15 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
             </div>
 
             {/* VÙNG HIỂN THỊ TÀI LIỆU & CON TRỎ BẮN TỌA ĐỘ TRỰC TIẾP */}
-            {viewMode === 'pdf_document' && documentData?.fileBase64 ? (
+            {viewMode === 'pdf_document' && (documentData?.fileUrl || documentData?.fileBase64) ? (
               <div className={`relative rounded-2xl bg-slate-900 overflow-hidden border border-slate-800 min-h-[520px] ${isExpandedView ? 'h-[78vh]' : 'h-[680px]'} flex items-center justify-center`}>
                 <object
-                  data={documentData.fileBase64}
+                  data={documentData.fileUrl || documentData.fileBase64}
                   type="application/pdf"
                   className="w-full h-full rounded-2xl"
                   title="Tài liệu PDF đề thi"
                 >
-                  <iframe src={documentData.fileBase64} className="w-full h-full rounded-2xl" title="PDF Frame" />
+                  <iframe src={documentData.fileUrl || documentData.fileBase64} className="w-full h-full rounded-2xl" title="PDF Frame" />
                 </object>
               </div>
             ) : (
@@ -1328,16 +1408,16 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
                   }}
                   className="relative cursor-crosshair block mx-auto shadow-2xl rounded-lg overflow-hidden bg-white"
                 >
-                  {(documentData?.isPdf && documentData?.fileBase64) ||
+                  {(documentData?.isPdf && (documentData?.rawFile || documentData?.fileUrl || documentData?.fileBase64)) ||
                   (documentData?.pageImages && documentData.pageImages.length > 0) ? (
                     <canvas
                       ref={pageCanvasRef}
                       className="w-full h-auto block pointer-events-none"
                     />
-                  ) : documentData?.fileBase64 && !documentData.isPdf && !documentData.isWord ? (
+                  ) : (documentData?.fileUrl || documentData?.fileBase64) && !documentData.isPdf && !documentData.isWord ? (
                     <img
                       ref={imageElementRef}
-                      src={documentData.fileBase64}
+                      src={documentData.fileUrl || documentData.fileBase64}
                       alt="Tài liệu đề thi"
                       className="w-full h-auto block pointer-events-none"
                     />

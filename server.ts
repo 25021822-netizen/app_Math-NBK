@@ -29,8 +29,8 @@ dotenv.config();
 const app = express();
 const PORT = parseInt(process.env.PORT || '3000', 10);
 
-app.use(express.json({ limit: '50mb' }));
-app.use(express.urlencoded({ limit: '50mb', extended: true }));
+app.use(express.json({ limit: '500mb' }));
+app.use(express.urlencoded({ limit: '500mb', extended: true }));
 
 // Khởi tạo Gemini AI Client phía Server theo chuẩn @google/genai
 const apiKey = (process.env.GEMINI_API_KEY || '').trim();
@@ -43,9 +43,21 @@ const ai = new GoogleGenAI({
   },
 });
 
+function isPlaceholderGeminiKey(key: string): boolean {
+  const trimmed = (key || '').trim();
+  if (!trimmed) return true;
+  const upper = trimmed.toUpperCase();
+  return (
+    upper === 'MY_GEMINI_API_KEY' ||
+    upper === 'YOUR_GEMINI_API_KEY' ||
+    upper === 'YOUR_API_KEY' ||
+    upper.includes('PLACEHOLDER')
+  );
+}
+
 function getActiveGeminiClient(): GoogleGenAI | null {
   const currentKey = (process.env.GEMINI_API_KEY || apiKey || '').trim();
-  if (!currentKey) return null;
+  if (isPlaceholderGeminiKey(currentKey)) return null;
   if (currentKey !== apiKey) {
     return new GoogleGenAI({
       apiKey: currentKey,
@@ -63,24 +75,27 @@ function classifyGeminiError(err: any): { status: number; code: string; message:
   const rawMsg = String(err?.message || err || '');
   const upper = rawMsg.toUpperCase();
   const status = Number(err?.status || err?.code || 0);
+  const currentKey = (process.env.GEMINI_API_KEY || apiKey || '').trim();
 
-  if (!((process.env.GEMINI_API_KEY || apiKey || '').trim()) || upper.includes('MISSING_API_KEY')) {
+  if (isPlaceholderGeminiKey(currentKey) || upper.includes('MISSING_API_KEY')) {
     return {
       status: 503,
       code: 'MISSING_API_KEY',
       message:
-        'Hệ thống chưa được gắn khóa Gemini API (GEMINI_API_KEY). Vui lòng thiết lập khóa trong bảng Settings > Secrets của ứng dụng để AI có thể trả lời chính xác.',
+        'Hệ thống chưa được gắn khóa Gemini API (GEMINI_API_KEY). Vui lòng thiết lập khóa trong bảng Settings > Secrets của ứng dụng.',
     };
   }
   if (
-    status === 400 ||
+    status === 401 ||
     status === 403 ||
     upper.includes('API_KEY_INVALID') ||
+    upper.includes('API KEY NOT VALID') ||
+    upper.includes('INVALID API KEY') ||
     upper.includes('PERMISSION_DENIED') ||
-    upper.includes('API KEY NOT VALID')
+    upper.includes('ACCESS_DENIED')
   ) {
     return {
-      status: status === 403 ? 403 : 400,
+      status: status === 401 ? 401 : status === 403 ? 403 : 400,
       code: 'API_KEY_INVALID',
       message:
         'Khóa Gemini API hiện tại không hợp lệ hoặc thiếu quyền truy cập. Vui lòng kiểm tra lại khóa trong bảng Settings > Secrets.',
@@ -99,6 +114,13 @@ function classifyGeminiError(err: any): { status: number; code: string; message:
       status: 404,
       code: 'MODEL_NOT_FOUND',
       message: 'Mô hình AI được yêu cầu tạm thời không khả dụng. Vui lòng thử lại sau.',
+    };
+  }
+  if (status === 400 || upper.includes('INVALID_ARGUMENT')) {
+    return {
+      status: 400,
+      code: 'INVALID_REQUEST',
+      message: `Dữ liệu gửi lên AI chưa hợp lệ (${rawMsg.slice(0, 180)}).`,
     };
   }
   return {

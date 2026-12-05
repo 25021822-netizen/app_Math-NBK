@@ -277,7 +277,9 @@ export const TeacherPortalView: React.FC<TeacherPortalViewProps> = ({
   const [aiPdfFile, setAiPdfFile] = useState<{
     fileName: string;
     fileSize: string;
-    fileBase64: string;
+    fileBase64?: string;
+    fileUrl?: string;
+    rawFile?: File;
     fileType: 'pdf' | 'word' | 'image';
     extractedText?: string;
     pageImages?: string[];
@@ -422,12 +424,6 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
       return;
     }
 
-    const MAX_SIZE = 25 * 1024 * 1024; // 25 MB
-    if (file.size > MAX_SIZE) {
-      setAiScanError(`Tệp quá lớn (${(file.size / (1024 * 1024)).toFixed(2)} MB). Vui lòng chọn tệp nhỏ hơn 25MB!`);
-      return;
-    }
-
     setAiScanError(null);
 
     // Nếu là file mã nguồn LaTeX (.tex hoặc .txt) -> đọc dạng text và chuyển sang tab LaTeX
@@ -446,18 +442,27 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
       return;
     }
 
-    const sizeStr = (file.size / (1024 * 1024)).toFixed(2) + ' MB';
+    const sizeStr =
+      file.size >= 1024 * 1024 * 1024
+        ? (file.size / (1024 * 1024 * 1024)).toFixed(2) + ' GB'
+        : file.size >= 1024 * 1024
+        ? (file.size / (1024 * 1024)).toFixed(2) + ' MB'
+        : Math.max(1, Math.round(file.size / 1024)) + ' KB';
 
     // Nếu là file Word (.docx hoặc .doc) -> kết xuất thành từng trang ảnh sắc nét & trích xuất nội dung cho Phòng Cắt Câu
     if (isDocx || isLegacyDoc) {
       setIsConvertingDocument(true);
       try {
-        const base64 = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve((reader.result as string) || '');
-          reader.onerror = () => reject(new Error('Không thể đọc tệp Word.'));
-          reader.readAsDataURL(file);
-        });
+        // Chỉ mã hóa base64 khi tệp nhỏ hơn 40MB hoặc khi là file .doc cũ cần trích xuất qua máy chủ
+        const shouldEncodeBase64 = file.size <= 40 * 1024 * 1024 || isLegacyDoc;
+        const base64 = shouldEncodeBase64
+          ? await new Promise<string>((resolve, reject) => {
+              const reader = new FileReader();
+              reader.onload = () => resolve((reader.result as string) || '');
+              reader.onerror = () => reject(new Error('Không thể đọc tệp Word.'));
+              reader.readAsDataURL(file);
+            })
+          : undefined;
 
         const cleanTitle = file.name.replace(/\.(docx|doc)$/i, '').replace(/[-_]/g, ' ');
         let pageImages: string[] = [];
@@ -472,7 +477,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
         }
 
         // Bổ sung hoặc xử lý file .doc cũ qua server
-        if (!extractedText || (isLegacyDoc && pageImages.length === 0)) {
+        if (base64 && (!extractedText || (isLegacyDoc && pageImages.length === 0))) {
           try {
             const resp = await fetch('/api/word/extract', {
               method: 'POST',
@@ -500,10 +505,14 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
           return;
         }
 
+        if (aiPdfFile?.fileUrl) {
+          URL.revokeObjectURL(aiPdfFile.fileUrl);
+        }
         setAiPdfFile({
           fileName: file.name,
           fileSize: sizeStr,
           fileBase64: base64,
+          rawFile: file,
           fileType: 'word',
           extractedText,
           pageImages,
@@ -524,25 +533,46 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
       return;
     }
 
-    // Nếu là file PDF hoặc Ảnh đề thi
-    const reader = new FileReader();
-    reader.onload = () => {
-      const base64 = reader.result as string;
+    // Nếu là file PDF hoặc Ảnh đề thi (hỗ trợ không giới hạn dung lượng bằng Object URL + File binary)
+    if (aiPdfFile?.fileUrl) {
+      URL.revokeObjectURL(aiPdfFile.fileUrl);
+    }
+    const objectUrl = URL.createObjectURL(file);
+    const cleanTitle = file.name.replace(/\.(pdf|png|jpe?g|webp|gif|bmp)$/i, '').replace(/[-_]/g, ' ');
+
+    if (file.size <= 20 * 1024 * 1024) {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const base64 = reader.result as string;
+        setAiPdfFile({
+          fileName: file.name,
+          fileSize: sizeStr,
+          fileBase64: base64,
+          fileUrl: objectUrl,
+          rawFile: file,
+          fileType: isImage ? 'image' : 'pdf',
+        });
+        setAiInputMethod('pdf');
+        setAiExamTitle(`Đề Thi: ${cleanTitle}`);
+        setCreationMode('crop_studio');
+        setPublishSuccessMessage(`Đã nạp file "${file.name}" và chuyển sang Phòng Cắt Câu Đề Thi! Thầy/Cô có thể khoanh vùng câu hỏi hoặc dùng "AI Cắt Tự Động Toàn Đề".`);
+        setTimeout(() => setPublishSuccessMessage(null), 5000);
+      };
+      reader.readAsDataURL(file);
+    } else {
       setAiPdfFile({
         fileName: file.name,
         fileSize: sizeStr,
-        fileBase64: base64,
+        fileUrl: objectUrl,
+        rawFile: file,
         fileType: isImage ? 'image' : 'pdf',
       });
       setAiInputMethod('pdf');
-      const cleanTitle = file.name.replace(/\.(pdf|png|jpe?g|webp|gif|bmp)$/i, '').replace(/[-_]/g, ' ');
       setAiExamTitle(`Đề Thi: ${cleanTitle}`);
-      // Tự động chuyển ngay sang Phòng Cắt Câu Đề Thi để cắt từng câu vào đề
       setCreationMode('crop_studio');
-      setPublishSuccessMessage(`Đã nạp file "${file.name}" và chuyển sang Phòng Cắt Câu Đề Thi! Thầy/Cô có thể khoanh vùng câu hỏi hoặc dùng "AI Cắt Tự Động Toàn Đề".`);
+      setPublishSuccessMessage(`Đã nạp file dung lượng lớn "${file.name}" (${sizeStr}) và chuyển sang Phòng Cắt Câu Đề Thi!`);
       setTimeout(() => setPublishSuccessMessage(null), 5000);
-    };
-    reader.readAsDataURL(file);
+    }
   };
 
   // Quét & Bóc tách đề thi bằng AI hoặc Bộ phân tích cú pháp LaTeX
@@ -2149,7 +2179,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
               <div className="space-y-3">
                 <label className="text-xs font-bold text-slate-700 flex items-center justify-between">
                   <span>Tệp tài liệu đề thi PDF, Word hoặc Mã nguồn LaTeX *</span>
-                  <span className="text-[11px] font-normal text-slate-400">Định dạng .pdf, .docx, .doc, .tex, .txt (Tối đa 25MB)</span>
+                  <span className="text-[11px] font-normal text-slate-400">Định dạng .pdf, .docx, .doc, ảnh, .tex, .txt (Không giới hạn dung lượng)</span>
                 </label>
 
                 {!aiPdfFile ? (
@@ -3501,6 +3531,8 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                   fileName: aiPdfFile.fileName,
                   fileSize: aiPdfFile.fileSize,
                   fileBase64: aiPdfFile.fileBase64,
+                  fileUrl: aiPdfFile.fileUrl,
+                  rawFile: aiPdfFile.rawFile,
                   extractedText: aiPdfFile.extractedText,
                   isPdf: aiPdfFile.fileType === 'pdf',
                   isWord: aiPdfFile.fileType === 'word',
