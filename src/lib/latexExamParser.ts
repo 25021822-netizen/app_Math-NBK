@@ -6,7 +6,33 @@
 
 import { Question } from '../types/math';
 
-// Trích xuất các khối ngoặc nhọn { ... } lồng nhau cho công thức LaTeX
+// Chỉ gỡ cặp ngoặc nhọn bọc ngoài khi toàn bộ chuỗi nằm trọn trong đúng 1 cặp { ... } dư thừa
+export function unwrapBalancedOuterBraces(input: string): string {
+  let content = input.trim();
+  while (content.startsWith('{') && content.endsWith('}')) {
+    let depth = 0;
+    let wrapsEntireString = true;
+    for (let idx = 0; idx < content.length; idx++) {
+      const ch = content[idx];
+      if (ch === '\\') {
+        idx++;
+        continue;
+      }
+      if (ch === '{') depth++;
+      else if (ch === '}') {
+        depth--;
+        if (depth === 0 && idx < content.length - 1) {
+          wrapsEntireString = false;
+          break;
+        }
+      }
+    }
+    if (!wrapsEntireString || depth !== 0) break;
+    content = content.slice(1, -1).trim();
+  }
+  return content;
+}
+
 // Trích xuất các khối ngoặc nhọn { ... } lồng nhau cho công thức LaTeX (bỏ qua tham số tùy chọn [...])
 export function extractBalancedBraces(text: string, startIndex: number, maxGroups: number = 4): string[] {
   const groups: string[] = [];
@@ -18,8 +44,8 @@ export function extractBalancedBraces(text: string, startIndex: number, maxGroup
       let optDepth = 1;
       i++;
       while (i < text.length && optDepth > 0) {
-        if (text[i] === '[') optDepth++;
-        else if (text[i] === ']') optDepth--;
+        if (text[i] === '[' && (i === 0 || text[i - 1] !== '\\')) optDepth++;
+        else if (text[i] === ']' && (i === 0 || text[i - 1] !== '\\')) optDepth--;
         i++;
       }
     } else {
@@ -54,11 +80,7 @@ export function extractBalancedBraces(text: string, startIndex: number, maxGroup
         i++;
       }
       if (depth === 0) {
-        let content = text.slice(start, i - 1).trim();
-        // Xóa cặp ngoặc nhọn bọc ngoài nếu bị lồng thừa
-        if (content.startsWith('{') && content.endsWith('}')) {
-          content = content.slice(1, -1).trim();
-        }
+        const content = unwrapBalancedOuterBraces(text.slice(start, i - 1));
         groups.push(content);
       }
     } else {
@@ -148,6 +170,7 @@ export function cleanRawLatexText(raw: string): string {
     // Xóa bỏ các lệnh tiền xử lý preamble \documentclass, \usepackage...
     cleaned = cleaned.replace(/\\documentclass(?:\s*\[[^\]]*\])?\{[^\}]*\}/g, '');
     cleaned = cleaned.replace(/\\usepackage(?:\s*\[[^\]]*\])?\{[^\}]*\}/g, '');
+    cleaned = cleaned.replace(/\\(?:pagestyle|thispagestyle|geometry|setcounter)\{[^\}]*\}(?:\{[^\}]*\})?/g, '');
     cleaned = cleaned.replace(/\\(?:newcounter|newtheorem|newcommand|def|DeclareMathOperator)\{[^\}]*\}\s*(?:\{[^\}]*\})?/g, '');
   }
 
@@ -169,13 +192,14 @@ export function cleanRawLatexText(raw: string): string {
     .replace(/\\end\{multicols\}/gi, '\n')
     .replace(/\\begin\{minipage\}(?:\s*\[[^\]]*\])?\{[^\}]*\}/gi, '\n')
     .replace(/\\end\{minipage\}/gi, '\n')
-    .replace(/\\(?:noindent|vfill|hfill|newpage|clearpage|hrulefill|dotfill)\b/gi, '')
+    .replace(/\\(?:noindent|vfill|hfill|newpage|clearpage|hrulefill|dotfill|allowbreak)\b/gi, '')
     .replace(/\\(?:motcot|haicot|bacot|boncot)\b/gi, '')
     .replace(/\\(?:vspace|hspace)\*?\{[^\}]*\}/gi, '');
 
   // 6. Chuẩn hóa các macro toán học thường gặp của giáo viên Việt Nam
   cleaned = cleaned
     .replace(/\\dfrac(?![a-zA-Z])/g, '\\frac')
+    .replace(/\\tfrac(?![a-zA-Z])/g, '\\frac')
     .replace(/\\tbinom(?![a-zA-Z])/g, '\\binom')
     .replace(/\\dbinom(?![a-zA-Z])/g, '\\binom')
     .replace(/\\leqslant(?![a-zA-Z])/g, '\\leq')
@@ -184,14 +208,15 @@ export function cleanRawLatexText(raw: string): string {
     .replace(/\\degree(?![a-zA-Z])/g, '^\\circ')
     .replace(/\\tg(?![a-zA-Z])/g, '\\tan')
     .replace(/\\cotg(?![a-zA-Z])/g, '\\cot')
+    .replace(/\\arctg(?![a-zA-Z])/g, '\\arctan')
     .replace(/\\R(?![a-zA-Z])/g, '\\mathbb{R}')
     .replace(/\\N(?![a-zA-Z])/g, '\\mathbb{N}')
     .replace(/\\Z(?![a-zA-Z])/g, '\\mathbb{Z}')
     .replace(/\\Q(?![a-zA-Z])/g, '\\mathbb{Q}')
     .replace(/\\C(?![a-zA-Z])/g, '\\mathbb{C}');
 
-  // 7. Loại bỏ các dòng chú thích % ... (giữ nguyên \% nếu là dấu phần trăm)
-  cleaned = cleaned.replace(/(^|[^\\])%.*$/gm, '$1');
+  // 7. Loại bỏ các dòng chú thích % ... (giữ nguyên \% nếu là dấu phần trăm, vẫn xóa % sau \\)
+  cleaned = cleaned.replace(/((?:^|[^\\])(?:\\\\)*)%.*$/gm, '$1');
 
   // 8. Loại bỏ các dòng tiêu đề trang, mã đề, số báo danh và quy chế thi boilerplate
   cleaned = cleaned
@@ -757,9 +782,7 @@ export function parseExamFromLatexOrText(
         .replace(/\((?:Đúng|Sai)\)/gi, '')
         .replace(/\[(?:Đúng|Sai)\]/gi, '')
         .trim();
-      if (t.startsWith('{') && t.endsWith('}')) {
-        t = t.slice(1, -1).trim();
-      }
+      t = unwrapBalancedOuterBraces(t);
       return { clean: t, isTrue };
     };
 
@@ -878,9 +901,7 @@ export function parseExamFromLatexOrText(
             .replace(/\((?:Đúng|Sai|Đ|S|True|False)\)/gi, '')
             .replace(/\[(?:Đúng|Sai|Đ|S|True|False)\]/gi, '')
             .trim();
-          if (cleanText.startsWith('{') && cleanText.endsWith('}')) {
-            cleanText = cleanText.slice(1, -1).trim();
-          }
+          cleanText = unwrapBalancedOuterBraces(cleanText);
           subItems.push({
             id: `tf_${subKeys[idx]}_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
             subKey: subKeys[idx],
@@ -918,9 +939,7 @@ export function parseExamFromLatexOrText(
                 .replace(/\\(?:True|False|TrueTF|FalseTF)/g, '')
                 .trim();
 
-              if (itemText.startsWith('{') && itemText.endsWith('}')) {
-                itemText = itemText.slice(1, -1).trim();
-              }
+              itemText = unwrapBalancedOuterBraces(itemText);
 
               if (itemText) {
                 subItems.push({

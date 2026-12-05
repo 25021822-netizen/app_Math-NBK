@@ -10,7 +10,8 @@ import {
   QuestionDifficulty,
   InteractiveEmbedConfig,
 } from '../../types/math';
-import { MathView } from '../MathView';
+import { MathView, validateLatexSyntax } from '../MathView';
+import { LatexSymbolToolbar, LatexLivePreview } from './LatexFieldTools';
 import { ExamImage } from '../common/ExamImage';
 import { ParsedExamSchema } from '../../lib/pdfParserSchema';
 import {
@@ -52,6 +53,9 @@ import {
   ChevronRight,
   Database,
   Shuffle,
+  Search,
+  ChevronsDownUp,
+  ChevronsUpDown,
 } from 'lucide-react';
 import { DeleteConfirmationModal } from '../common/DeleteConfirmationModal';
 import { parseExamFromLatexOrText } from '../../lib/latexExamParser';
@@ -140,10 +144,13 @@ export const TeacherPortalView: React.FC<TeacherPortalViewProps> = ({
   const [isSavingAssignment, setIsSavingAssignment] = useState<boolean>(false);
   const [syncingExamId, setSyncingExamId] = useState<string | null>(null);
   const [collapsedRepoGrades, setCollapsedRepoGrades] = useState<Record<10 | 11 | 12, boolean>>({
-    10: true,
-    11: true,
-    12: true,
+    10: false,
+    11: false,
+    12: false,
   });
+  const [repoGradeFilter, setRepoGradeFilter] = useState<'all' | 10 | 11 | 12>('all');
+  const [repoStatusFilter, setRepoStatusFilter] = useState<'all' | 'assigned' | 'repository'>('all');
+  const [repoSearchQuery, setRepoSearchQuery] = useState<string>('');
 
   // Modal & State Sửa Đề Thi & Chỉnh Đáp Án trong Kho Đề Thi
   const [examToEdit, setExamToEdit] = useState<Exam | null>(null);
@@ -248,6 +255,15 @@ export const TeacherPortalView: React.FC<TeacherPortalViewProps> = ({
   const [modalTopic, setModalTopic] = useState('');
   const [modalDifficulty, setModalDifficulty] = useState<QuestionDifficulty>('th');
   const [modalInteractiveEmbed, setModalInteractiveEmbed] = useState<InteractiveEmbedConfig | undefined>(undefined);
+
+  // Refs hỗ trợ chèn nhanh công thức LaTeX đúng vị trí con trỏ
+  const promptInputRef = useRef<HTMLTextAreaElement>(null);
+  const latexInputRef = useRef<HTMLInputElement>(null);
+  const explanationInputRef = useRef<HTMLTextAreaElement>(null);
+  const aiLatexTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const optionInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const [focusedMcqKey, setFocusedMcqKey] = useState<'A' | 'B' | 'C' | 'D'>('A');
+  const [focusedTfKey, setFocusedTfKey] = useState<'a' | 'b' | 'c' | 'd'>('a');
 
   // Thông báo xuất bản & xóa
   const [publishSuccessMessage, setPublishSuccessMessage] = useState<string | null>(null);
@@ -551,31 +567,52 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
       let scanSource = '';
 
       const safeAiDuration = Math.max(1, Number(aiDuration) || 90);
-      // Bước 1: Gửi yêu cầu lên Server Gemini API
-      try {
-        const response = await fetch('/api/gemini/parse-pdf', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            pdfBase64: aiInputMethod === 'pdf' && aiPdfFile?.fileType === 'pdf' ? aiPdfFile?.fileBase64 : undefined,
-            wordText: aiInputMethod === 'pdf' && aiPdfFile?.fileType === 'word' ? aiPdfFile?.extractedText : undefined,
-            wordBase64: aiInputMethod === 'pdf' && aiPdfFile?.fileType === 'word' ? aiPdfFile?.fileBase64 : undefined,
-            latexText: aiInputMethod === 'latex' ? aiLatexText : undefined,
-            grade: aiGrade,
-            durationMinutes: safeAiDuration,
-            examTitle: aiExamTitle.trim() || undefined,
-          }),
-        });
+      const hasStructuredLatexCommands =
+        aiInputMethod === 'latex' &&
+        /\\begin\{(?:ex|bt|vd|cau|exercise|question)\}|\\choice|\\choiceTF|\\shortans|\\loigiai/i.test(aiLatexText);
 
-        if (response.ok) {
-          const data = await response.json();
-          if (data.success && data.parsedExam && Array.isArray(data.parsedExam.questions) && data.parsedExam.questions.length > 0) {
-            parsed = data.parsedExam;
-            scanSource = data.source === 'gemini' ? 'Trình Phân Tích AI' : 'Bộ Phân Tích Cú Pháp LaTeX';
-          }
+      // Bước 1a: Nếu người dùng nhập mã LaTeX có cấu trúc chuẩn (\begin{ex}, \choice, \choiceTF, \shortans),
+      // ưu tiên bộ giải mã LaTeX chuẩn xác tức thì trước khi nhờ AI (tránh sai lệch công thức).
+      if (hasStructuredLatexCommands) {
+        const directParsed = parseExamFromLatexOrText(
+          aiLatexText,
+          aiGrade,
+          safeAiDuration,
+          aiExamTitle.trim() || undefined
+        );
+        if (directParsed && directParsed.questions && directParsed.questions.length > 0) {
+          parsed = directParsed;
+          scanSource = 'Bộ Giải Mã LaTeX Chuẩn Xác';
         }
-      } catch (serverErr) {
-        console.warn('Lỗi kết nối máy chủ phân tích đề thi, sử dụng bộ giải mã cục bộ:', serverErr);
+      }
+
+      // Bước 1b: Gửi yêu cầu lên Server Gemini API nếu chưa bóc tách được trực tiếp
+      if (!parsed || !parsed.questions || parsed.questions.length === 0) {
+        try {
+          const response = await fetch('/api/gemini/parse-pdf', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              pdfBase64: aiInputMethod === 'pdf' && aiPdfFile?.fileType === 'pdf' ? aiPdfFile?.fileBase64 : undefined,
+              wordText: aiInputMethod === 'pdf' && aiPdfFile?.fileType === 'word' ? aiPdfFile?.extractedText : undefined,
+              wordBase64: aiInputMethod === 'pdf' && aiPdfFile?.fileType === 'word' ? aiPdfFile?.fileBase64 : undefined,
+              latexText: aiInputMethod === 'latex' ? aiLatexText : undefined,
+              grade: aiGrade,
+              durationMinutes: safeAiDuration,
+              examTitle: aiExamTitle.trim() || undefined,
+            }),
+          });
+
+          if (response.ok) {
+            const data = await response.json();
+            if (data.success && data.parsedExam && Array.isArray(data.parsedExam.questions) && data.parsedExam.questions.length > 0) {
+              parsed = data.parsedExam;
+              scanSource = data.source === 'gemini' ? 'Trình Phân Tích AI' : 'Bộ Phân Tích Cú Pháp LaTeX';
+            }
+          }
+        } catch (serverErr) {
+          console.warn('Lỗi kết nối máy chủ phân tích đề thi, sử dụng bộ giải mã cục bộ:', serverErr);
+        }
       }
 
       // Bước 2: Dự phòng thông minh - Nếu server chưa trả về câu hỏi, chạy bộ giải mã trực tiếp trên trình duyệt
@@ -2270,14 +2307,33 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                   </div>
                 </div>
 
+                <LatexSymbolToolbar
+                  targetRef={aiLatexTextareaRef}
+                  value={aiLatexText}
+                  onChange={setAiLatexText}
+                  mode="exam_source"
+                />
+
                 <div className="relative">
                   <textarea
+                    ref={aiLatexTextareaRef}
                     rows={12}
                     value={aiLatexText}
                     onChange={(e) => setAiLatexText(e.target.value)}
                     placeholder={`% Dán mã nguồn LaTeX đề thi của bạn vào đây. Ví dụ:\n\\section*{PHẦN I. Câu trắc nghiệm nhiều phương án lựa chọn}\n\\begin{ex}\nCâu 1. Cho hàm số $y = f(x)$ đồng biến trên khoảng nào?\n\\choice\n{\\True $(-\\infty; 1)$}\n{$(1; 3)$}\n{$(3; +\\infty)$}\n{$(0; 2)$}\n\\end{ex}`}
                     className="w-full p-4 rounded-2xl border border-slate-300 font-mono text-xs text-slate-800 bg-slate-900/5 focus:bg-white focus:border-blue-600 focus:outline-none leading-relaxed transition-all"
                   />
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                  <span>
+                    Quy ước: bọc công thức trong câu bằng <code className="px-1 py-0.5 rounded bg-slate-100 text-slate-700 font-mono">$...$</code> hoặc <code className="px-1 py-0.5 rounded bg-slate-100 text-slate-700 font-mono">$$...$$</code>; dùng <code className="px-1 py-0.5 rounded bg-slate-100 text-slate-700 font-mono">\True</code> để đánh dấu đáp án đúng.
+                  </span>
+                  {aiLatexText && validateLatexSyntax(aiLatexText).length > 0 && (
+                    <span className="text-amber-700 font-semibold">
+                      Lưu ý cú pháp: {validateLatexSyntax(aiLatexText)[0]}
+                    </span>
+                  )}
                 </div>
               </div>
             )}
@@ -2866,17 +2922,30 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
               />
             </div>
 
-            {/* Nội dung đề bài & Hỗ trợ Dán ảnh clipboard */}
-            <div className="space-y-1 text-xs">
-              <label className="font-bold text-slate-700 block">Nội dung câu hỏi (Prompt) *</label>
+            {/* Nội dung đề bài & Hỗ trợ Dán ảnh clipboard + LaTeX */}
+            <div className="space-y-1.5 text-xs">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <label className="font-bold text-slate-700 block">Nội dung câu hỏi (Prompt) *</label>
+                <span className="text-[11px] text-slate-500">
+                  Công thức trong câu bọc bằng <code className="font-mono px-1 bg-slate-100 rounded text-slate-700">$...$</code> (VD: <code className="font-mono">$y = x^3 - 3x$</code>)
+                </span>
+              </div>
+              <LatexSymbolToolbar
+                targetRef={promptInputRef}
+                value={modalPrompt}
+                onChange={setModalPrompt}
+                mode="inline"
+              />
               <textarea
+                ref={promptInputRef}
                 rows={3}
                 value={modalPrompt}
                 onChange={(e) => setModalPrompt(e.target.value)}
                 onPaste={handlePasteImageFromClipboard}
-                placeholder="Nhập nội dung đề bài..."
-                className="w-full p-3 rounded-xl border border-slate-300 text-xs focus:border-blue-600 focus:outline-none"
+                placeholder="VD: Tìm giá trị cực tiểu của hàm số $y = x^3 - 3x + 2$ trên đoạn $[0; 2]$."
+                className="w-full p-3 rounded-xl border border-slate-300 text-xs focus:border-blue-600 focus:outline-none font-mono sm:font-sans"
               />
+              {modalPrompt && <LatexLivePreview value={modalPrompt} />}
             </div>
 
             {/* ĐÍNH KÈM / DÁN FILE ẢNH & FILE PDF */}
@@ -2986,78 +3055,156 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
             </div>
 
             {/* Công thức LaTeX */}
-            <div className="space-y-1 text-xs">
-              <label className="font-bold text-slate-700">Công thức LaTeX (Tùy chọn)</label>
+            <div className="space-y-1.5 text-xs">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <label className="font-bold text-slate-700">Công thức LaTeX hiển thị riêng (Tùy chọn)</label>
+                <span className="text-[11px] text-slate-500">
+                  Nhập trực tiếp công thức, không cần bọc <code className="font-mono">$</code>
+                </span>
+              </div>
+              <LatexSymbolToolbar
+                targetRef={latexInputRef}
+                value={modalLatex}
+                onChange={setModalLatex}
+                mode="formula"
+              />
               <input
+                ref={latexInputRef}
                 type="text"
                 value={modalLatex}
                 onChange={(e) => setModalLatex(e.target.value)}
-                placeholder="VD: f'(x) = 3x^2 - 6x"
-                className="w-full h-10 px-3 rounded-xl border border-slate-300 font-mono"
+                placeholder="VD: f'(x) = 3x^2 - 6x hoặc \heva{x+y=2 \\ x-y=0}"
+                className="w-full h-10 px-3 rounded-xl border border-slate-300 font-mono text-xs focus:border-blue-600 focus:outline-none"
               />
+              {modalLatex && <LatexLivePreview value={modalLatex} block label="Xem trước công thức khối" />}
             </div>
 
             {/* Form riêng theo từng phần */}
             {modalPart === 'part_1_mcq' && (
-              <div className="space-y-2 p-3 rounded-2xl bg-blue-50/50 border border-blue-200 text-xs">
-                <span className="font-bold text-blue-900 block">4 Phương án (A, B, C, D):</span>
+              <div className="space-y-2.5 p-3.5 rounded-2xl bg-blue-50/40 border border-blue-200 text-xs">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="font-bold text-blue-900">4 Phương án (A, B, C, D) — đang chèn nhanh vào: {focusedMcqKey}</span>
+                  <span className="text-[11px] text-blue-700/80">Bấm chữ cái để chọn đáp án đúng</span>
+                </div>
+                <LatexSymbolToolbar
+                  targetRef={{ current: optionInputRefs.current[`mcq_${focusedMcqKey}`] || null }}
+                  value={
+                    focusedMcqKey === 'A'
+                      ? modalOptA
+                      : focusedMcqKey === 'B'
+                      ? modalOptB
+                      : focusedMcqKey === 'C'
+                      ? modalOptC
+                      : modalOptD
+                  }
+                  onChange={(nextVal) => {
+                    if (focusedMcqKey === 'A') setModalOptA(nextVal);
+                    else if (focusedMcqKey === 'B') setModalOptB(nextVal);
+                    else if (focusedMcqKey === 'C') setModalOptC(nextVal);
+                    else setModalOptD(nextVal);
+                  }}
+                  mode="inline"
+                />
                 {[
-                  { key: 'A', val: modalOptA, set: setModalOptA },
-                  { key: 'B', val: modalOptB, set: setModalOptB },
-                  { key: 'C', val: modalOptC, set: setModalOptC },
-                  { key: 'D', val: modalOptD, set: setModalOptD },
+                  { key: 'A' as const, val: modalOptA, set: setModalOptA },
+                  { key: 'B' as const, val: modalOptB, set: setModalOptB },
+                  { key: 'C' as const, val: modalOptC, set: setModalOptC },
+                  { key: 'D' as const, val: modalOptD, set: setModalOptD },
                 ].map((item) => (
-                  <div key={item.key} className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setModalCorrectMcq(item.key as any)}
-                      className={`w-7 h-7 rounded-lg font-bold text-xs flex items-center justify-center transition-all ${
-                        modalCorrectMcq === item.key
-                          ? 'bg-emerald-600 text-white shadow-xs'
-                          : 'bg-white border border-slate-300 text-slate-700'
-                      }`}
-                    >
-                      {item.key}
-                    </button>
-                    <input
-                      type="text"
-                      value={item.val}
-                      onChange={(e) => item.set(e.target.value)}
-                      placeholder={`Phương án ${item.key}`}
-                      className="flex-1 h-9 px-3 rounded-xl border border-slate-300 bg-white"
-                    />
+                  <div key={item.key} className="space-y-1">
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setModalCorrectMcq(item.key)}
+                        className={`w-7 h-7 rounded-lg font-bold text-xs flex items-center justify-center transition-all shrink-0 ${
+                          modalCorrectMcq === item.key
+                            ? 'bg-emerald-600 text-white shadow-xs'
+                            : 'bg-white border border-slate-300 text-slate-700'
+                        }`}
+                      >
+                        {item.key}
+                      </button>
+                      <input
+                        ref={(el) => {
+                          optionInputRefs.current[`mcq_${item.key}`] = el;
+                        }}
+                        type="text"
+                        value={item.val}
+                        onFocus={() => setFocusedMcqKey(item.key)}
+                        onChange={(e) => item.set(e.target.value)}
+                        placeholder={`Phương án ${item.key} (VD: $x = \\frac{1}{2}$)`}
+                        className="flex-1 h-9 px-3 rounded-xl border border-slate-300 bg-white font-mono text-xs focus:border-blue-600 focus:outline-none"
+                      />
+                    </div>
+                    {item.val && /[$\\^_=<>]/.test(item.val) && (
+                      <div className="ml-9 px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-xs text-slate-800">
+                        <MathView math={item.val} />
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>
             )}
 
             {modalPart === 'part_2_true_false' && (
-              <div className="space-y-2 p-3 rounded-2xl bg-purple-50/50 border border-purple-200 text-xs">
-                <span className="font-bold text-purple-900 block">4 Mệnh đề Đúng / Sai (a, b, c, d):</span>
+              <div className="space-y-2.5 p-3.5 rounded-2xl bg-purple-50/40 border border-purple-200 text-xs">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="font-bold text-purple-900">4 Mệnh đề Đúng / Sai (a, b, c, d) — đang chèn vào ý: {focusedTfKey})</span>
+                </div>
+                <LatexSymbolToolbar
+                  targetRef={{ current: optionInputRefs.current[`tf_${focusedTfKey}`] || null }}
+                  value={
+                    focusedTfKey === 'a'
+                      ? modalTfA.text
+                      : focusedTfKey === 'b'
+                      ? modalTfB.text
+                      : focusedTfKey === 'c'
+                      ? modalTfC.text
+                      : modalTfD.text
+                  }
+                  onChange={(nextVal) => {
+                    if (focusedTfKey === 'a') setModalTfA({ ...modalTfA, text: nextVal });
+                    else if (focusedTfKey === 'b') setModalTfB({ ...modalTfB, text: nextVal });
+                    else if (focusedTfKey === 'c') setModalTfC({ ...modalTfC, text: nextVal });
+                    else setModalTfD({ ...modalTfD, text: nextVal });
+                  }}
+                  mode="inline"
+                />
                 {[
-                  { key: 'a', st: modalTfA, set: setModalTfA },
-                  { key: 'b', st: modalTfB, set: setModalTfB },
-                  { key: 'c', st: modalTfC, set: setModalTfC },
-                  { key: 'd', st: modalTfD, set: setModalTfD },
+                  { key: 'a' as const, st: modalTfA, set: setModalTfA },
+                  { key: 'b' as const, st: modalTfB, set: setModalTfB },
+                  { key: 'c' as const, st: modalTfC, set: setModalTfC },
+                  { key: 'd' as const, st: modalTfD, set: setModalTfD },
                 ].map((item) => (
-                  <div key={item.key} className="flex items-center gap-2">
-                    <span className="font-bold text-purple-800 w-4">{item.key})</span>
-                    <input
-                      type="text"
-                      value={item.st.text}
-                      onChange={(e) => item.set({ ...item.st, text: e.target.value })}
-                      placeholder={`Mệnh đề ${item.key}`}
-                      className="flex-1 h-9 px-3 rounded-xl border border-slate-300 bg-white"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => item.set({ ...item.st, isCorrect: !item.st.isCorrect })}
-                      className={`px-3 py-1.5 rounded-lg font-bold text-xs ${
-                        item.st.isCorrect ? 'bg-emerald-600 text-white' : 'bg-rose-600 text-white'
-                      }`}
-                    >
-                      {item.st.isCorrect ? 'ĐÚNG' : 'SAI'}
-                    </button>
+                  <div key={item.key} className="space-y-1">
+                    <div className="flex items-center gap-2">
+                      <span className="font-bold text-purple-800 w-4 shrink-0">{item.key})</span>
+                      <input
+                        ref={(el) => {
+                          optionInputRefs.current[`tf_${item.key}`] = el;
+                        }}
+                        type="text"
+                        value={item.st.text}
+                        onFocus={() => setFocusedTfKey(item.key)}
+                        onChange={(e) => item.set({ ...item.st, text: e.target.value })}
+                        placeholder={`Mệnh đề ${item.key} (VD: $f'(1) = 0$)`}
+                        className="flex-1 h-9 px-3 rounded-xl border border-slate-300 bg-white font-mono text-xs focus:border-purple-600 focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => item.set({ ...item.st, isCorrect: !item.st.isCorrect })}
+                        className={`px-3 py-1.5 rounded-lg font-bold text-xs shrink-0 ${
+                          item.st.isCorrect ? 'bg-emerald-600 text-white' : 'bg-rose-600 text-white'
+                        }`}
+                      >
+                        {item.st.isCorrect ? 'ĐÚNG' : 'SAI'}
+                      </button>
+                    </div>
+                    {item.st.text && /[$\\^_=<>]/.test(item.st.text) && (
+                      <div className="ml-6 px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-xs text-slate-800">
+                        <MathView math={item.st.text} />
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>
@@ -3118,15 +3265,25 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
             </div>
 
             {/* Lời giải chi tiết */}
-            <div className="space-y-1 text-xs">
+            <div className="space-y-1.5 text-xs">
               <label className="font-bold text-slate-700">Lời giải chi tiết</label>
+              <LatexSymbolToolbar
+                targetRef={explanationInputRef}
+                value={modalExplanation}
+                onChange={setModalExplanation}
+                mode="inline"
+              />
               <textarea
+                ref={explanationInputRef}
                 rows={2}
                 value={modalExplanation}
                 onChange={(e) => setModalExplanation(e.target.value)}
-                placeholder="Lời giải chi tiết (tùy chọn)..."
-                className="w-full p-2.5 rounded-xl border border-slate-300 text-xs"
+                placeholder="Lời giải chi tiết (hỗ trợ $...$, \frac, \heva...)..."
+                className="w-full p-2.5 rounded-xl border border-slate-300 text-xs focus:border-blue-600 focus:outline-none"
               />
+              {modalExplanation && /[$\\^_=<>]/.test(modalExplanation) && (
+                <LatexLivePreview value={modalExplanation} label="Xem trước lời giải" />
+              )}
             </div>
 
             {questionModalError && (
@@ -3390,232 +3547,410 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
       )}
 
       {/* ========================================================================= */}
-      {/* MODE 3: QUẢN LÝ KHO ĐỀ THI ĐÃ XUẤT BẢN                                   */}
+      {/* MODE 3: QUẢN LÝ KHO ĐỀ THI ĐÃ XUẤT BẢN (TỔNG HỢP THEO KHỐI RÕ RÀNG)       */}
       {/* ========================================================================= */}
-      {creationMode === 'manage_exams' && (
-        <div className="space-y-6 animate-in fade-in">
-          <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 space-y-6 shadow-xs">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-4 border-b border-slate-100 gap-3">
-              <div>
-                <h3 className="font-extrabold text-base sm:text-lg text-slate-900 flex items-center gap-2">
-                  <Layers size={20} className="text-blue-600" />
-                  <span>Danh Sách Đề Thi Đã Xuất Bản ({examsList.length})</span>
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  if (editingExamMeta) {
-                    setEditingExamMeta(null);
-                    setManualTitle('');
-                    setManualQuestions([]);
-                    setManualValidationErrors([]);
-                  }
-                  setCreationMode('manual');
-                }}
-                className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs transition-colors self-start sm:self-auto"
-              >
-                <Plus size={15} />
-                <span>Tạo Đề Thi Mới</span>
-              </button>
-            </div>
+      {creationMode === 'manage_exams' && (() => {
+        const gradeGroups = (
+          [
+            {
+              grade: 10 as const,
+              title: 'Khối 10',
+              subtitle: 'Chương trình mới GDPT 2018',
+              dotClass: 'bg-emerald-500',
+              activeCardClass: 'border-emerald-500 bg-emerald-50/70',
+              rawExams: examsList.filter((ex) => Number(ex.grade) === 10),
+            },
+            {
+              grade: 11 as const,
+              title: 'Khối 11',
+              subtitle: 'Chương trình mới GDPT 2018',
+              dotClass: 'bg-amber-500',
+              activeCardClass: 'border-amber-500 bg-amber-50/70',
+              rawExams: examsList.filter((ex) => Number(ex.grade) === 11),
+            },
+            {
+              grade: 12 as const,
+              title: 'Khối 12',
+              subtitle: 'Ôn thi Tốt nghiệp THPT',
+              dotClass: 'bg-blue-600',
+              activeCardClass: 'border-blue-600 bg-blue-50/70',
+              rawExams: examsList.filter((ex) => Number(ex.grade) !== 10 && Number(ex.grade) !== 11),
+            },
+          ] as const
+        );
 
-            <div className="space-y-4">
-              {(
-                [
-                  {
-                    grade: 10 as const,
-                    title: 'Khối 10',
-                    badgeClass: 'bg-emerald-100 text-emerald-800 border-emerald-200',
-                    headerBgClass: 'bg-emerald-50/70 hover:bg-emerald-50',
-                    borderClass: 'border-emerald-200',
-                    exams: examsList.filter((ex) => Number(ex.grade) === 10),
-                  },
-                  {
-                    grade: 11 as const,
-                    title: 'Khối 11',
-                    badgeClass: 'bg-amber-100 text-amber-800 border-amber-200',
-                    headerBgClass: 'bg-amber-50/70 hover:bg-amber-50',
-                    borderClass: 'border-amber-200',
-                    exams: examsList.filter((ex) => Number(ex.grade) === 11),
-                  },
-                  {
-                    grade: 12 as const,
-                    title: 'Khối 12',
-                    badgeClass: 'bg-blue-100 text-blue-800 border-blue-200',
-                    headerBgClass: 'bg-blue-50/70 hover:bg-blue-50',
-                    borderClass: 'border-blue-200',
-                    exams: examsList.filter((ex) => Number(ex.grade) !== 10 && Number(ex.grade) !== 11),
-                  },
-                ]
-              ).map((section) => {
-                const isCollapsed = collapsedRepoGrades[section.grade];
-                return (
-                  <div
-                    key={section.grade}
-                    className={`rounded-2xl border ${section.borderClass} bg-white overflow-hidden shadow-2xs`}
-                  >
-                    <div
-                      onClick={() =>
-                        setCollapsedRepoGrades((prev) => ({
-                          ...prev,
-                          [section.grade]: !prev[section.grade],
-                        }))
-                      }
-                      className={`px-4 sm:px-5 py-3.5 ${section.headerBgClass} flex items-center justify-between gap-3 cursor-pointer select-none transition-colors`}
+        const isExamAssigned = (ex: Exam) =>
+          Boolean(ex.targetClassIds && ex.targetClassIds.length > 0 && ex.distributionType !== 'repository');
+
+        const normalizedQuery = repoSearchQuery.trim().toLowerCase();
+        const matchesRepoFilters = (ex: Exam) => {
+          if (repoStatusFilter === 'assigned' && !isExamAssigned(ex)) return false;
+          if (repoStatusFilter === 'repository' && isExamAssigned(ex)) return false;
+          if (normalizedQuery) {
+            const haystack = `${ex.title} ${ex.createdBy || ''} ${ex.year || ''}`.toLowerCase();
+            if (!haystack.includes(normalizedQuery)) return false;
+          }
+          return true;
+        };
+
+        const totalAssignedAll = examsList.filter(isExamAssigned).length;
+        const totalRepoOnlyAll = examsList.length - totalAssignedAll;
+        const visibleGroups = gradeGroups
+          .filter((g) => repoGradeFilter === 'all' || g.grade === repoGradeFilter)
+          .map((g) => ({
+            ...g,
+            filteredExams: g.rawExams.filter(matchesRepoFilters),
+          }));
+
+        const allCollapsed = visibleGroups.every((g) => collapsedRepoGrades[g.grade]);
+
+        return (
+          <div className="space-y-5 animate-in fade-in">
+            <div className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 space-y-5 shadow-2xs">
+              {/* Tiêu đề & Nút tạo đề */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-100">
+                <div>
+                  <h3 className="font-extrabold text-base sm:text-lg text-slate-900 flex items-center gap-2">
+                    <Layers size={19} className="text-blue-600 shrink-0" />
+                    <span>Tổng Hợp Kho Đề Thi Theo Khối</span>
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                    Tổng cộng {examsList.length} đề thi · {totalAssignedAll} đề đã giao lớp · {totalRepoOnlyAll} đề lưu kho
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (editingExamMeta) {
+                      setEditingExamMeta(null);
+                      setManualTitle('');
+                      setManualQuestions([]);
+                      setManualValidationErrors([]);
+                    }
+                    setCreationMode('manual');
+                  }}
+                  className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-2xs transition-colors self-start sm:self-auto whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Plus size={15} />
+                  <span>Tạo Đề Thi Mới</span>
+                </button>
+              </div>
+
+              {/* Thẻ tóm tắt & lọc nhanh theo từng khối */}
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                <button
+                  type="button"
+                  onClick={() => setRepoGradeFilter('all')}
+                  className={`text-left p-3.5 rounded-xl border transition-all cursor-pointer ${
+                    repoGradeFilter === 'all'
+                      ? 'border-slate-900 bg-slate-50'
+                      : 'border-slate-200 bg-white hover:border-slate-300'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-slate-600">Tất cả khối</span>
+                    <span className="w-2 h-2 rounded-full bg-slate-800 shrink-0" />
+                  </div>
+                  <div className="mt-1.5 flex items-baseline gap-1.5 tabular-nums">
+                    <span className="text-2xl font-extrabold text-slate-900">{examsList.length}</span>
+                    <span className="text-xs font-medium text-slate-500">đề thi</span>
+                  </div>
+                  <div className="text-[11px] text-slate-500 mt-1 tabular-nums">
+                    {totalAssignedAll} đã giao · {totalRepoOnlyAll} lưu kho
+                  </div>
+                </button>
+
+                {gradeGroups.map((g) => {
+                  const assignedCnt = g.rawExams.filter(isExamAssigned).length;
+                  const repoCnt = g.rawExams.length - assignedCnt;
+                  const isActive = repoGradeFilter === g.grade;
+                  return (
+                    <button
+                      key={g.grade}
+                      type="button"
+                      onClick={() => {
+                        setRepoGradeFilter(isActive ? 'all' : g.grade);
+                        setCollapsedRepoGrades((prev) => ({ ...prev, [g.grade]: false }));
+                      }}
+                      className={`text-left p-3.5 rounded-xl border transition-all cursor-pointer ${
+                        isActive ? g.activeCardClass : 'border-slate-200 bg-white hover:border-slate-300'
+                      }`}
                     >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <span className="text-slate-500 shrink-0">
-                          {isCollapsed ? <ChevronRight size={18} /> : <ChevronDown size={18} />}
-                        </span>
-                        <h4 className="font-extrabold text-sm sm:text-base text-slate-900">
-                          {section.title}
-                        </h4>
-                        <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${section.badgeClass}`}>
-                          {section.exams.length} đề thi
-                        </span>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-slate-800">{g.title}</span>
+                        <span className={`w-2 h-2 rounded-full ${g.dotClass} shrink-0`} />
+                      </div>
+                      <div className="mt-1.5 flex items-baseline gap-1.5 tabular-nums">
+                        <span className="text-2xl font-extrabold text-slate-900">{g.rawExams.length}</span>
+                        <span className="text-xs font-medium text-slate-500">đề thi</span>
+                      </div>
+                      <div className="text-[11px] text-slate-500 mt-1 tabular-nums">
+                        {assignedCnt} đã giao · {repoCnt} lưu kho
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Thanh tìm kiếm & bộ lọc trạng thái */}
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                <div className="relative flex-1 max-w-md">
+                  <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={repoSearchQuery}
+                    onChange={(e) => setRepoSearchQuery(e.target.value)}
+                    placeholder="Tìm tên đề thi, giáo viên soạn..."
+                    className="w-full h-9 pl-9 pr-8 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white text-xs text-slate-800 focus:border-blue-600 focus:outline-none transition-colors"
+                  />
+                  {repoSearchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setRepoSearchQuery('')}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                      title="Xóa từ khóa tìm kiếm"
+                    >
+                      <X size={14} />
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2 flex-wrap">
+                  <div className="inline-flex rounded-xl border border-slate-200 bg-slate-50 p-0.5 text-xs">
+                    {(
+                      [
+                        { id: 'all', label: 'Tất cả' },
+                        { id: 'assigned', label: 'Đã giao lớp' },
+                        { id: 'repository', label: 'Trong kho' },
+                      ] as const
+                    ).map((st) => (
+                      <button
+                        key={st.id}
+                        type="button"
+                        onClick={() => setRepoStatusFilter(st.id)}
+                        className={`px-3 py-1.5 rounded-lg font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                          repoStatusFilter === st.id
+                            ? 'bg-white text-slate-900 shadow-2xs border border-slate-200/70'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        {st.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextCollapsed = !allCollapsed;
+                      setCollapsedRepoGrades({
+                        10: nextCollapsed,
+                        11: nextCollapsed,
+                        12: nextCollapsed,
+                      });
+                    }}
+                    className="h-9 px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    {allCollapsed ? <ChevronsUpDown size={14} /> : <ChevronsDownUp size={14} />}
+                    <span>{allCollapsed ? 'Mở tất cả' : 'Thu gọn'}</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Danh sách đề thi từng khối */}
+              <div className="space-y-4">
+                {visibleGroups.map((section) => {
+                  const isCollapsed = collapsedRepoGrades[section.grade] && !normalizedQuery && repoGradeFilter === 'all';
+                  return (
+                    <div
+                      key={section.grade}
+                      className="rounded-2xl border border-slate-200 bg-white overflow-hidden"
+                    >
+                      {/* Header Khối */}
+                      <div
+                        onClick={() =>
+                          setCollapsedRepoGrades((prev) => ({
+                            ...prev,
+                            [section.grade]: !prev[section.grade],
+                          }))
+                        }
+                        className="px-4 sm:px-5 py-3 bg-slate-50/90 hover:bg-slate-100/80 border-b border-slate-200/80 flex items-center justify-between gap-3 cursor-pointer select-none transition-colors"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span className="text-slate-500 shrink-0">
+                            {isCollapsed ? <ChevronRight size={17} /> : <ChevronDown size={17} />}
+                          </span>
+                          <span className={`w-2.5 h-2.5 rounded-full ${section.dotClass} shrink-0`} />
+                          <h4 className="font-extrabold text-sm sm:text-base text-slate-900 whitespace-nowrap">
+                            {section.title}
+                          </h4>
+                          <span className="text-xs font-semibold text-slate-500 tabular-nums whitespace-nowrap">
+                            · {section.filteredExams.length}
+                            {section.filteredExams.length !== section.rawExams.length ? `/${section.rawExams.length}` : ''} đề
+                          </span>
+                          <span className="hidden sm:inline text-xs text-slate-400 truncate">
+                            — {section.subtitle}
+                          </span>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (editingExamMeta) {
+                              setEditingExamMeta(null);
+                              setManualTitle('');
+                              setManualQuestions([]);
+                              setManualValidationErrors([]);
+                            }
+                            setManualGrade(section.grade);
+                            setAiGrade(section.grade);
+                            setCreationMode('manual');
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-white hover:bg-blue-50 hover:text-blue-700 hover:border-blue-300 text-slate-700 border border-slate-200 font-semibold text-xs flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                          title={`Tạo đề thi mới cho ${section.title}`}
+                        >
+                          <Plus size={13} className="text-blue-600" />
+                          <span>Tạo đề {section.title}</span>
+                        </button>
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          if (editingExamMeta) {
-                            setEditingExamMeta(null);
-                            setManualTitle('');
-                            setManualQuestions([]);
-                            setManualValidationErrors([]);
-                          }
-                          setManualGrade(section.grade);
-                          setAiGrade(section.grade);
-                          setCreationMode('manual');
-                        }}
-                        className="px-3 py-1.5 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 font-bold text-[11px] flex items-center gap-1 shadow-2xs transition-colors shrink-0 cursor-pointer"
-                        title={`Tạo đề thi mới cho ${section.title}`}
-                      >
-                        <Plus size={13} className="text-blue-600" />
-                        <span>Tạo đề {section.title}</span>
-                      </button>
-                    </div>
-
-                    {!isCollapsed && (
-                      <div className="p-4 sm:p-5 border-t border-slate-100">
-                        {section.exams.length === 0 ? (
-                          <div className="py-6 px-4 text-center bg-slate-50 rounded-xl border border-dashed border-slate-200 text-xs text-slate-500 font-medium">
-                            Chưa có đề thi {section.title} nào trong kho.
+                      {!isCollapsed && (
+                        section.filteredExams.length === 0 ? (
+                          <div className="py-8 px-4 text-center text-xs text-slate-500 space-y-2">
+                            <p>
+                              {section.rawExams.length === 0
+                                ? `Chưa có đề thi ${section.title} nào trong kho.`
+                                : `Không tìm thấy đề thi ${section.title} phù hợp với bộ lọc hiện tại.`}
+                            </p>
+                            {section.rawExams.length === 0 && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setManualGrade(section.grade);
+                                  setAiGrade(section.grade);
+                                  setCreationMode('manual');
+                                }}
+                                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-blue-50 text-slate-700 hover:text-blue-700 font-semibold text-xs transition-colors cursor-pointer"
+                              >
+                                <Plus size={13} />
+                                <span>Soạn đề {section.title} ngay</span>
+                              </button>
+                            )}
                           </div>
                         ) : (
-                          <div className="grid grid-cols-1 gap-4">
-                            {section.exams.map((exam) => {
+                          <div className="divide-y divide-slate-100">
+                            {section.filteredExams.map((exam) => {
                               const needsImageSync = examNeedsImageCloudSync(exam);
+                              const assignedClassNames = classrooms
+                                .filter((c) => exam.targetClassIds?.includes(c.id))
+                                .map((c) => c.name);
+                              const assigned = isExamAssigned(exam);
+                              const currentScoreMode = exam.scoreVisibility || 'immediate';
+
                               return (
                                 <div
                                   key={exam.id}
-                                  className="p-5 rounded-2xl bg-slate-50 border border-slate-200 hover:border-blue-300 transition-all flex flex-col md:flex-row md:items-center justify-between gap-4 shadow-2xs"
+                                  className="px-4 sm:px-5 py-4 hover:bg-slate-50/70 transition-colors flex flex-col xl:flex-row xl:items-center justify-between gap-4"
                                 >
+                                  {/* Thông tin đề thi */}
                                   <div className="space-y-1.5 flex-1 min-w-0">
-                                    <div className="flex items-center gap-2 flex-wrap">
-                                      <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase bg-blue-100 text-blue-800">
-                                        Khối {exam.grade}
-                                      </span>
-                                      <h4 className="font-extrabold text-sm text-slate-900 truncate">
+                                    <div className="flex items-start sm:items-center gap-2 flex-wrap">
+                                      <h5 className="font-bold text-sm text-slate-900 leading-snug">
                                         {exam.title}
-                                      </h4>
-                                      <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-100 text-emerald-800">
-                                        {exam.totalPoints} điểm
-                                      </span>
-                                      {exam.maxAttempts && exam.maxAttempts > 0 && (
-                                        <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 text-amber-800">
-                                          Tối đa {exam.maxAttempts} lượt thi
-                                        </span>
-                                      )}
-                                    </div>
-
-                                    <div className="flex items-center gap-3 text-xs text-slate-500 flex-wrap">
-                                      <span>{exam.questions.length} câu hỏi</span>
-                                      <span>·</span>
-                                      <span>{exam.durationMinutes} phút</span>
-                                      <span>·</span>
-                                      <span>Người soạn: <strong className="text-slate-700">{exam.createdBy || 'Giáo viên'}</strong></span>
-                                      {exam.year && <span>· Năm {exam.year}</span>}
-                                    </div>
-
-                                    {/* Thông tin trạng thái giao lớp */}
-                                    <div className="text-[11px] text-slate-500 flex items-center gap-1.5 flex-wrap pt-0.5">
-                                      <span className="font-semibold text-slate-600">Trạng thái:</span>
-                                      {exam.targetClassIds && exam.targetClassIds.length > 0 && exam.distributionType !== 'repository' ? (
-                                        <span className="px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 font-bold border border-indigo-200">
-                                          Đã giao cho {exam.targetClassIds.length} nhóm lớp (
-                                          {classrooms
-                                            .filter((c) => exam.targetClassIds?.includes(c.id))
-                                            .map((c) => c.name)
-                                            .join(', ')}
-                                          )
+                                      </h5>
+                                      {assigned ? (
+                                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200/80 px-2 py-0.5 rounded-md whitespace-nowrap">
+                                          <Users size={11} />
+                                          <span>
+                                            Đã giao {exam.targetClassIds?.length || 0} lớp
+                                            {assignedClassNames.length > 0 ? `: ${assignedClassNames.join(', ')}` : ''}
+                                          </span>
                                         </span>
                                       ) : (
-                                        <span className="px-2 py-0.5 rounded-md bg-purple-50 text-purple-700 font-bold border border-purple-200">
-                                          Trong Kho Đề Thi (chưa giao cho lớp)
+                                        <span className="inline-flex items-center text-[11px] font-medium text-slate-600 bg-slate-100 px-2 py-0.5 rounded-md whitespace-nowrap">
+                                          Lưu trong kho
                                         </span>
                                       )}
                                     </div>
 
-                                    {/* Nút chuyển nhanh chế độ cho biết điểm (Trước / Sau / Không cho biết) */}
-                                    <div className="flex items-center gap-1.5 flex-wrap pt-1.5">
-                                      <span className="text-[11px] font-semibold text-slate-600">Biết điểm khi nộp xong:</span>
-                                      {(
-                                        [
-                                          { mode: 'immediate', label: 'Biết ngay' },
-                                          { mode: 'after_close', label: 'Biết sau' },
-                                          { mode: 'hidden', label: 'Không cho biết' },
-                                        ] as const
-                                      ).map((opt) => {
-                                        const currentMode = exam.scoreVisibility || 'immediate';
-                                        const isActive = currentMode === opt.mode;
-                                        return (
-                                          <button
-                                            key={opt.mode}
-                                            type="button"
-                                            onClick={() => {
-                                              if (currentMode === opt.mode) return;
-                                              const updatedExam: Exam = { ...exam, scoreVisibility: opt.mode };
-                                              if (onSaveSingleExam) {
-                                                onSaveSingleExam(updatedExam);
-                                              } else if (onAssignExamToClasses) {
-                                                onAssignExamToClasses(
-                                                  exam.id,
-                                                  exam.targetClassIds || [],
-                                                  exam.targetClassIds && exam.targetClassIds.length > 0 ? 'classroom' : 'repository',
-                                                  exam.maxAttempts,
-                                                  exam.openTime,
-                                                  exam.closeTime,
-                                                  exam.enableScreenMonitoring,
-                                                  exam.maxInfractions,
-                                                  opt.mode
+                                    <div className="flex items-center gap-x-2.5 gap-y-1 text-xs text-slate-500 flex-wrap tabular-nums">
+                                      <span className="font-semibold text-slate-700">{exam.questions.length} câu</span>
+                                      <span aria-hidden="true">·</span>
+                                      <span>{exam.durationMinutes} phút</span>
+                                      <span aria-hidden="true">·</span>
+                                      <span>{exam.totalPoints} điểm</span>
+                                      {exam.maxAttempts && exam.maxAttempts > 0 && (
+                                        <>
+                                          <span aria-hidden="true">·</span>
+                                          <span>Tối đa {exam.maxAttempts} lượt</span>
+                                        </>
+                                      )}
+                                      {exam.year && (
+                                        <>
+                                          <span aria-hidden="true">·</span>
+                                          <span>Năm {exam.year}</span>
+                                        </>
+                                      )}
+                                      <span aria-hidden="true">·</span>
+                                      <span>
+                                        GV: <strong className="font-semibold text-slate-700">{exam.createdBy || 'Giáo viên'}</strong>
+                                      </span>
+                                    </div>
+
+                                    {/* Chế độ hiển thị điểm */}
+                                    <div className="flex items-center gap-2 flex-wrap pt-0.5">
+                                      <span className="text-[11px] text-slate-500 font-medium">Biết điểm sau khi nộp:</span>
+                                      <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5">
+                                        {(
+                                          [
+                                            { mode: 'immediate', label: 'Biết ngay', activeCls: 'bg-emerald-600 text-white' },
+                                            { mode: 'after_close', label: 'Biết sau', activeCls: 'bg-amber-600 text-white' },
+                                            { mode: 'hidden', label: 'Ẩn điểm', activeCls: 'bg-rose-600 text-white' },
+                                          ] as const
+                                        ).map((opt) => {
+                                          const isActive = currentScoreMode === opt.mode;
+                                          return (
+                                            <button
+                                              key={opt.mode}
+                                              type="button"
+                                              onClick={() => {
+                                                if (currentScoreMode === opt.mode) return;
+                                                const updatedExam: Exam = { ...exam, scoreVisibility: opt.mode };
+                                                if (onSaveSingleExam) {
+                                                  onSaveSingleExam(updatedExam);
+                                                } else if (onAssignExamToClasses) {
+                                                  onAssignExamToClasses(
+                                                    exam.id,
+                                                    exam.targetClassIds || [],
+                                                    exam.targetClassIds && exam.targetClassIds.length > 0 ? 'classroom' : 'repository',
+                                                    exam.maxAttempts,
+                                                    exam.openTime,
+                                                    exam.closeTime,
+                                                    exam.enableScreenMonitoring,
+                                                    exam.maxInfractions,
+                                                    opt.mode
+                                                  );
+                                                }
+                                                setPublishSuccessMessage(
+                                                  `Đã chuyển "${exam.title}" sang chế độ: ${getExamScoreVisibilityLabel(opt.mode)}.`
                                                 );
-                                              }
-                                              setPublishSuccessMessage(
-                                                `Đã chuyển "${exam.title}" sang chế độ: ${getExamScoreVisibilityLabel(opt.mode)}.`
-                                              );
-                                              setTimeout(() => setPublishSuccessMessage(null), 3500);
-                                            }}
-                                            className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border transition-all cursor-pointer ${
-                                              isActive
-                                                ? opt.mode === 'hidden'
-                                                  ? 'bg-rose-600 text-white border-rose-600 shadow-2xs'
-                                                  : opt.mode === 'after_close'
-                                                  ? 'bg-amber-600 text-white border-amber-600 shadow-2xs'
-                                                  : 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
-                                                : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
-                                            }`}
-                                          >
-                                            {opt.label}
-                                          </button>
-                                        );
-                                      })}
+                                                setTimeout(() => setPublishSuccessMessage(null), 3500);
+                                              }}
+                                              className={`px-2 py-0.5 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                                                isActive ? opt.activeCls : 'text-slate-600 hover:text-slate-900'
+                                              }`}
+                                            >
+                                              {opt.label}
+                                            </button>
+                                          );
+                                        })}
+                                      </div>
                                     </div>
                                   </div>
 
-                                  <div className="flex items-center gap-2 shrink-0 self-end md:self-auto flex-wrap">
+                                  {/* Nhóm nút thao tác */}
+                                  <div className="flex items-center gap-1.5 shrink-0 flex-wrap xl:justify-end">
                                     {needsImageSync && onPublishExam && (
                                       <button
                                         type="button"
@@ -3637,88 +3972,95 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                                             setSyncingExamId(null);
                                           }
                                         }}
-                                        className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-60 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs transition-colors"
+                                        className="px-2.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 disabled:opacity-60 text-white font-semibold text-xs flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
                                         title="Đồng bộ ảnh cắt đề thi lên đám mây để điện thoại xem được"
                                       >
-                                        {syncingExamId === exam.id ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
-                                        <span>{syncingExamId === exam.id ? 'Đang đồng bộ...' : 'Đồng Bộ Ảnh'}</span>
+                                        {syncingExamId === exam.id ? <Loader2 size={13} className="animate-spin" /> : <RefreshCw size={13} />}
+                                        <span>{syncingExamId === exam.id ? 'Đang đồng bộ...' : 'Đồng bộ ảnh'}</span>
                                       </button>
                                     )}
+
+                                    <button
+                                      type="button"
+                                      onClick={() => handleOpenAssignModal(exam)}
+                                      className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                                      title="Giao đề thi này cho các nhóm lớp học"
+                                    >
+                                      <Users size={13} />
+                                      <span>Giao lớp</span>
+                                    </button>
+
+                                    <button
+                                      type="button"
+                                      onClick={() => handleOpenEditExamModal(exam)}
+                                      className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 font-semibold text-xs flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                                      title="Sửa thông tin đề, nội dung câu hỏi và chỉnh sửa đáp án"
+                                    >
+                                      <Edit2 size={13} className="text-indigo-600" />
+                                      <span>Sửa đề</span>
+                                    </button>
+
+                                    {onPreviewExam && (
+                                      <button
+                                        type="button"
+                                        onClick={() => onPreviewExam(exam)}
+                                        className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 font-semibold text-xs flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                                        title="Xem thử đề thi như góc nhìn học sinh"
+                                      >
+                                        <Eye size={13} className="text-slate-600" />
+                                        <span>Xem thử</span>
+                                      </button>
+                                    )}
+
                                     {onReviewExamInNotes && (
                                       <button
                                         type="button"
                                         onClick={() => onReviewExamInNotes(exam)}
-                                        className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+                                        className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-emerald-50 text-slate-700 hover:text-emerald-700 border border-slate-200 hover:border-emerald-200 font-semibold text-xs flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
                                         title="Chuyển toàn bộ câu hỏi của đề sang Ghi Chú để viết tay chữa đề"
                                       >
-                                        <PenTool size={14} />
-                                        <span>Chữa Đề</span>
+                                        <PenTool size={13} className="text-emerald-600" />
+                                        <span>Chữa đề</span>
                                       </button>
                                     )}
-                                    <button
-                                      type="button"
-                                      onClick={() => handleOpenEditExamModal(exam)}
-                                      className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs transition-colors"
-                                      title="Sửa thông tin đề, nội dung câu hỏi và chỉnh sửa đáp án"
-                                    >
-                                      <Edit2 size={14} />
-                                      <span>Sửa Đề & Đáp Án</span>
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => handleOpenAssignModal(exam)}
-                                      className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs transition-colors"
-                                      title="Giao đề thi này cho các nhóm lớp học"
-                                    >
-                                      <Users size={14} />
-                                      <span>Giao Cho Lớp</span>
-                                    </button>
+
                                     <button
                                       type="button"
                                       onClick={() => {
                                         setExamToShuffle(exam);
                                         setShuffleCount(4);
                                       }}
-                                      className="px-3.5 py-2 rounded-xl bg-violet-600 hover:bg-violet-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs transition-colors"
+                                      className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-violet-50 text-slate-700 hover:text-violet-700 border border-slate-200 hover:border-violet-200 font-semibold text-xs flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
                                       title="Nhân bản và xáo trộn thứ tự câu hỏi/đáp án thành nhiều mã đề (101, 102...)"
                                     >
-                                      <Shuffle size={14} />
-                                      <span>Trộn Mã Đề</span>
+                                      <Shuffle size={13} className="text-violet-600" />
+                                      <span>Trộn mã</span>
                                     </button>
-                                    {onPreviewExam && (
-                                      <button
-                                        type="button"
-                                        onClick={() => onPreviewExam(exam)}
-                                        className="px-3.5 py-2 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 font-bold text-xs flex items-center gap-1.5 shadow-2xs transition-colors"
-                                      >
-                                        <Eye size={14} />
-                                        <span>Xem Thử Đề</span>
-                                      </button>
-                                    )}
+
                                     <button
                                       type="button"
                                       onClick={() => setExamToDelete(exam)}
-                                      className="px-3.5 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 font-bold text-xs flex items-center gap-1.5 shadow-2xs transition-colors"
+                                      className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-rose-50 text-slate-500 hover:text-rose-600 border border-slate-200 hover:border-rose-200 font-semibold text-xs flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
                                       title="Xóa đề thi này và toàn bộ dữ liệu liên quan"
                                     >
-                                      <Trash2 size={14} />
-                                      <span>Xóa Đề</span>
+                                      <Trash2 size={13} />
+                                      <span>Xóa</span>
                                     </button>
                                   </div>
                                 </div>
                               );
                             })}
                           </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
+                        )
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* ========================================================================= */}
       {/* MODE 5: NGÂN HÀNG CÂU HỎI & SINH ĐỀ TỰ ĐỘNG                              */}
@@ -4344,21 +4686,25 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
 
                           {/* Question Prompt (Preview or Inline Edit) */}
                           {isExpanded ? (
-                            <div className="space-y-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200">
-                              <div className="space-y-1">
-                                <label className="font-bold text-[11px] text-slate-700 block">Nội dung câu hỏi:</label>
+                            <div className="space-y-3 p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+                              <div className="space-y-1.5">
+                                <div className="flex items-center justify-between gap-2">
+                                  <label className="font-bold text-[11px] text-slate-700 block">Nội dung câu hỏi:</label>
+                                  <span className="text-[10px] text-slate-500">Bọc công thức bằng <code className="font-mono">$...$</code></span>
+                                </div>
                                 <textarea
                                   rows={2}
                                   value={q.prompt}
                                   onChange={(e) =>
                                     updateQuestionAt(idx, (prev) => ({ ...prev, prompt: e.target.value }))
                                   }
-                                  className="w-full p-2.5 rounded-xl border border-slate-300 bg-white text-xs focus:border-indigo-600 focus:outline-none"
+                                  className="w-full p-2.5 rounded-xl border border-slate-300 bg-white font-mono text-xs focus:border-indigo-600 focus:outline-none"
                                 />
+                                {q.prompt && <LatexLivePreview value={q.prompt} />}
                               </div>
                               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                                <div className="space-y-1">
-                                  <label className="font-bold text-[11px] text-slate-700 block">Công thức LaTeX (nếu có):</label>
+                                <div className="space-y-1.5">
+                                  <label className="font-bold text-[11px] text-slate-700 block">Công thức LaTeX riêng (nếu có):</label>
                                   <input
                                     type="text"
                                     value={q.latex || ''}
@@ -4368,11 +4714,12 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                                         latex: e.target.value || undefined,
                                       }))
                                     }
-                                    placeholder="VD: f'(x) = 3x^2"
+                                    placeholder="VD: f'(x) = 3x^2 - 6x"
                                     className="w-full h-9 px-2.5 rounded-xl border border-slate-300 bg-white font-mono text-xs focus:border-indigo-600 focus:outline-none"
                                   />
+                                  {q.latex && <LatexLivePreview value={q.latex} block label="Xem trước công thức" />}
                                 </div>
-                                <div className="space-y-1">
+                                <div className="space-y-1.5">
                                   <label className="font-bold text-[11px] text-slate-700 block">Lời giải chi tiết:</label>
                                   <input
                                     type="text"
@@ -4383,6 +4730,9 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                                     placeholder="Nhập lời giải..."
                                     className="w-full h-9 px-2.5 rounded-xl border border-slate-300 bg-white text-xs focus:border-indigo-600 focus:outline-none"
                                   />
+                                  {q.explanation && /[$\\^_=<>]/.test(q.explanation) && (
+                                    <LatexLivePreview value={q.explanation} label="Xem trước lời giải" />
+                                  )}
                                 </div>
                               </div>
                             </div>
@@ -4473,23 +4823,30 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                                         </button>
 
                                         {isExpanded ? (
-                                          <input
-                                            type="text"
-                                            value={optObj?.text || ''}
-                                            onChange={(e) => {
-                                              const val = e.target.value;
-                                              updateQuestionAt(idx, (prev) => {
-                                                if (prev.part !== 'part_1_mcq') return prev;
-                                                const hasOpt = prev.options.some((o) => o.key === optKey);
-                                                const nextOpts = hasOpt
-                                                  ? prev.options.map((o) => (o.key === optKey ? { ...o, text: val } : o))
-                                                  : [...prev.options, { key: optKey, text: val }];
-                                                return { ...prev, options: nextOpts };
-                                              });
-                                            }}
-                                            placeholder={`Nội dung phương án ${optKey}...`}
-                                            className="flex-1 h-8 px-2.5 rounded-lg border border-slate-300 bg-white text-xs font-medium"
-                                          />
+                                          <div className="flex-1 min-w-0 space-y-1">
+                                            <input
+                                              type="text"
+                                              value={optObj?.text || ''}
+                                              onChange={(e) => {
+                                                const val = e.target.value;
+                                                updateQuestionAt(idx, (prev) => {
+                                                  if (prev.part !== 'part_1_mcq') return prev;
+                                                  const hasOpt = prev.options.some((o) => o.key === optKey);
+                                                  const nextOpts = hasOpt
+                                                    ? prev.options.map((o) => (o.key === optKey ? { ...o, text: val } : o))
+                                                    : [...prev.options, { key: optKey, text: val }];
+                                                  return { ...prev, options: nextOpts };
+                                                });
+                                              }}
+                                              placeholder={`Nội dung phương án ${optKey}...`}
+                                              className="w-full h-8 px-2.5 rounded-lg border border-slate-300 bg-white font-mono text-xs font-medium focus:border-indigo-600 focus:outline-none"
+                                            />
+                                            {optObj?.text && /[$\\^_=<>]/.test(optObj.text) && (
+                                              <div className="px-2 py-0.5 rounded bg-white border border-slate-200 text-xs">
+                                                <MathView math={optObj.text} />
+                                              </div>
+                                            )}
+                                          </div>
                                         ) : (
                                           <div className="flex-1 min-w-0 font-semibold text-xs">
                                             {optObj?.text ? (
@@ -4539,25 +4896,32 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                                     <div className="flex items-center gap-2 flex-1 min-w-0">
                                       <span className="font-black text-purple-700 shrink-0">{item.subKey})</span>
                                       {isExpanded ? (
-                                        <input
-                                          type="text"
-                                          value={item.text}
-                                          onChange={(e) => {
-                                            const val = e.target.value;
-                                            updateQuestionAt(idx, (prev) =>
-                                              prev.part === 'part_2_true_false'
-                                                ? {
-                                                    ...prev,
-                                                    items: prev.items.map((it) =>
-                                                      it.subKey === item.subKey ? { ...it, text: val } : it
-                                                    ),
-                                                  }
-                                                : prev
-                                            );
-                                          }}
-                                          placeholder={`Nội dung mệnh đề ${item.subKey})...`}
-                                          className="flex-1 h-8 px-2.5 rounded-lg border border-slate-300 bg-white text-xs"
-                                        />
+                                        <div className="flex-1 min-w-0 space-y-1">
+                                          <input
+                                            type="text"
+                                            value={item.text}
+                                            onChange={(e) => {
+                                              const val = e.target.value;
+                                              updateQuestionAt(idx, (prev) =>
+                                                prev.part === 'part_2_true_false'
+                                                  ? {
+                                                      ...prev,
+                                                      items: prev.items.map((it) =>
+                                                        it.subKey === item.subKey ? { ...it, text: val } : it
+                                                      ),
+                                                    }
+                                                  : prev
+                                              );
+                                            }}
+                                            placeholder={`Nội dung mệnh đề ${item.subKey})...`}
+                                            className="w-full h-8 px-2.5 rounded-lg border border-slate-300 bg-white font-mono text-xs focus:border-purple-600 focus:outline-none"
+                                          />
+                                          {item.text && /[$\\^_=<>]/.test(item.text) && (
+                                            <div className="px-2 py-0.5 rounded bg-white border border-slate-200 text-xs">
+                                              <MathView math={item.text} />
+                                            </div>
+                                          )}
+                                        </div>
                                       ) : (
                                         <div className="flex-1 min-w-0">
                                           {item.text ? (

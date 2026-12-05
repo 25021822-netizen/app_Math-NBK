@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Question, Exam, QuestionPart1MCQ, QuestionPart2TrueFalse, QuestionPart3ShortAnswer, Classroom, ScoreVisibilityMode } from '../../types/math';
 import { MathView } from '../MathView';
+import { LatexLivePreview } from './LatexFieldTools';
 import { ExamImage } from '../common/ExamImage';
 import { parseExamFromLatexOrText } from '../../lib/latexExamParser';
 import { cleanPdfNoiseAndOcr } from '../../lib/ocrNoiseCleaner';
@@ -1909,10 +1910,8 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
                           className="w-full p-2 rounded-xl border border-slate-200 font-mono text-xs focus:border-indigo-600 focus:outline-none"
                           placeholder="Nhập nội dung đề bài (tùy chọn nếu đã cắt ảnh)..."
                         />
-                        {q.prompt && q.prompt.includes('$') && (
-                          <div className="p-2 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-800 font-semibold">
-                            <MathView math={q.prompt} />
-                          </div>
+                        {q.prompt && /[$\\^_=<>]/.test(q.prompt) && (
+                          <LatexLivePreview value={q.prompt} className="mt-1" />
                         )}
                       </div>
 
