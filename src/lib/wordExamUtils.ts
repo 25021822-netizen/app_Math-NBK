@@ -1374,12 +1374,32 @@ export async function autoCropWordDocxToQuestions(
       const seqNum = idx + 1;
 
       // Xác định lại loại câu hỏi nếu dấu hiệu thực tế trong nội dung rất rõ
-      const hasUppercaseOpts = /(?:^|\n|\s{2,})\s*A\s*[\.\:\)]\s*[\s\S]*B\s*[\.\:\)]/m.test(fullQText);
-      const hasLowerTfOpts = /(?:^|\n|\s{2,})\s*a\s*[\)\.]\s*[\s\S]*b\s*[\)\.]/m.test(fullQText);
+      const hasUpperA = /(?:^|\n|\s{2,})\s*A\s*[\.\:\)]\s+\S/m.test(fullQText);
+      const hasUpperB = /(?:^|\n|\s{2,})\s*B\s*[\.\:\)]\s+\S/m.test(fullQText);
+      const hasUpperC = /(?:^|\n|\s{2,})\s*C\s*[\.\:\)]\s+\S/m.test(fullQText);
+      const hasUpperD = /(?:^|\n|\s{2,})\s*D\s*[\.\:\)]\s+\S/m.test(fullQText);
+      const hasUppercaseOpts = (hasUpperA && hasUpperB && (hasUpperC || hasUpperD)) || (hasUpperC && hasUpperD && (hasUpperA || hasUpperB));
+
+      const hasLowerA = /(?:^|\n|\s{2,})\s*a\s*[\)\.]\s+\S/m.test(fullQText);
+      const hasLowerB = /(?:^|\n|\s{2,})\s*b\s*[\)\.]\s+\S/m.test(fullQText);
+      const hasLowerC = /(?:^|\n|\s{2,})\s*c\s*[\)\.]\s+\S/m.test(fullQText);
+      const hasLowerD = /(?:^|\n|\s{2,})\s*d\s*[\)\.]\s+\S/m.test(fullQText);
+      const hasLowerTfOpts = (hasLowerA && hasLowerB && (hasLowerC || hasLowerD)) || (hasLowerC && hasLowerD && (hasLowerA || hasLowerB));
 
       let finalPart = grp.part;
-      if (hasUppercaseOpts && !hasLowerTfOpts) finalPart = 'part_1_mcq';
-      else if (hasLowerTfOpts && !hasUppercaseOpts) finalPart = 'part_2_true_false';
+      if (hasUppercaseOpts && !hasLowerTfOpts) {
+        finalPart = 'part_1_mcq';
+      } else if (hasLowerTfOpts && !hasUppercaseOpts) {
+        finalPart = 'part_2_true_false';
+      } else if (
+        finalPart === 'part_1_mcq' &&
+        !hasUppercaseOpts &&
+        !hasLowerTfOpts &&
+        fullQText.trim().length > 35 &&
+        /(?:trả\s*lời\s*ngắn|điền\s*(?:đáp\s*số|kết\s*quả)|làm\s+tròn\s+(?:đến|kết\s*quả))/i.test(fullQText)
+      ) {
+        finalPart = 'part_3_short_answer';
+      }
 
       const numCandidates = [grp.declaredNumber, grp.localPartNumber, seqNum];
 

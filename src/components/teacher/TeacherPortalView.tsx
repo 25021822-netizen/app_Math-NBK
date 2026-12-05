@@ -64,6 +64,7 @@ import { QuestionBankPanel } from './QuestionBankPanel';
 import { InteractiveEmbedPicker } from '../common/InteractiveEmbedModal';
 import { DIFFICULTY_META, TOPIC_SUGGESTIONS, shuffleExamVariant } from '../../lib/questionBankUtils';
 import { examNeedsImageCloudSync, persistExamImagesEverywhere } from '../../services/examImageService';
+import { convertQuestionPart } from '../../lib/questionConvert';
 
 interface TeacherPortalViewProps {
   onPublishExam?: (newExam: Exam) => Promise<boolean> | void;
@@ -1944,26 +1945,58 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                   key={q.id}
                   className="bg-white rounded-3xl border border-slate-200 p-6 space-y-4 shadow-xs text-xs relative"
                 >
-                <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-                  <div className="flex items-center gap-2">
+                <div className="flex items-center justify-between pb-3 border-b border-slate-100 flex-wrap gap-2">
+                  <div className="flex items-center gap-2 flex-wrap">
                     <span className="w-7 h-7 rounded-lg bg-blue-600 text-white font-bold flex items-center justify-center text-xs">
                       {idx + 1}
                     </span>
-                    <span
-                      className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
-                        q.part === 'part_1_mcq'
-                          ? 'bg-blue-100 text-blue-700'
-                          : q.part === 'part_2_true_false'
-                          ? 'bg-purple-100 text-purple-700'
-                          : 'bg-amber-100 text-amber-700'
-                      }`}
-                    >
-                      {q.part === 'part_1_mcq'
-                        ? 'Phần 1: Trắc Nghiệm'
-                        : q.part === 'part_2_true_false'
-                        ? 'Phần 2: Đúng / Sai'
-                        : 'Phần 3: Trả Lời Ngắn'}
-                    </span>
+                    <div className="inline-flex items-center bg-slate-100 p-0.5 rounded-lg border border-slate-200 text-[10px] font-bold">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setManualQuestions((prev) =>
+                            prev.map((item) => (item.id === q.id ? convertQuestionPart(item, 'part_1_mcq') : item))
+                          )
+                        }
+                        className={`px-2 py-0.5 rounded-md transition-all cursor-pointer ${
+                          q.part === 'part_1_mcq'
+                            ? 'bg-blue-600 text-white shadow-2xs'
+                            : 'text-slate-600 hover:text-slate-900 hover:bg-white/70'
+                        }`}
+                      >
+                        Trắc nghiệm
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setManualQuestions((prev) =>
+                            prev.map((item) => (item.id === q.id ? convertQuestionPart(item, 'part_2_true_false') : item))
+                          )
+                        }
+                        className={`px-2 py-0.5 rounded-md transition-all cursor-pointer ${
+                          q.part === 'part_2_true_false'
+                            ? 'bg-purple-600 text-white shadow-2xs'
+                            : 'text-slate-600 hover:text-slate-900 hover:bg-white/70'
+                        }`}
+                      >
+                        Đúng / Sai
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setManualQuestions((prev) =>
+                            prev.map((item) => (item.id === q.id ? convertQuestionPart(item, 'part_3_short_answer') : item))
+                          )
+                        }
+                        className={`px-2 py-0.5 rounded-md transition-all cursor-pointer ${
+                          q.part === 'part_3_short_answer'
+                            ? 'bg-amber-600 text-white shadow-2xs'
+                            : 'text-slate-600 hover:text-slate-900 hover:bg-white/70'
+                        }`}
+                      >
+                        Trả lời ngắn
+                      </button>
+                    </div>
                     <span className="text-slate-400 font-mono">({q.points} điểm)</span>
                     {q.difficulty && (
                       <span className={`px-2 py-0.5 rounded border text-[10px] font-bold ${DIFFICULTY_META[q.difficulty].colorClass}`}>
@@ -4661,21 +4694,50 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                               <span className="w-7 h-7 rounded-lg bg-indigo-600 text-white font-black flex items-center justify-center text-xs shrink-0">
                                 {idx + 1}
                               </span>
-                              <span
-                                className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
-                                  q.part === 'part_1_mcq'
-                                    ? 'bg-blue-100 text-blue-700'
-                                    : q.part === 'part_2_true_false'
-                                    ? 'bg-purple-100 text-purple-700'
-                                    : 'bg-amber-100 text-amber-700'
-                                }`}
-                              >
-                                {q.part === 'part_1_mcq'
-                                  ? 'Phần 1: Trắc Nghiệm'
-                                  : q.part === 'part_2_true_false'
-                                  ? 'Phần 2: Đúng / Sai'
-                                  : 'Phần 3: Trả Lời Ngắn'}
-                              </span>
+                              <div className="inline-flex items-center bg-slate-100 p-0.5 rounded-lg border border-slate-200 text-[10px] font-bold">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    updateQuestionAt(idx, (prev) => convertQuestionPart(prev, 'part_1_mcq'));
+                                    if (editFilterPart !== 'all' && editFilterPart !== 'part_1_mcq') setEditFilterPart('all');
+                                  }}
+                                  className={`px-2 py-0.5 rounded-md transition-all cursor-pointer ${
+                                    q.part === 'part_1_mcq'
+                                      ? 'bg-blue-600 text-white shadow-2xs'
+                                      : 'text-slate-600 hover:text-slate-900 hover:bg-white/70'
+                                  }`}
+                                >
+                                  Trắc nghiệm
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    updateQuestionAt(idx, (prev) => convertQuestionPart(prev, 'part_2_true_false'));
+                                    if (editFilterPart !== 'all' && editFilterPart !== 'part_2_true_false') setEditFilterPart('all');
+                                  }}
+                                  className={`px-2 py-0.5 rounded-md transition-all cursor-pointer ${
+                                    q.part === 'part_2_true_false'
+                                      ? 'bg-purple-600 text-white shadow-2xs'
+                                      : 'text-slate-600 hover:text-slate-900 hover:bg-white/70'
+                                  }`}
+                                >
+                                  Đúng / Sai
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    updateQuestionAt(idx, (prev) => convertQuestionPart(prev, 'part_3_short_answer'));
+                                    if (editFilterPart !== 'all' && editFilterPart !== 'part_3_short_answer') setEditFilterPart('all');
+                                  }}
+                                  className={`px-2 py-0.5 rounded-md transition-all cursor-pointer ${
+                                    q.part === 'part_3_short_answer'
+                                      ? 'bg-amber-600 text-white shadow-2xs'
+                                      : 'text-slate-600 hover:text-slate-900 hover:bg-white/70'
+                                  }`}
+                                >
+                                  Trả lời ngắn
+                                </button>
+                              </div>
 
                               <label className="flex items-center gap-1 text-[11px] font-bold text-slate-500">
                                 <span>Điểm:</span>

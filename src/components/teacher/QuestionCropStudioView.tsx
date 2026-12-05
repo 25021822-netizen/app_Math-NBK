@@ -1,11 +1,12 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Question, Exam, QuestionPart1MCQ, QuestionPart2TrueFalse, QuestionPart3ShortAnswer, Classroom, ScoreVisibilityMode } from '../../types/math';
+import { Question, Exam, ExamPartType, QuestionPart1MCQ, QuestionPart2TrueFalse, QuestionPart3ShortAnswer, Classroom, ScoreVisibilityMode } from '../../types/math';
 import { MathView } from '../MathView';
 import { LatexLivePreview } from './LatexFieldTools';
 import { ExamImage } from '../common/ExamImage';
 import { parseExamFromLatexOrText } from '../../lib/latexExamParser';
 import { cleanPdfNoiseAndOcr } from '../../lib/ocrNoiseCleaner';
 import { autoCropPdfDocument, autoCropImagePages } from '../../lib/pdfAutoCrop';
+import { convertQuestionPart, getExamPartShortLabel } from '../../lib/questionConvert';
 import {
   Scissors,
   Crop,
@@ -107,6 +108,9 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
   const [selectedPartType, setSelectedPartType] = useState<'part_1_mcq' | 'part_2_true_false' | 'part_3_short_answer'>('part_1_mcq');
   // Bộ lọc hiển thị danh sách câu hỏi bên phải
   const [filterPart, setFilterPart] = useState<'all' | 'part_1_mcq' | 'part_2_true_false' | 'part_3_short_answer'>('all');
+  // Khoảng câu chuyển loại hàng loạt (Từ câu ... đến câu ...)
+  const [bulkConvertFrom, setBulkConvertFrom] = useState<number>(1);
+  const [bulkConvertTo, setBulkConvertTo] = useState<number>(1);
 
   // Phân biệt lần cắt: Cắt Đề bài (question_prompt) hay Cắt Đáp án (question_answers)
   const [cuttingTargetMode, setCuttingTargetMode] = useState<'question_prompt' | 'question_answers'>('question_prompt');
@@ -775,6 +779,8 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
           usedVisualMethodLabel =
             pdfRes.methodUsed === 'gemini_vision'
               ? 'AI Vision (PDF Scan)'
+              : pdfRes.methodUsed === 'hybrid'
+              ? 'AI Vision + Phân tích khe trắng lai'
               : pdfRes.methodUsed === 'local_layout'
               ? 'Phân tích bố cục khe trắng (PDF Scan)'
               : 'Định vị tọa độ PDF & khe trắng';
@@ -890,6 +896,61 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
   const handleUpdateQuestion = (qId: string, updates: Partial<Question>) => {
     setQuestions((prev) => prev.map((q) => (q.id === qId ? ({ ...q, ...updates } as Question) : q)));
   };
+
+  // Chuyển đổi loại câu hỏi đơn lẻ (Trắc nghiệm <-> Đúng/Sai <-> Trả lời ngắn)
+  const handleChangeQuestionPart = (qId: string, targetPart: ExamPartType) => {
+    const targetQ = questions.find((item) => item.id === qId);
+    if (!targetQ || targetQ.part === targetPart) return;
+
+    setQuestions((prev) => prev.map((q) => (q.id === qId ? convertQuestionPart(q, targetPart) : q)));
+    setActiveQuestionId(qId);
+    if (filterPart !== 'all' && filterPart !== targetPart) {
+      setFilterPart('all');
+    }
+    setCropError(null);
+    setStatusMessage(`Đã chuyển Câu ${targetQ.questionNumber || ''} sang ${getExamPartShortLabel(targetPart)}!`);
+  };
+
+  // Chuyển đổi hàng loạt theo khoảng số thứ tự câu (VD: Câu 13 -> 16 sang Đ/S, Câu 17 -> 22 sang TLN)
+  const handleBulkConvertQuestionsPart = (targetPart: ExamPartType) => {
+    if (questions.length === 0) return;
+    const minPos = Math.max(1, Math.min(bulkConvertFrom || 1, bulkConvertTo || questions.length));
+    const maxPos = Math.min(questions.length, Math.max(bulkConvertFrom || 1, bulkConvertTo || questions.length));
+
+    let convertedCount = 0;
+    setQuestions((prev) =>
+      prev.map((q, idx) => {
+        const displayNum = idx + 1;
+        if (displayNum >= minPos && displayNum <= maxPos) {
+          if (q.part !== targetPart) {
+            convertedCount += 1;
+          }
+          return convertQuestionPart(q, targetPart);
+        }
+        return q;
+      })
+    );
+
+    if (filterPart !== 'all' && filterPart !== targetPart) {
+      setFilterPart('all');
+    }
+    setCropError(null);
+    setStatusMessage(
+      convertedCount > 0
+        ? `Đã chuyển ${convertedCount} câu (từ Câu ${minPos} đến Câu ${maxPos}) sang ${getExamPartShortLabel(targetPart)}!`
+        : `Các câu từ Câu ${minPos} đến Câu ${maxPos} hiện đã thuộc ${getExamPartShortLabel(targetPart)}.`
+    );
+  };
+
+  useEffect(() => {
+    if (questions.length > 0) {
+      setBulkConvertFrom((prev) => Math.max(1, Math.min(prev || 1, questions.length)));
+      setBulkConvertTo(questions.length);
+    } else {
+      setBulkConvertFrom(1);
+      setBulkConvertTo(1);
+    }
+  }, [questions.length]);
 
   // Xóa câu hỏi khỏi đề
   const handleDeleteQuestion = (qId: string) => {
@@ -1849,6 +1910,65 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
               </button>
             </div>
 
+            {/* THANH CHUYỂN ĐỔI LOẠI CÂU HỎI HÀNG LOẠT (SAU KHI AI CẮT HOẶC CẮT THỦ CÔNG) */}
+            {questions.length > 0 && (
+              <div className="p-2.5 rounded-2xl bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <div className="flex items-center gap-1.5 font-bold text-slate-700 flex-wrap">
+                  <span className="text-slate-600">Chuyển loại nhanh:</span>
+                  <span>Từ câu</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={questions.length}
+                    value={bulkConvertFrom}
+                    onChange={(e) => {
+                      const val = parseInt(e.target.value, 10);
+                      setBulkConvertFrom(Number.isFinite(val) ? Math.max(1, Math.min(questions.length, val)) : 1);
+                    }}
+                    className="w-12 h-7 px-1.5 rounded-lg border border-slate-300 bg-white text-center font-mono font-bold text-slate-900 focus:border-indigo-600 focus:outline-none"
+                  />
+                  <span>đến</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={questions.length}
+                    value={bulkConvertTo}
+                    onChange={(e) => {
+                      const val = parseInt(e.target.value, 10);
+                      setBulkConvertTo(Number.isFinite(val) ? Math.max(1, Math.min(questions.length, val)) : questions.length);
+                    }}
+                    className="w-12 h-7 px-1.5 rounded-lg border border-slate-300 bg-white text-center font-mono font-bold text-slate-900 focus:border-indigo-600 focus:outline-none"
+                  />
+                </div>
+                <div className="flex items-center gap-1 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => handleBulkConvertQuestionsPart('part_1_mcq')}
+                    className="px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 font-bold transition-colors cursor-pointer"
+                    title="Chuyển khoảng câu đã chọn sang Trắc nghiệm nhiều lựa chọn (0.25đ)"
+                  >
+                    → Trắc nghiệm
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleBulkConvertQuestionsPart('part_2_true_false')}
+                    className="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-bold transition-colors cursor-pointer"
+                    title="Chuyển khoảng câu đã chọn sang Đúng / Sai 4 ý (1.0đ)"
+                  >
+                    → Đúng / Sai (ĐS)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleBulkConvertQuestionsPart('part_3_short_answer')}
+                    className="px-2.5 py-1 rounded-lg bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200 font-bold transition-colors cursor-pointer"
+                    title="Chuyển khoảng câu đã chọn sang Trả lời ngắn (0.5đ)"
+                  >
+                    → Trả lời ngắn (TLN)
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* DANH SÁCH CÁC THẺ CÂU HỎI */}
             {filteredQuestions.length === 0 ? (
               <div className="p-10 text-center rounded-2xl border-2 border-dashed border-slate-200 space-y-3">
@@ -1863,6 +1983,7 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
               <div className="space-y-4 max-h-[720px] overflow-y-auto pr-1">
                 {filteredQuestions.map((q, idx) => {
                   const isActive = activeQuestionId === q.id;
+                  const realIndex = questions.findIndex((item) => item.id === q.id);
 
                   return (
                     <div
@@ -1874,9 +1995,9 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
                           : 'border-slate-200 bg-white hover:border-slate-300'
                       }`}
                     >
-                      {/* Tiêu đề thẻ câu hỏi & Nút điều khiển */}
-                      <div className="flex items-center justify-between pb-2 border-b border-slate-100 flex-wrap gap-2">
-                        <div className="flex items-center gap-2">
+                      {/* Tiêu đề thẻ câu hỏi, Chuyển loại câu & Nút điều khiển */}
+                      <div className="flex items-center justify-between pb-2.5 border-b border-slate-100 flex-wrap gap-2">
+                        <div className="flex items-center gap-2 flex-wrap">
                           <span
                             className={`w-7 h-7 rounded-xl font-extrabold text-xs flex items-center justify-center shadow-xs ${
                               isActive ? 'bg-indigo-600 text-white' : 'bg-slate-200 text-slate-700'
@@ -1887,17 +2008,50 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
                           <span className="text-xs font-bold text-slate-900">
                             Câu {q.questionNumber || idx + 1}
                           </span>
-                          <span
-                            className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
-                              q.part === 'part_1_mcq'
-                                ? 'bg-blue-100 text-blue-800'
-                                : q.part === 'part_2_true_false'
-                                ? 'bg-indigo-100 text-indigo-800'
-                                : 'bg-purple-100 text-purple-800'
-                            }`}
+
+                          {/* Bộ chuyển đổi trực tiếp loại câu hỏi: Trắc nghiệm / Đúng-Sai / Trả lời ngắn */}
+                          <div
+                            className="inline-flex items-center bg-slate-100 p-0.5 rounded-lg border border-slate-200 text-[10px] font-bold"
+                            onClick={(e) => e.stopPropagation()}
                           >
-                            {q.part === 'part_1_mcq' ? 'Phần I (MCQ)' : q.part === 'part_2_true_false' ? 'Phần II (Đúng/Sai)' : 'Phần III (Điền số)'}
-                          </span>
+                            <button
+                              type="button"
+                              onClick={() => handleChangeQuestionPart(q.id, 'part_1_mcq')}
+                              className={`px-2 py-0.5 rounded-md transition-all cursor-pointer ${
+                                q.part === 'part_1_mcq'
+                                  ? 'bg-blue-600 text-white shadow-2xs'
+                                  : 'text-slate-600 hover:text-slate-900 hover:bg-white/70'
+                              }`}
+                              title="Chuyển sang Trắc nghiệm nhiều lựa chọn (0.25đ)"
+                            >
+                              Trắc nghiệm
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleChangeQuestionPart(q.id, 'part_2_true_false')}
+                              className={`px-2 py-0.5 rounded-md transition-all cursor-pointer ${
+                                q.part === 'part_2_true_false'
+                                  ? 'bg-indigo-600 text-white shadow-2xs'
+                                  : 'text-slate-600 hover:text-slate-900 hover:bg-white/70'
+                              }`}
+                              title="Chuyển sang Đúng / Sai 4 ý a, b, c, d (1.0đ)"
+                            >
+                              Đúng / Sai
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleChangeQuestionPart(q.id, 'part_3_short_answer')}
+                              className={`px-2 py-0.5 rounded-md transition-all cursor-pointer ${
+                                q.part === 'part_3_short_answer'
+                                  ? 'bg-purple-600 text-white shadow-2xs'
+                                  : 'text-slate-600 hover:text-slate-900 hover:bg-white/70'
+                              }`}
+                              title="Chuyển sang Trả lời ngắn (0.5đ)"
+                            >
+                              Trả lời ngắn
+                            </button>
+                          </div>
+
                           <span className="text-[10px] font-mono text-slate-400">
                             {q.points || (q.part === 'part_2_true_false' ? 1.0 : q.part === 'part_3_short_answer' ? 0.5 : 0.25)} đ
                           </span>
@@ -1906,8 +2060,8 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
                         <div className="flex items-center gap-1 text-slate-400" onClick={(e) => e.stopPropagation()}>
                           <button
                             type="button"
-                            onClick={() => handleMoveQuestion(idx, 'up')}
-                            disabled={idx === 0}
+                            onClick={() => handleMoveQuestion(realIndex, 'up')}
+                            disabled={realIndex <= 0}
                             className="p-1 hover:text-slate-700 disabled:opacity-30 cursor-pointer"
                             title="Di chuyển lên"
                           >
@@ -1915,8 +2069,8 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
                           </button>
                           <button
                             type="button"
-                            onClick={() => handleMoveQuestion(idx, 'down')}
-                            disabled={idx === questions.length - 1}
+                            onClick={() => handleMoveQuestion(realIndex, 'down')}
+                            disabled={realIndex < 0 || realIndex >= questions.length - 1}
                             className="p-1 hover:text-slate-700 disabled:opacity-30 cursor-pointer"
                             title="Di chuyển xuống"
                           >
