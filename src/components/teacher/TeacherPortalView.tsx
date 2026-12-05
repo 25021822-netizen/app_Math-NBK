@@ -9,6 +9,7 @@ import {
   QuestionBankItem,
   QuestionDifficulty,
   InteractiveEmbedConfig,
+  sortExamsByTitle,
 } from '../../types/math';
 import { MathView, validateLatexSyntax } from '../MathView';
 import { LatexSymbolToolbar, LatexLivePreview } from './LatexFieldTools';
@@ -3629,7 +3630,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
               sectionBorderClass: 'border-emerald-200',
               sectionHeaderClass: 'bg-emerald-50/85 hover:bg-emerald-100/75 border-emerald-200/80',
               sectionCountClass: 'text-emerald-700',
-              rawExams: examsList.filter((ex) => Number(ex.grade) === 10),
+              rawExams: sortExamsByTitle(examsList.filter((ex) => Number(ex.grade) === 10)),
             },
             {
               grade: 11 as const,
@@ -3643,7 +3644,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
               sectionBorderClass: 'border-amber-200',
               sectionHeaderClass: 'bg-amber-50/85 hover:bg-amber-100/75 border-amber-200/80',
               sectionCountClass: 'text-amber-700',
-              rawExams: examsList.filter((ex) => Number(ex.grade) === 11),
+              rawExams: sortExamsByTitle(examsList.filter((ex) => Number(ex.grade) === 11)),
             },
             {
               grade: 12 as const,
@@ -3657,7 +3658,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
               sectionBorderClass: 'border-blue-200',
               sectionHeaderClass: 'bg-blue-50/85 hover:bg-blue-100/75 border-blue-200/80',
               sectionCountClass: 'text-blue-700',
-              rawExams: examsList.filter((ex) => Number(ex.grade) !== 10 && Number(ex.grade) !== 11),
+              rawExams: sortExamsByTitle(examsList.filter((ex) => Number(ex.grade) !== 10 && Number(ex.grade) !== 11)),
             },
           ] as const
         );

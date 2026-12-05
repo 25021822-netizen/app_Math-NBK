@@ -22,6 +22,7 @@ import {
   QuestionBankItem,
   LiveQuizSession,
   sortAdminBroadcasts,
+  sortExamsByTitle,
   isBroadcastVisibleToRole,
   getBroadcastAudienceLabel,
   canStudentViewExamScore,
@@ -345,7 +346,7 @@ export default function App() {
       const s = localStorage.getItem('math_liki_exams');
       const parsed: Exam[] = s ? JSON.parse(s) : [];
       return Array.isArray(parsed)
-        ? parsed.filter((e) => e && e.id && e.id !== 'exam_bgd_2025_01' && !isExamDeletedLocally(e.id))
+        ? sortExamsByTitle(parsed.filter((e) => e && e.id && e.id !== 'exam_bgd_2025_01' && !isExamDeletedLocally(e.id)))
         : [];
     } catch {
       return [];
@@ -1200,9 +1201,9 @@ export default function App() {
             }
           });
 
-          const finalExams = merged
-            .filter((e) => e && e.id && !deletedExamIdsRef.current.has(e.id) && !isExamDeletedLocally(e.id))
-            .sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+          const finalExams = sortExamsByTitle(
+            merged.filter((e) => e && e.id && !deletedExamIdsRef.current.has(e.id) && !isExamDeletedLocally(e.id))
+          );
 
           writeExamsCacheSafe(finalExams);
           return finalExams;
@@ -2161,10 +2162,10 @@ export default function App() {
       targetClassIds,
     };
 
-    // Lưu ngay lập tức vào React state + localStorage (đã lược bỏ ảnh nặng) trước khi đẩy lên DB để không bao giờ mất khi F5
+    // Lưu ngay lập tức vào React state + localStorage và tự động sắp xếp lần lượt theo tên đề
     setExamsList((prev) => {
       const filtered = prev.filter((e) => e.id !== examWithTargets.id);
-      const next = [examWithTargets, ...filtered];
+      const next = sortExamsByTitle([examWithTargets, ...filtered]);
       writeExamsCacheSafe(next);
       return next;
     });
@@ -2221,16 +2222,17 @@ export default function App() {
 
   // Cập nhật danh sách đề thi (Đồng bộ lên Firestore & Server DB)
   const handleUpdateExamsList = (updated: Exam[]) => {
-    setExamsList(updated);
-    writeExamsCacheSafe(updated);
-    dbSaveExams(updated).catch(console.error);
+    const sorted = sortExamsByTitle(updated);
+    setExamsList(sorted);
+    writeExamsCacheSafe(sorted);
+    dbSaveExams(sorted).catch(console.error);
   };
 
   // Cập nhật 1 đề thi cụ thể (ví dụ khi sửa đề/đáp án hoặc gỡ/giao lớp) và tự động chấm lại điểm bài nộp cũ
   const handleSaveSingleExam = (updatedExam: Exam): number => {
     markExamRecentlySaved(updatedExam.id);
     setExamsList((prev) => {
-      const next = prev.map((e) => (e.id === updatedExam.id ? updatedExam : e));
+      const next = sortExamsByTitle(prev.map((e) => (e.id === updatedExam.id ? updatedExam : e)));
       writeExamsCacheSafe(next);
       return next;
     });

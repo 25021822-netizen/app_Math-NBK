@@ -30,6 +30,7 @@ import {
   DatabaseHealthReport,
   resolveBroadcastCategory,
   sortAdminBroadcasts,
+  compareExamsByTitle,
 } from '../types/math';
 import {
   persistExamImagesEverywhere,
@@ -3055,11 +3056,7 @@ function mergeNonDeletedExams(existingExams: Exam[], incomingExams: Exam[]): Exa
     }
   });
 
-  return Array.from(examMap.values()).sort((a, b) => {
-    const tA = new Date(a.createdAt || 0).getTime();
-    const tB = new Date(b.createdAt || 0).getTime();
-    return tB - tA;
-  });
+  return Array.from(examMap.values()).sort(compareExamsByTitle);
 }
 
 /**

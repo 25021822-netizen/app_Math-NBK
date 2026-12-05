@@ -243,6 +243,21 @@ export function getExamScoreVisibilityLabel(mode?: ScoreVisibilityMode): string 
   return 'Biết điểm ngay';
 }
 
+export function compareExamsByTitle(
+  a: Pick<Exam, 'title' | 'createdAt' | 'id'> | null | undefined,
+  b: Pick<Exam, 'title' | 'createdAt' | 'id'> | null | undefined
+): number {
+  const titleA = (a?.title || '').trim();
+  const titleB = (b?.title || '').trim();
+  const cmp = titleA.localeCompare(titleB, 'vi', { numeric: true, sensitivity: 'base' });
+  if (cmp !== 0) return cmp;
+  return new Date(a?.createdAt || 0).getTime() - new Date(b?.createdAt || 0).getTime();
+}
+
+export function sortExamsByTitle(list: Exam[]): Exam[] {
+  return [...list].sort(compareExamsByTitle);
+}
+
 export interface ExamAttempt {
   id: string;
   examId: string;

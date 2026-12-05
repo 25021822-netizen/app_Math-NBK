@@ -317,9 +317,13 @@ export function extractAnswerKeysFromTable(fullText: string, forceTreatAsAnswerS
 
       if (nextTokens.length >= numTokens.length) {
         const looksLikeMcqRow = nextTokens.slice(0, numTokens.length).every((t) => /^[A-D]$/i.test(t));
+        const looksLikeTfCompactRow =
+          !looksLikeMcqRow &&
+          nextTokens.slice(0, numTokens.length).every((t) => /^[ĐSTFđstf]{4}$/i.test(t));
         const looksLikeShortRow =
           !looksLikeMcqRow &&
-          nextTokens.slice(0, numTokens.length).every((t) => /^[-+]?\d+(?:[.,]\d+)?$/.test(t));
+          !looksLikeTfCompactRow &&
+          nextTokens.slice(0, numTokens.length).every((t) => /^[-+]?\d+(?:[.,\/]\d+)?$/.test(t));
 
         if (looksLikeMcqRow && (currentPart === 'unknown' || currentPart === 'p1')) {
           numTokens.forEach((qNum, i) => {
@@ -327,9 +331,21 @@ export function extractAnswerKeysFromTable(fullText: string, forceTreatAsAnswerS
             mcqAnswers[qNum] = ans;
             part1Map[qNum] = ans;
           });
+        } else if (looksLikeTfCompactRow && (currentPart === 'unknown' || currentPart === 'p2')) {
+          numTokens.forEach((qNum, i) => {
+            const chars = nextTokens[i].toUpperCase().split('');
+            const itemsMap: Record<string, boolean> = {
+              a: chars[0] === 'Đ' || chars[0] === 'T',
+              b: chars[1] === 'Đ' || chars[1] === 'T',
+              c: chars[2] === 'Đ' || chars[2] === 'T',
+              d: chars[3] === 'Đ' || chars[3] === 'T',
+            };
+            tfAnswers[qNum] = itemsMap;
+            part2Map[qNum] = itemsMap;
+          });
         } else if (looksLikeShortRow && (currentPart === 'unknown' || currentPart === 'p3')) {
           numTokens.forEach((qNum, i) => {
-            const ans = nextTokens[i].replace(',', '.').slice(0, 4);
+            const ans = nextTokens[i].replace(',', '.').slice(0, 10);
             shortAnswers[qNum] = ans;
             part3Map[qNum] = ans;
           });
@@ -372,40 +388,44 @@ export function extractAnswerKeysFromTable(fullText: string, forceTreatAsAnswerS
     }
 
     // Dạng gọn 4 ký tự Đ/S: "1 | Đ | S | Đ | S" hoặc "Câu 1: Đ - S - Đ - Đ" hoặc "1. ĐSĐS"
-    const tfCompactMatch = line.match(/(?:Câu\s*)?(\d+)\s*[:\.\|\-\s]+([ĐS])\s*[-–,\|\s]*([ĐS])\s*[-–,\|\s]*([ĐS])\s*[-–,\|\s]*([ĐS])(?![a-zA-ZÀ-ỹ])/i);
-    if (tfCompactMatch && (currentPart === 'p2' || currentPart === 'unknown')) {
-      const qNum = parseInt(tfCompactMatch[1], 10);
-      const itemsMap: Record<string, boolean> = {
-        a: tfCompactMatch[2].toUpperCase() === 'Đ',
-        b: tfCompactMatch[3].toUpperCase() === 'Đ',
-        c: tfCompactMatch[4].toUpperCase() === 'Đ',
-        d: tfCompactMatch[5].toUpperCase() === 'Đ',
-      };
-      tfAnswers[qNum] = itemsMap;
-      part2Map[qNum] = itemsMap;
+    const tfCompactRegex = /(?:Câu\s*)?(\d+)\s*[:\.\|\-\s]+([ĐSTF])\s*[-–,\|\s]*([ĐSTF])\s*[-–,\|\s]*([ĐSTF])\s*[-–,\|\s]*([ĐSTF])(?![a-zA-ZÀ-ỹ])/gi;
+    let tfCompactMatch;
+    while ((tfCompactMatch = tfCompactRegex.exec(line)) !== null) {
+      if (currentPart === 'p2' || currentPart === 'unknown') {
+        const qNum = parseInt(tfCompactMatch[1], 10);
+        const isTrueChar = (c: string) => c.toUpperCase() === 'Đ' || c.toUpperCase() === 'T';
+        const itemsMap: Record<string, boolean> = {
+          a: isTrueChar(tfCompactMatch[2]),
+          b: isTrueChar(tfCompactMatch[3]),
+          c: isTrueChar(tfCompactMatch[4]),
+          d: isTrueChar(tfCompactMatch[5]),
+        };
+        tfAnswers[qNum] = itemsMap;
+        part2Map[qNum] = itemsMap;
+      }
     }
 
-    // 2. Quét đáp án Phần I MCQ: dạng "1.A 2.B", "1-A", "1 | A", "Câu 1: A"
+    // 2. Quét đáp án Phần I MCQ: dạng "1.A 2.B", "1-A", "1 | A", "Câu 1: A" hoặc dạng viết liền "1A 2B 3C"
     if (currentPart === 'p1' || currentPart === 'unknown') {
-      const mcqRegex = /(?:Câu\s*)?(\d+)\s*[\.\s:\-\|]+\s*([A-D])(?![a-zA-Z0-9À-ỹ])/gi;
+      const mcqRegex = /(?:Câu\s*)?(\d+)\s*[\.\s:\-\|]*\s*([A-D])(?![a-zA-Z0-9À-ỹ])/gi;
       let mMatch;
       while ((mMatch = mcqRegex.exec(line)) !== null) {
         const qNum = parseInt(mMatch[1], 10);
         const ans = mMatch[2].toUpperCase() as 'A' | 'B' | 'C' | 'D';
-        if (qNum >= 1 && qNum <= 50) {
+        if (qNum >= 1 && qNum <= 60) {
           mcqAnswers[qNum] = ans;
           part1Map[qNum] = ans;
         }
       }
     }
 
-    // 3. Quét đáp án Phần III Trả lời ngắn: "Câu 1: 15" hoặc "1 | -3,5" hoặc "1. 2025"
+    // 3. Quét đáp án Phần III Trả lời ngắn: "Câu 1: 15" hoặc "1 | -3,5" hoặc "1. 2025" hoặc "-12/5"
     if (currentPart === 'p3' || currentPart === 'unknown') {
       const shortRegex = /(?:Câu\s*)?(\d+)\s*[\.\s:\-\|]+\s*([-+]?\d+(?:[\.,\/]\d+)?)(?=\s|$|\||,|;)/gi;
       let sMatch;
       while ((sMatch = shortRegex.exec(line)) !== null) {
         const qNum = parseInt(sMatch[1], 10);
-        const val = sMatch[2].replace(',', '.').slice(0, 4);
+        const val = sMatch[2].replace(',', '.').slice(0, 10);
         if (qNum >= 1 && qNum <= 40) {
           if (currentPart === 'p3' || (!tfAnswers[qNum] && !mcqAnswers[qNum])) {
             shortAnswers[qNum] = val;

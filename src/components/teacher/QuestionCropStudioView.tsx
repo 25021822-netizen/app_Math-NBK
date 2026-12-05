@@ -98,6 +98,7 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
   });
 
   const [activeQuestionId, setActiveQuestionId] = useState<string | null>(null);
+  const [autoCropMode, setAutoCropMode] = useState<'smart' | 'fast'>('smart');
   const [isAiCroppingAll, setIsAiCroppingAll] = useState<boolean>(false);
   const [isPublishingExam, setIsPublishingExam] = useState<boolean>(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -766,11 +767,12 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
           }
         }
       }
-      // 2. FILE PDF: Hệ thống lai (Tọa độ văn bản 1-2 cột + căn khe trắng pixel, tự chuyển AI Vision / tách khe trắng cục bộ)
+      // 2. FILE PDF: Hệ thống AI lai thông minh (AI Vision + Neo tọa độ PDF + khe trắng pixel, tự lùi tọa độ/khe trắng)
       else if (documentData?.isPdf && (documentData.rawFile || documentData.fileUrl || documentData.fileBase64)) {
         const pdfSource = documentData.rawFile || documentData.fileUrl || documentData.fileBase64!;
         const pdfRes = await autoCropPdfDocument(pdfSource, {
           onProgress: (msg) => setStatusMessage(msg),
+          cropMode: autoCropMode,
         });
         croppedQuestions = pdfRes.questions;
         detectedMeta = pdfRes.metadata || {};
@@ -780,7 +782,7 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
             pdfRes.methodUsed === 'gemini_vision'
               ? 'AI Vision (PDF Scan)'
               : pdfRes.methodUsed === 'hybrid'
-              ? 'AI Vision + Phân tích khe trắng lai'
+              ? 'AI Vision + Neo tọa độ PDF lai'
               : pdfRes.methodUsed === 'local_layout'
               ? 'Phân tích bố cục khe trắng (PDF Scan)'
               : 'Định vị tọa độ PDF & khe trắng';
@@ -1103,15 +1105,29 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
               <span>Quay Lại</span>
             </button>
 
-            <button
-              type="button"
-              onClick={handleAutoCropAllQuestions}
-              disabled={isAiCroppingAll}
-              className="px-4 py-2 rounded-xl bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
-            >
-              <Sparkles size={14} className={isAiCroppingAll ? 'animate-spin' : ''} />
-              <span>{isAiCroppingAll ? 'Đang Nhận Diện...' : 'AI Cắt Tự Động Toàn Đề'}</span>
-            </button>
+            <div className="flex items-center rounded-xl border border-purple-200 bg-purple-50 p-0.5">
+              {documentData?.isPdf && (
+                <select
+                  value={autoCropMode}
+                  onChange={(e) => setAutoCropMode(e.target.value as 'smart' | 'fast')}
+                  disabled={isAiCroppingAll}
+                  title="Chọn chế độ tự động cắt đề PDF"
+                  className="bg-transparent text-purple-800 text-[11px] font-bold px-2 py-1.5 outline-none cursor-pointer border-r border-purple-200"
+                >
+                  <option value="smart">AI Thông Minh</option>
+                  <option value="fast">Nhanh (Tọa độ)</option>
+                </select>
+              )}
+              <button
+                type="button"
+                onClick={handleAutoCropAllQuestions}
+                disabled={isAiCroppingAll}
+                className="px-3.5 py-1.5 rounded-lg hover:bg-purple-100 text-purple-700 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+              >
+                <Sparkles size={14} className={isAiCroppingAll ? 'animate-spin' : ''} />
+                <span>{isAiCroppingAll ? 'Đang Nhận Diện...' : 'AI Cắt Tự Động Toàn Đề'}</span>
+              </button>
+            </div>
 
             <button
               type="button"

@@ -901,7 +901,15 @@ Trả về DUY NHẤT chuỗi JSON hợp lệ, không có văn bản giải thí
 
 // API 3.5: AI VISION AUTO-CROP BOUNDING BOXES CHO TRANG PDF SCAN / ẢNH ĐỀ THI
 app.post('/api/gemini/auto-crop-page', async (req, res) => {
-  const { pageImageBase64, pageNumber = 1, currentPartHint = 'part_1_mcq', extractedPageText = '' } = req.body || {};
+  const {
+    pageImageBase64,
+    pageNumber = 1,
+    totalPages = 1,
+    currentPartHint = 'part_1_mcq',
+    extractedPageText = '',
+    pageTextHints = '',
+    trailingQuestionSummary = '',
+  } = req.body || {};
 
   if (!pageImageBase64 || typeof pageImageBase64 !== 'string') {
     return res.status(400).json({
@@ -927,36 +935,60 @@ app.post('/api/gemini/auto-crop-page', async (req, res) => {
       return res.status(400).json({ success: false, code: 'INVALID_IMAGE', error: 'Dữ liệu ảnh trang không hợp lệ.' });
     }
 
-    const normalizedPageText = typeof extractedPageText === 'string' ? extractedPageText.trim().slice(0, 8000) : '';
-    const textHintBlock = normalizedPageText
-      ? `\n\nVĂN BẢN THAM CHIẾU ĐỌC TỪ TRANG NÀY (kết hợp đối chiếu với ảnh để nhận diện chính xác tiêu đề PHẦN I/II/III, số thứ tự Câu và loại câu hỏi):\n${normalizedPageText}`
+    const normalizedHints = typeof pageTextHints === 'string' ? pageTextHints.trim().slice(0, 6000) : '';
+    const normalizedPageText = typeof extractedPageText === 'string' ? extractedPageText.trim().slice(0, 6500) : '';
+    const trailingNote =
+      typeof trailingQuestionSummary === 'string' && trailingQuestionSummary.trim()
+        ? `\n- Câu cuối cùng ở trang trước (${trailingQuestionSummary.trim().slice(0, 260)}) có thể còn thiếu đáp án/hình vẽ tràn sang đầu trang này: hãy kiểm tra kỹ phần đỉnh trang trước câu hỏi đầu tiên.`
+        : '';
+
+    const textHintBlock = normalizedHints
+      ? `\n\nNEO TỌA ĐỘ VĂN BẢN TỪ PDF [ymin, xmin] (thang 0..1000, dùng để đối chiếu chính xác ranh giới Câu, PHẦN, Lời giải và phương án A-D vs a-d):\n${normalizedHints}`
+      : normalizedPageText
+      ? `\n\nVĂN BẢN THAM CHIẾU TỪ TRANG NÀY (đối chiếu cùng ảnh để đọc chính xác tiêu đề PHẦN I/II/III, số Câu và đáp án):\n${normalizedPageText}`
       : '';
 
-    const prompt = `Bạn là hệ thống Computer Vision chuyên định vị khung câu hỏi (Object Detection & Layout Segmentation) cho đề thi Toán / Lý / Hóa THPT Việt Nam (định dạng BGD 2025).
-Đang phân tích TRANG ${pageNumber} (Phần đang tiếp nối từ cuối trang trước: "${currentPartHint}").
+    const prompt = `Bạn là chuyên gia Computer Vision & Phân tích cấu trúc đề thi THPT Việt Nam (đặc biệt định dạng BGD 2025 gồm 3 phần: Trắc nghiệm A/B/C/D, Đúng/Sai a/b/c/d, và Trả lời ngắn).
+Đang phân tích TRANG ${pageNumber}/${totalPages} (Phần đang tiếp nối từ trang trước: "${currentPartHint}").${trailingNote}
 
-YÊU CẦU TỌA ĐỘ BOUNDING BOX [ymin, xmin, ymax, xmax] (số nguyên từ 0 đến 1000 theo chiều cao và chiều rộng ảnh):
-1. ĐỊNH VỊ CHÍNH XÁC TỪNG CÂU HỎI:
-   - Với mỗi câu hỏi hoàn chỉnh bắt đầu trên trang này ("Câu 1.", "Câu 2.", "Bài 1.", v.v.):
-     + Bao trọn toàn bộ lời dẫn ("Câu X..."), công thức toán, hình vẽ/đồ thị/bảng biến thiên đi kèm, VÀ toàn bộ các đáp án A, B, C, D hoặc các mệnh đề a), b), c), d) của câu đó.
-     + Để tránh cắt hụt chữ hoặc dấu thanh, lấy mép trên/dưới ở khoảng trắng sạch ngay trước "Câu X" và ngay sau dòng cuối cùng của câu đó (hoặc trước "Câu X+1" / "PHẦN II" / "PHẦN III").
-     + TUYỆT ĐỐI KHÔNG bao gồm: tiêu đề Sở GD/Trường, họ tên/mã đề ở đầu trang 1, dòng quy chế ("Thí sinh trả lời từ câu..."), số trang ở chân trang, hay khối "Lời giải:" / "Hướng dẫn chấm:" nằm ngay bên dưới câu hỏi.
-     + Nếu có khối "Lời giải:" / "Hướng dẫn giải:" ngay dưới một câu hỏi: hãy dừng ymax trước chữ "Lời giải", và tóm tắt ngắn gọn lời giải đó vào trường "explanation".
-2. THỨ TỰ ĐỌC & BỐ CỤC CỘT (1 CỘT, 2 CỘT, HOẶC HỖN HỢP):
-   - Nếu trang chia 2 cột: liệt kê TOÀN BỘ các câu ở CỘT TRÁI từ trên xuống dưới trước, sau đó mới đến các câu ở CỘT PHẢI từ trên xuống dưới.
-   - Chú ý trường hợp BỐ CỤC HỖN HỢP trên cùng 1 trang (ví dụ nửa trên là 2 cột MCQ, nửa dưới là 1 cột PHẦN II Đúng/Sai rộng hết bề ngang trang): mỗi câu dùng xmin/xmax đúng với độ rộng cột thực tế của câu đó.
-   - Chú ý KHÔNG nhầm bảng 4 đáp án A, B, C, D chia 2 cột thành 2 cột câu hỏi: nếu lời dẫn "Câu X." kéo ngang gần hết bề rộng trang thì đó là 1 CỘT (xmin..xmax bao trọn cả câu lẫn 4 đáp án).
-   - Nếu một câu bắt đầu ở cuối CỘT TRÁI và bị tràn phần đáp án/hình vẽ sang đầu CỘT PHẢI trên CÙNG trang: đặt hộp phần đầu ở [ymin, xmin, ymax, xmax] và hộp phần tràn ở "secondaryBox".
-3. PHÂN LOẠI CHÍNH XÁC "part" (RẤT QUAN TRỌNG):
-   - "part_1_mcq": có các phương án lựa chọn A., B., C., D. (hoặc A) B) C) D)).
-   - "part_2_true_false": nằm trong PHẦN II hoặc có các mệnh đề con a), b), c), d) / bảng Đúng-Sai.
-   - "part_3_short_answer": nằm trong PHẦN III ("Trả lời ngắn" / "Điền đáp số") HOẶC câu hỏi tự điền đáp số ngắn (KHÔNG có các phương án A-D và KHÔNG có ý a-d).
-   - Đặt "sectionPartHint" là loại câu của phần đang hoạt động ở CUỐI trang này để truyền sang trang kế tiếp.
-4. TRÀN TRANG & BẢNG ĐÁP ÁN:
-   - Nếu đầu trang (trước câu hỏi đầu tiên của trang) có phần bị tràn từ câu cuối của TRANG TRƯỚC: đặt hasTopContinuation = true và continuationBox = { ymin, xmin, ymax, xmax }.
-   - Nếu trang này CHỈ là BẢNG ĐÁP ÁN / HƯỚNG DẪN CHẤM cuối đề: đặt isAnswerKeyPage = true, trích xuất toàn bộ bảng đáp án vào rawAnswerKeyText (ví dụ: "1.A 2.C ... | Phần II: 1.ĐSĐS ... | Phần III: 1.15 ..."), và trả về questions = [].
-5. ĐÁP ÁN ĐƯỢC ĐÁNH DẤU SẴN:
-   - Nếu trên trang có khoanh tròn, gạch chân, tô đậm/tô đỏ đáp án hoặc ghi "Đáp án: B" / "ĐS: 12": điền vào correctAnswer ("A"/"B"/"C"/"D", hoặc "Đ,S,Đ,S" cho Đúng/Sai, hoặc đáp số cho Phần III). Nếu không thấy dấu hiệu đáp án, để "".${textHintBlock}`;
+QUY TẮC ĐỊNH VỊ BOUNDING BOX [ymin, xmin, ymax, xmax] (số nguyên 0..1000 theo chiều cao & chiều rộng ảnh):
+1. ĐỘ CHÍNH XÁC RANH GIỚI CÂU HỎI (KHÔNG CẮT LẸM CHỮ HAY HÌNH):
+   - Mỗi hộp phải ôm trọn từ mép trên chữ "Câu X." (hoặc dòng đầu tiên/công thức phân số cao nhất của câu) đến hết dòng cuối cùng (bao gồm toàn bộ 4 đáp án A,B,C,D / 4 ý a,b,c,d / bảng biến thiên / đồ thị / hình vẽ minh họa nằm bên dưới hoặc bên cạnh câu đó).
+   - Đặt ymin/ymax nằm ở KHE TRẮNG SẠCH ngay trước và ngay sau câu hỏi; tuyệt đối không cắt xuyên qua mũ số, dấu tích phân, dấu tiếng Việt hay đường viền hình vẽ.
+   - LOẠI BỎ HOÀN TOÀN: tiêu đề Sở GD/Trường, họ tên/SBD/mã đề đầu trang 1, dòng quy chế ("Thí sinh trả lời từ câu...", "Mỗi câu hỏi thí sinh chỉ chọn..."), số trang/watermark chân trang, dòng "--- HẾT ---".
+   - Nếu ngay dưới một câu có khối "Lời giải:" / "Hướng dẫn giải:" / "Giải:" / "HDG:": dừng ymax NGAY TRƯỚC dòng lời giải đó (không đưa lời giải vào ảnh đề của học sinh) và tóm tắt lời giải vào trường "explanation".
+
+2. BỐ CỤC CỘT & THỨ TỰ ĐỌC CHUẨN:
+   - Nếu trang chia 2 cột: đọc HẾT CỘT TRÁI từ trên xuống dưới trước, sau đó mới đến CỘT PHẢI từ trên xuống dưới. Đảm bảo xmax cột trái KHÔNG lấn sang chữ ở cột phải và ngược lại.
+   - Nếu trang có BỐ CỤC HỖN HỢP (ví dụ nửa trên 2 cột Phần I, nửa dưới 1 cột Phần II/III rộng ngang trang): dùng layout = "mixed", chia theo từng vùng dọc (hết vùng trên mới tới vùng dưới), giữ đúng xmin/xmax thực tế của từng câu.
+   - KHÔNG NHẦM 4 ĐÁP ÁN XẾP NGANG (A.. B.. / C.. D..) THÀNH 2 CỘT CÂU HỎI: nếu đề bài câu hỏi chạy ngang toàn trang thì đó là 1 CỘT (xmin..xmax ôm trọn bề ngang câu).
+   - Nếu một câu bắt đầu ở cuối CỘT TRÁI và phần đáp án/hình vẽ tràn lên đầu CỘT PHẢI cùng trang: đặt phần đầu ở [ymin,xmin,ymax,xmax] và phần tràn ở "secondaryBox".
+
+3. DỮ KIỆN CHUNG CHO NHIỀU CÂU (SHARED CONTEXT):
+   - Nếu trên trang có đoạn ngữ liệu/bảng số liệu/biểu đồ dùng chung (ví dụ: "Dựa vào thông tin sau để trả lời Câu 1 và Câu 2...", "Thông tin chung cho các câu 4, 5:"): đưa tọa độ khung dữ kiện chung đó vào "sharedContexts" kèm danh sách số câu áp dụng "targetQuestions", KHÔNG biến nó thành một câu hỏi riêng.
+
+4. PHÂN LOẠI "part" CHÍNH XÁC & NHẬN DIỆN ĐÁP ÁN:
+   - "part_1_mcq": có các phương án A., B., C., D. (hoặc A) B) C) D)).
+   - "part_2_true_false": thuộc PHẦN II hoặc có các mệnh đề con a), b), c), d) / bảng Đúng-Sai.
+   - "part_3_short_answer": thuộc PHẦN III ("Trả lời ngắn" / "Điền đáp số") HOẶC câu yêu cầu tự điền số, KHÔNG có A-D và KHÔNG có a-d.
+   - Cập nhật "sectionPartHint" theo phần đang hoạt động ở CUỐI trang.
+   - Nếu trong câu có đáp án được tô đỏ, gạch chân, khoanh tròn, bôi đậm hoặc ghi "Chọn B" / "Đáp án: 12": ghi vào "correctAnswer" ("A"/"B"/"C"/"D", "Đ,S,Đ,S" cho Đúng/Sai, hoặc số/phân số cho Trả lời ngắn). Nếu không thấy dấu hiệu đáp án in sẵn, để "".
+   - Trong "shortSummary": ghi ngắn gọn câu mở đầu + dấu hiệu đáp án (ví dụ: "Câu 3. Tìm tập xác định... A. B. C. D." hoặc "Câu 1. Cho hàm số... a) b) c) d)").
+
+5. TRÀN TRANG & BẢNG ĐÁP ÁN:
+   - Nếu đầu trang có phần tiếp nối của câu cuối trang trước (trước khi tới Câu đầu tiên của trang này): đặt hasTopContinuation = true, continuationBox = { ymin, xmin, ymax, xmax }, và KHÔNG đưa vùng continuationBox này vào "questions".
+   - Nếu trang chứa BẢNG ĐÁP ÁN / HƯỚNG DẪN CHẤM: trích xuất toàn bộ các đáp án vào mảng "answerKeyEntries" (theo từng phần part_1_mcq, part_2_true_false, part_3_short_answer) VÀ chuỗi "rawAnswerKeyText". Nếu cả trang chỉ là bảng đáp án thì đặt isAnswerKeyPage = true và questions = [].${textHintBlock}`;
+
+    const boxSchema = {
+      type: Type.OBJECT,
+      properties: {
+        ymin: { type: Type.INTEGER },
+        xmin: { type: Type.INTEGER },
+        ymax: { type: Type.INTEGER },
+        xmax: { type: Type.INTEGER },
+      },
+      required: ['ymin', 'xmin', 'ymax', 'xmax'],
+    };
 
     const response = await callWithTransientRetry(
       () =>
@@ -964,28 +996,57 @@ YÊU CẦU TỌA ĐỘ BOUNDING BOX [ymin, xmin, ymax, xmax] (số nguyên từ 
           model: 'gemini-4-hydrogen',
           contents: { parts: [imgPart, { text: prompt }] },
           config: {
-            thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
+            thinkingConfig: { thinkingLevel: ThinkingLevel.HIGH },
             responseMimeType: 'application/json',
             responseSchema: {
               type: Type.OBJECT,
               properties: {
                 isAnswerKeyPage: { type: Type.BOOLEAN },
                 rawAnswerKeyText: { type: Type.STRING },
+                answerKeyEntries: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      part: {
+                        type: Type.STRING,
+                        enum: ['part_1_mcq', 'part_2_true_false', 'part_3_short_answer'],
+                      },
+                      questionNumber: { type: Type.INTEGER },
+                      mcqAnswer: { type: Type.STRING },
+                      tfAnswers: {
+                        type: Type.ARRAY,
+                        items: { type: Type.BOOLEAN },
+                      },
+                      shortAnswer: { type: Type.STRING },
+                    },
+                    required: ['part', 'questionNumber'],
+                  },
+                },
                 layout: { type: Type.STRING, enum: ['single_column', 'two_column', 'mixed'] },
                 sectionPartHint: {
                   type: Type.STRING,
                   enum: ['part_1_mcq', 'part_2_true_false', 'part_3_short_answer'],
                 },
                 hasTopContinuation: { type: Type.BOOLEAN },
-                continuationBox: {
-                  type: Type.OBJECT,
-                  properties: {
-                    ymin: { type: Type.INTEGER },
-                    xmin: { type: Type.INTEGER },
-                    ymax: { type: Type.INTEGER },
-                    xmax: { type: Type.INTEGER },
+                continuationBox: boxSchema,
+                sharedContexts: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      ymin: { type: Type.INTEGER },
+                      xmin: { type: Type.INTEGER },
+                      ymax: { type: Type.INTEGER },
+                      xmax: { type: Type.INTEGER },
+                      targetQuestions: {
+                        type: Type.ARRAY,
+                        items: { type: Type.INTEGER },
+                      },
+                      summary: { type: Type.STRING },
+                    },
+                    required: ['ymin', 'xmin', 'ymax', 'xmax'],
                   },
-                  required: ['ymin', 'xmin', 'ymax', 'xmax'],
                 },
                 questions: {
                   type: Type.ARRAY,
@@ -1001,16 +1062,7 @@ YÊU CẦU TỌA ĐỘ BOUNDING BOX [ymin, xmin, ymax, xmax] (số nguyên từ 
                       xmin: { type: Type.INTEGER },
                       ymax: { type: Type.INTEGER },
                       xmax: { type: Type.INTEGER },
-                      secondaryBox: {
-                        type: Type.OBJECT,
-                        properties: {
-                          ymin: { type: Type.INTEGER },
-                          xmin: { type: Type.INTEGER },
-                          ymax: { type: Type.INTEGER },
-                          xmax: { type: Type.INTEGER },
-                        },
-                        required: ['ymin', 'xmin', 'ymax', 'xmax'],
-                      },
+                      secondaryBox: boxSchema,
                       correctAnswer: { type: Type.STRING },
                       explanation: { type: Type.STRING },
                       shortSummary: { type: Type.STRING },
@@ -1037,6 +1089,7 @@ YÊU CẦU TỌA ĐỘ BOUNDING BOX [ymin, xmin, ymax, xmax] (số nguyên từ 
       result: {
         isAnswerKeyPage: Boolean(parsed.isAnswerKeyPage),
         rawAnswerKeyText: String(parsed.rawAnswerKeyText || ''),
+        answerKeyEntries: Array.isArray(parsed.answerKeyEntries) ? parsed.answerKeyEntries : [],
         layout:
           parsed.layout === 'two_column' || parsed.layout === 'mixed' ? parsed.layout : 'single_column',
         sectionPartHint:
@@ -1045,6 +1098,7 @@ YÊU CẦU TỌA ĐỘ BOUNDING BOX [ymin, xmin, ymax, xmax] (số nguyên từ 
             : 'part_1_mcq',
         hasTopContinuation: Boolean(parsed.hasTopContinuation),
         continuationBox: parsed.continuationBox || null,
+        sharedContexts: Array.isArray(parsed.sharedContexts) ? parsed.sharedContexts : [],
         questions: Array.isArray(parsed.questions) ? parsed.questions : [],
       },
     });

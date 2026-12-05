@@ -1374,17 +1374,17 @@ export async function autoCropWordDocxToQuestions(
       const seqNum = idx + 1;
 
       // Xác định lại loại câu hỏi nếu dấu hiệu thực tế trong nội dung rất rõ
-      const hasUpperA = /(?:^|\n|\s{2,})\s*A\s*[\.\:\)]\s+\S/m.test(fullQText);
-      const hasUpperB = /(?:^|\n|\s{2,})\s*B\s*[\.\:\)]\s+\S/m.test(fullQText);
-      const hasUpperC = /(?:^|\n|\s{2,})\s*C\s*[\.\:\)]\s+\S/m.test(fullQText);
-      const hasUpperD = /(?:^|\n|\s{2,})\s*D\s*[\.\:\)]\s+\S/m.test(fullQText);
-      const hasUppercaseOpts = (hasUpperA && hasUpperB && (hasUpperC || hasUpperD)) || (hasUpperC && hasUpperD && (hasUpperA || hasUpperB));
+      const hasUpperA = /(?:^|\n|\s)\s*A\s*[\.\:\)]\s+\S/m.test(fullQText);
+      const hasUpperB = /(?:^|\n|\s)\s*B\s*[\.\:\)]\s+\S/m.test(fullQText);
+      const hasUpperC = /(?:^|\n|\s)\s*C\s*[\.\:\)]\s+\S/m.test(fullQText);
+      const hasUpperD = /(?:^|\n|\s)\s*D\s*[\.\:\)]\s+\S/m.test(fullQText);
+      const hasUppercaseOpts = Number(hasUpperA) + Number(hasUpperB) + Number(hasUpperC) + Number(hasUpperD) >= 3;
 
-      const hasLowerA = /(?:^|\n|\s{2,})\s*a\s*[\)\.]\s+\S/m.test(fullQText);
-      const hasLowerB = /(?:^|\n|\s{2,})\s*b\s*[\)\.]\s+\S/m.test(fullQText);
-      const hasLowerC = /(?:^|\n|\s{2,})\s*c\s*[\)\.]\s+\S/m.test(fullQText);
-      const hasLowerD = /(?:^|\n|\s{2,})\s*d\s*[\)\.]\s+\S/m.test(fullQText);
-      const hasLowerTfOpts = (hasLowerA && hasLowerB && (hasLowerC || hasLowerD)) || (hasLowerC && hasLowerD && (hasLowerA || hasLowerB));
+      const hasLowerA = /(?:^|\n|\s)\s*a\s*\)\s*\S/m.test(fullQText) || /(?:^|\n|\s{2,})\s*a\s*\.\s+\S/m.test(fullQText);
+      const hasLowerB = /(?:^|\n|\s)\s*b\s*\)\s*\S/m.test(fullQText) || /(?:^|\n|\s{2,})\s*b\s*\.\s+\S/m.test(fullQText);
+      const hasLowerC = /(?:^|\n|\s)\s*c\s*\)\s*\S/m.test(fullQText) || /(?:^|\n|\s{2,})\s*c\s*\.\s+\S/m.test(fullQText);
+      const hasLowerD = /(?:^|\n|\s)\s*d\s*\)\s*\S/m.test(fullQText) || /(?:^|\n|\s{2,})\s*d\s*\.\s+\S/m.test(fullQText);
+      const hasLowerTfOpts = Number(hasLowerA) + Number(hasLowerB) + Number(hasLowerC) + Number(hasLowerD) >= 3;
 
       let finalPart = grp.part;
       if (hasUppercaseOpts && !hasLowerTfOpts) {
@@ -1433,7 +1433,7 @@ export async function autoCropWordDocxToQuestions(
         let shortAns = '';
         const inlineAns = (fullQText + '\n' + fullExplText).match(/(?:Đáp\s*(?:án|số)|Kết\s*quả|Chọn)\s*[:\.]?\s*([-+]?\d+(?:[.,\/]\d+)?)/i);
         if (inlineAns) {
-          shortAns = inlineAns[1].replace(',', '.').slice(0, 4);
+          shortAns = inlineAns[1].replace(',', '.').slice(0, 10);
         }
         if (!shortAns) {
           for (const n of numCandidates) {
