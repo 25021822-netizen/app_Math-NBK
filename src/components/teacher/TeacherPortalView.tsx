@@ -144,9 +144,9 @@ export const TeacherPortalView: React.FC<TeacherPortalViewProps> = ({
   const [isSavingAssignment, setIsSavingAssignment] = useState<boolean>(false);
   const [syncingExamId, setSyncingExamId] = useState<string | null>(null);
   const [collapsedRepoGrades, setCollapsedRepoGrades] = useState<Record<10 | 11 | 12, boolean>>({
-    10: false,
-    11: false,
-    12: false,
+    10: true,
+    11: true,
+    12: true,
   });
   const [repoGradeFilter, setRepoGradeFilter] = useState<'all' | 10 | 11 | 12>('all');
   const [repoStatusFilter, setRepoStatusFilter] = useState<'all' | 'assigned' | 'repository'>('all');
@@ -3555,25 +3555,43 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
             {
               grade: 10 as const,
               title: 'Khối 10',
+              shortCode: '10',
               subtitle: 'Chương trình mới GDPT 2018',
-              dotClass: 'bg-emerald-500',
-              activeCardClass: 'border-emerald-500 bg-emerald-50/70',
+              cardSurfaceClass: 'bg-gradient-to-br from-emerald-50 to-teal-50/70 border-emerald-200 hover:border-emerald-400',
+              activeCardClass: 'bg-gradient-to-br from-emerald-50 to-teal-50 border-emerald-500 ring-2 ring-emerald-500/30',
+              badgeBgClass: 'bg-emerald-600 text-white',
+              countTextClass: 'text-emerald-700',
+              sectionBorderClass: 'border-emerald-200',
+              sectionHeaderClass: 'bg-emerald-50/85 hover:bg-emerald-100/75 border-emerald-200/80',
+              sectionCountClass: 'text-emerald-700',
               rawExams: examsList.filter((ex) => Number(ex.grade) === 10),
             },
             {
               grade: 11 as const,
               title: 'Khối 11',
+              shortCode: '11',
               subtitle: 'Chương trình mới GDPT 2018',
-              dotClass: 'bg-amber-500',
-              activeCardClass: 'border-amber-500 bg-amber-50/70',
+              cardSurfaceClass: 'bg-gradient-to-br from-amber-50 to-orange-50/70 border-amber-200 hover:border-amber-400',
+              activeCardClass: 'bg-gradient-to-br from-amber-50 to-orange-50 border-amber-500 ring-2 ring-amber-500/30',
+              badgeBgClass: 'bg-amber-500 text-white',
+              countTextClass: 'text-amber-700',
+              sectionBorderClass: 'border-amber-200',
+              sectionHeaderClass: 'bg-amber-50/85 hover:bg-amber-100/75 border-amber-200/80',
+              sectionCountClass: 'text-amber-700',
               rawExams: examsList.filter((ex) => Number(ex.grade) === 11),
             },
             {
               grade: 12 as const,
               title: 'Khối 12',
+              shortCode: '12',
               subtitle: 'Ôn thi Tốt nghiệp THPT',
-              dotClass: 'bg-blue-600',
-              activeCardClass: 'border-blue-600 bg-blue-50/70',
+              cardSurfaceClass: 'bg-gradient-to-br from-blue-50 to-sky-50/70 border-blue-200 hover:border-blue-400',
+              activeCardClass: 'bg-gradient-to-br from-blue-50 to-sky-50 border-blue-600 ring-2 ring-blue-500/30',
+              badgeBgClass: 'bg-blue-600 text-white',
+              countTextClass: 'text-blue-700',
+              sectionBorderClass: 'border-blue-200',
+              sectionHeaderClass: 'bg-blue-50/85 hover:bg-blue-100/75 border-blue-200/80',
+              sectionCountClass: 'text-blue-700',
               rawExams: examsList.filter((ex) => Number(ex.grade) !== 10 && Number(ex.grade) !== 11),
             },
           ] as const
@@ -3606,17 +3624,25 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
 
         return (
           <div className="space-y-5 animate-in fade-in">
-            <div className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 space-y-5 shadow-2xs">
+            <div className="bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 space-y-5 shadow-xs">
               {/* Tiêu đề & Nút tạo đề */}
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-100">
-                <div>
-                  <h3 className="font-extrabold text-base sm:text-lg text-slate-900 flex items-center gap-2">
-                    <Layers size={19} className="text-blue-600 shrink-0" />
-                    <span>Tổng Hợp Kho Đề Thi Theo Khối</span>
-                  </h3>
-                  <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-                    Tổng cộng {examsList.length} đề thi · {totalAssignedAll} đề đã giao lớp · {totalRepoOnlyAll} đề lưu kho
-                  </p>
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-2xl bg-gradient-to-br from-blue-600 to-indigo-600 text-white flex items-center justify-center shadow-xs shrink-0">
+                    <Layers size={20} />
+                  </div>
+                  <div>
+                    <h3 className="font-extrabold text-base sm:text-lg text-slate-900">
+                      Tổng Hợp Kho Đề Thi Theo Khối
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-0.5 tabular-nums flex flex-wrap items-center gap-x-2">
+                      <span>Tổng <strong className="text-slate-800">{examsList.length}</strong> đề thi</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="text-indigo-700 font-semibold">{totalAssignedAll} đã giao lớp</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="text-purple-700 font-semibold">{totalRepoOnlyAll} lưu trong kho</span>
+                    </p>
+                  </div>
                 </div>
                 <button
                   type="button"
@@ -3629,33 +3655,35 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                     }
                     setCreationMode('manual');
                   }}
-                  className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-2xs transition-colors self-start sm:self-auto whitespace-nowrap shrink-0 cursor-pointer"
+                  className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs transition-all self-start sm:self-auto whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <Plus size={15} />
                   <span>Tạo Đề Thi Mới</span>
                 </button>
               </div>
 
-              {/* Thẻ tóm tắt & lọc nhanh theo từng khối */}
+              {/* Thẻ tóm tắt & lọc nhanh theo từng khối (bấm thẻ chỉ lọc khối, không tự bung đề) */}
               <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
                 <button
                   type="button"
                   onClick={() => setRepoGradeFilter('all')}
-                  className={`text-left p-3.5 rounded-xl border transition-all cursor-pointer ${
+                  className={`text-left p-3.5 rounded-2xl border transition-all cursor-pointer ${
                     repoGradeFilter === 'all'
-                      ? 'border-slate-900 bg-slate-50'
-                      : 'border-slate-200 bg-white hover:border-slate-300'
+                      ? 'bg-gradient-to-br from-indigo-50 to-blue-50 border-indigo-500 ring-2 ring-indigo-500/25'
+                      : 'bg-gradient-to-br from-slate-50 to-indigo-50/40 border-slate-200 hover:border-indigo-300'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-slate-600">Tất cả khối</span>
-                    <span className="w-2 h-2 rounded-full bg-slate-800 shrink-0" />
+                    <span className="text-xs font-extrabold text-indigo-950">Tất cả khối</span>
+                    <span className="w-6 h-6 rounded-lg bg-indigo-600 text-white font-black text-[11px] flex items-center justify-center shrink-0">
+                      All
+                    </span>
                   </div>
                   <div className="mt-1.5 flex items-baseline gap-1.5 tabular-nums">
-                    <span className="text-2xl font-extrabold text-slate-900">{examsList.length}</span>
-                    <span className="text-xs font-medium text-slate-500">đề thi</span>
+                    <span className="text-2xl font-black text-indigo-700">{examsList.length}</span>
+                    <span className="text-xs font-semibold text-indigo-900/70">đề thi</span>
                   </div>
-                  <div className="text-[11px] text-slate-500 mt-1 tabular-nums">
+                  <div className="text-[11px] text-slate-600 mt-1 tabular-nums">
                     {totalAssignedAll} đã giao · {totalRepoOnlyAll} lưu kho
                   </div>
                 </button>
@@ -3670,21 +3698,22 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                       type="button"
                       onClick={() => {
                         setRepoGradeFilter(isActive ? 'all' : g.grade);
-                        setCollapsedRepoGrades((prev) => ({ ...prev, [g.grade]: false }));
                       }}
-                      className={`text-left p-3.5 rounded-xl border transition-all cursor-pointer ${
-                        isActive ? g.activeCardClass : 'border-slate-200 bg-white hover:border-slate-300'
+                      className={`text-left p-3.5 rounded-2xl border transition-all cursor-pointer ${
+                        isActive ? g.activeCardClass : g.cardSurfaceClass
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-bold text-slate-800">{g.title}</span>
-                        <span className={`w-2 h-2 rounded-full ${g.dotClass} shrink-0`} />
+                        <span className="text-xs font-extrabold text-slate-900">{g.title}</span>
+                        <span className={`w-6 h-6 rounded-lg font-black text-xs flex items-center justify-center shrink-0 ${g.badgeBgClass}`}>
+                          {g.shortCode}
+                        </span>
                       </div>
                       <div className="mt-1.5 flex items-baseline gap-1.5 tabular-nums">
-                        <span className="text-2xl font-extrabold text-slate-900">{g.rawExams.length}</span>
-                        <span className="text-xs font-medium text-slate-500">đề thi</span>
+                        <span className={`text-2xl font-black ${g.countTextClass}`}>{g.rawExams.length}</span>
+                        <span className="text-xs font-semibold text-slate-600">đề thi</span>
                       </div>
-                      <div className="text-[11px] text-slate-500 mt-1 tabular-nums">
+                      <div className="text-[11px] text-slate-600 mt-1 tabular-nums">
                         {assignedCnt} đã giao · {repoCnt} lưu kho
                       </div>
                     </button>
@@ -3695,7 +3724,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
               {/* Thanh tìm kiếm & bộ lọc trạng thái */}
               <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
                 <div className="relative flex-1 max-w-md">
-                  <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                  <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-blue-500 pointer-events-none" />
                   <input
                     type="text"
                     value={repoSearchQuery}
@@ -3716,7 +3745,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                 </div>
 
                 <div className="flex items-center gap-2 flex-wrap">
-                  <div className="inline-flex rounded-xl border border-slate-200 bg-slate-50 p-0.5 text-xs">
+                  <div className="inline-flex rounded-xl border border-slate-200 bg-slate-100/80 p-0.5 text-xs">
                     {(
                       [
                         { id: 'all', label: 'Tất cả' },
@@ -3730,7 +3759,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                         onClick={() => setRepoStatusFilter(st.id)}
                         className={`px-3 py-1.5 rounded-lg font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                           repoStatusFilter === st.id
-                            ? 'bg-white text-slate-900 shadow-2xs border border-slate-200/70'
+                            ? 'bg-blue-600 text-white shadow-2xs'
                             : 'text-slate-600 hover:text-slate-900'
                         }`}
                       >
@@ -3749,7 +3778,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                         12: nextCollapsed,
                       });
                     }}
-                    className="h-9 px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                    className="h-9 px-3 rounded-xl border border-indigo-200 bg-indigo-50/70 hover:bg-indigo-100 text-indigo-700 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
                   >
                     {allCollapsed ? <ChevronsUpDown size={14} /> : <ChevronsDownUp size={14} />}
                     <span>{allCollapsed ? 'Mở tất cả' : 'Thu gọn'}</span>
@@ -3757,14 +3786,14 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                 </div>
               </div>
 
-              {/* Danh sách đề thi từng khối */}
-              <div className="space-y-4">
+              {/* Danh sách đề thi từng khối (mặc định thu gọn, chỉ mở khi người dùng bấm vào khối) */}
+              <div className="space-y-3.5">
                 {visibleGroups.map((section) => {
-                  const isCollapsed = collapsedRepoGrades[section.grade] && !normalizedQuery && repoGradeFilter === 'all';
+                  const isCollapsed = collapsedRepoGrades[section.grade] && !normalizedQuery;
                   return (
                     <div
                       key={section.grade}
-                      className="rounded-2xl border border-slate-200 bg-white overflow-hidden"
+                      className={`rounded-2xl border ${section.sectionBorderClass} bg-white overflow-hidden shadow-2xs`}
                     >
                       {/* Header Khối */}
                       <div
@@ -3774,50 +3803,59 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                             [section.grade]: !prev[section.grade],
                           }))
                         }
-                        className="px-4 sm:px-5 py-3 bg-slate-50/90 hover:bg-slate-100/80 border-b border-slate-200/80 flex items-center justify-between gap-3 cursor-pointer select-none transition-colors"
+                        className={`px-4 sm:px-5 py-3.5 ${section.sectionHeaderClass} ${isCollapsed ? '' : 'border-b'} flex items-center justify-between gap-3 cursor-pointer select-none transition-colors`}
                       >
                         <div className="flex items-center gap-2.5 min-w-0">
-                          <span className="text-slate-500 shrink-0">
-                            {isCollapsed ? <ChevronRight size={17} /> : <ChevronDown size={17} />}
+                          <span className={`${section.sectionCountClass} shrink-0`}>
+                            {isCollapsed ? <ChevronRight size={18} /> : <ChevronDown size={18} />}
                           </span>
-                          <span className={`w-2.5 h-2.5 rounded-full ${section.dotClass} shrink-0`} />
+                          <span className={`w-7 h-7 rounded-lg font-black text-xs flex items-center justify-center shrink-0 shadow-2xs ${section.badgeBgClass}`}>
+                            {section.shortCode}
+                          </span>
                           <h4 className="font-extrabold text-sm sm:text-base text-slate-900 whitespace-nowrap">
                             {section.title}
                           </h4>
-                          <span className="text-xs font-semibold text-slate-500 tabular-nums whitespace-nowrap">
+                          <span className={`text-xs font-bold tabular-nums whitespace-nowrap ${section.sectionCountClass}`}>
                             · {section.filteredExams.length}
-                            {section.filteredExams.length !== section.rawExams.length ? `/${section.rawExams.length}` : ''} đề
+                            {section.filteredExams.length !== section.rawExams.length ? `/${section.rawExams.length}` : ''} đề thi
                           </span>
-                          <span className="hidden sm:inline text-xs text-slate-400 truncate">
+                          <span className="hidden md:inline text-xs text-slate-500 truncate">
                             — {section.subtitle}
                           </span>
                         </div>
 
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            if (editingExamMeta) {
-                              setEditingExamMeta(null);
-                              setManualTitle('');
-                              setManualQuestions([]);
-                              setManualValidationErrors([]);
-                            }
-                            setManualGrade(section.grade);
-                            setAiGrade(section.grade);
-                            setCreationMode('manual');
-                          }}
-                          className="px-3 py-1.5 rounded-lg bg-white hover:bg-blue-50 hover:text-blue-700 hover:border-blue-300 text-slate-700 border border-slate-200 font-semibold text-xs flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                          title={`Tạo đề thi mới cho ${section.title}`}
-                        >
-                          <Plus size={13} className="text-blue-600" />
-                          <span>Tạo đề {section.title}</span>
-                        </button>
+                        <div className="flex items-center gap-2 shrink-0">
+                          {isCollapsed && (
+                            <span className="hidden sm:inline text-[11px] font-medium text-slate-500">
+                              Nhấn để xem danh sách
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (editingExamMeta) {
+                                setEditingExamMeta(null);
+                                setManualTitle('');
+                                setManualQuestions([]);
+                                setManualValidationErrors([]);
+                              }
+                              setManualGrade(section.grade);
+                              setAiGrade(section.grade);
+                              setCreationMode('manual');
+                            }}
+                            className="px-3 py-1.5 rounded-lg bg-white hover:bg-blue-50 hover:text-blue-700 hover:border-blue-300 text-slate-700 border border-slate-200 font-semibold text-xs flex items-center gap-1 shadow-2xs transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                            title={`Tạo đề thi mới cho ${section.title}`}
+                          >
+                            <Plus size={13} className="text-blue-600" />
+                            <span>Tạo đề {section.title}</span>
+                          </button>
+                        </div>
                       </div>
 
                       {!isCollapsed && (
                         section.filteredExams.length === 0 ? (
-                          <div className="py-8 px-4 text-center text-xs text-slate-500 space-y-2">
+                          <div className="py-8 px-4 text-center text-xs text-slate-500 space-y-2 bg-slate-50/40">
                             <p>
                               {section.rawExams.length === 0
                                 ? `Chưa có đề thi ${section.title} nào trong kho.`
@@ -3831,7 +3869,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                                   setAiGrade(section.grade);
                                   setCreationMode('manual');
                                 }}
-                                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-blue-50 text-slate-700 hover:text-blue-700 font-semibold text-xs transition-colors cursor-pointer"
+                                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 font-semibold text-xs transition-colors cursor-pointer"
                               >
                                 <Plus size={13} />
                                 <span>Soạn đề {section.title} ngay</span>
@@ -3851,7 +3889,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                               return (
                                 <div
                                   key={exam.id}
-                                  className="px-4 sm:px-5 py-4 hover:bg-slate-50/70 transition-colors flex flex-col xl:flex-row xl:items-center justify-between gap-4"
+                                  className="px-4 sm:px-5 py-4 hover:bg-blue-50/30 transition-colors flex flex-col xl:flex-row xl:items-center justify-between gap-4"
                                 >
                                   {/* Thông tin đề thi */}
                                   <div className="space-y-1.5 flex-1 min-w-0">
@@ -3860,7 +3898,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                                         {exam.title}
                                       </h5>
                                       {assigned ? (
-                                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200/80 px-2 py-0.5 rounded-md whitespace-nowrap">
+                                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded-md whitespace-nowrap">
                                           <Users size={11} />
                                           <span>
                                             Đã giao {exam.targetClassIds?.length || 0} lớp
@@ -3868,22 +3906,22 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                                           </span>
                                         </span>
                                       ) : (
-                                        <span className="inline-flex items-center text-[11px] font-medium text-slate-600 bg-slate-100 px-2 py-0.5 rounded-md whitespace-nowrap">
+                                        <span className="inline-flex items-center text-[11px] font-semibold text-purple-700 bg-purple-50 border border-purple-200 px-2 py-0.5 rounded-md whitespace-nowrap">
                                           Lưu trong kho
                                         </span>
                                       )}
                                     </div>
 
                                     <div className="flex items-center gap-x-2.5 gap-y-1 text-xs text-slate-500 flex-wrap tabular-nums">
-                                      <span className="font-semibold text-slate-700">{exam.questions.length} câu</span>
+                                      <span className="font-semibold text-blue-700">{exam.questions.length} câu</span>
                                       <span aria-hidden="true">·</span>
                                       <span>{exam.durationMinutes} phút</span>
                                       <span aria-hidden="true">·</span>
-                                      <span>{exam.totalPoints} điểm</span>
+                                      <span className="font-semibold text-emerald-700">{exam.totalPoints} điểm</span>
                                       {exam.maxAttempts && exam.maxAttempts > 0 && (
                                         <>
                                           <span aria-hidden="true">·</span>
-                                          <span>Tối đa {exam.maxAttempts} lượt</span>
+                                          <span className="text-amber-700 font-medium">Tối đa {exam.maxAttempts} lượt</span>
                                         </>
                                       )}
                                       {exam.year && (
@@ -3905,7 +3943,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                                         {(
                                           [
                                             { mode: 'immediate', label: 'Biết ngay', activeCls: 'bg-emerald-600 text-white' },
-                                            { mode: 'after_close', label: 'Biết sau', activeCls: 'bg-amber-600 text-white' },
+                                            { mode: 'after_close', label: 'Biết sau', activeCls: 'bg-amber-500 text-white' },
                                             { mode: 'hidden', label: 'Ẩn điểm', activeCls: 'bg-rose-600 text-white' },
                                           ] as const
                                         ).map((opt) => {
@@ -3949,7 +3987,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                                     </div>
                                   </div>
 
-                                  {/* Nhóm nút thao tác */}
+                                  {/* Nhóm nút thao tác có màu phân biệt rõ ràng */}
                                   <div className="flex items-center gap-1.5 shrink-0 flex-wrap xl:justify-end">
                                     {needsImageSync && onPublishExam && (
                                       <button
@@ -3983,7 +4021,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                                     <button
                                       type="button"
                                       onClick={() => handleOpenAssignModal(exam)}
-                                      className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                                      className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs flex items-center gap-1.5 shadow-2xs whitespace-nowrap shrink-0 transition-colors cursor-pointer"
                                       title="Giao đề thi này cho các nhóm lớp học"
                                     >
                                       <Users size={13} />
@@ -3993,10 +4031,10 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                                     <button
                                       type="button"
                                       onClick={() => handleOpenEditExamModal(exam)}
-                                      className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 font-semibold text-xs flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                                      className="px-2.5 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-semibold text-xs flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
                                       title="Sửa thông tin đề, nội dung câu hỏi và chỉnh sửa đáp án"
                                     >
-                                      <Edit2 size={13} className="text-indigo-600" />
+                                      <Edit2 size={13} />
                                       <span>Sửa đề</span>
                                     </button>
 
@@ -4004,10 +4042,10 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                                       <button
                                         type="button"
                                         onClick={() => onPreviewExam(exam)}
-                                        className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 font-semibold text-xs flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                                        className="px-2.5 py-1.5 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 font-semibold text-xs flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
                                         title="Xem thử đề thi như góc nhìn học sinh"
                                       >
-                                        <Eye size={13} className="text-slate-600" />
+                                        <Eye size={13} />
                                         <span>Xem thử</span>
                                       </button>
                                     )}
@@ -4016,10 +4054,10 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                                       <button
                                         type="button"
                                         onClick={() => onReviewExamInNotes(exam)}
-                                        className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-emerald-50 text-slate-700 hover:text-emerald-700 border border-slate-200 hover:border-emerald-200 font-semibold text-xs flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                                        className="px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 font-semibold text-xs flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
                                         title="Chuyển toàn bộ câu hỏi của đề sang Ghi Chú để viết tay chữa đề"
                                       >
-                                        <PenTool size={13} className="text-emerald-600" />
+                                        <PenTool size={13} />
                                         <span>Chữa đề</span>
                                       </button>
                                     )}
@@ -4030,17 +4068,17 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                                         setExamToShuffle(exam);
                                         setShuffleCount(4);
                                       }}
-                                      className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-violet-50 text-slate-700 hover:text-violet-700 border border-slate-200 hover:border-violet-200 font-semibold text-xs flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                                      className="px-2.5 py-1.5 rounded-lg bg-violet-50 hover:bg-violet-100 text-violet-700 border border-violet-200 font-semibold text-xs flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
                                       title="Nhân bản và xáo trộn thứ tự câu hỏi/đáp án thành nhiều mã đề (101, 102...)"
                                     >
-                                      <Shuffle size={13} className="text-violet-600" />
+                                      <Shuffle size={13} />
                                       <span>Trộn mã</span>
                                     </button>
 
                                     <button
                                       type="button"
                                       onClick={() => setExamToDelete(exam)}
-                                      className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-rose-50 text-slate-500 hover:text-rose-600 border border-slate-200 hover:border-rose-200 font-semibold text-xs flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                                      className="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 font-semibold text-xs flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
                                       title="Xóa đề thi này và toàn bộ dữ liệu liên quan"
                                     >
                                       <Trash2 size={13} />
