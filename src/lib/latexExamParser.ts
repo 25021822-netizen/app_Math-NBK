@@ -5,6 +5,7 @@
  */
 
 import { Question } from '../types/math';
+import { extractMcqOptionsFromText, extractTfStatementsFromText } from './questionTextExtractor';
 
 // Chỉ gỡ cặp ngoặc nhọn bọc ngoài khi toàn bộ chuỗi nằm trọn trong đúng 1 cặp { ... } dư thừa
 export function unwrapBalancedOuterBraces(input: string): string {
@@ -745,13 +746,18 @@ export function parseExamFromLatexOrText(
     const hasChoiceTF = questionBody.includes('\\choiceTF') || questionBody.includes('\\TrueTF') || questionBody.includes('\\FalseTF');
     const hasChoice = /\\choice(?![a-zA-Z])/.test(questionBody) && !hasChoiceTF;
     const hasTasks = /\\begin\{tasks\}/i.test(questionBody);
+    const quickMcqExtract = !hasChoice && !hasTasks ? extractMcqOptionsFromText(questionBody) : null;
+    const quickTfExtract = !hasChoiceTF ? extractTfStatementsFromText(questionBody) : null;
     const hasSubABCD =
-      /(?:^|\n|\s{2,}|\t)\s*(?:\\textbf\{|{\\bf\s+|\*\*|<b>|\\item\s*(?:\[[^\]]*\]\s*)?)?\s*(?:[a-d]\s*[\)\.\:\-\/]|\\?[a-d]\s*[\)]|\([a-d]\)|\[[a-d]\])/i.test(questionBody) ||
+      (quickTfExtract ? quickTfExtract.items.length >= 3 : false) ||
+      /(?:^|\n|\s{2,}|\t)\s*(?:\\textbf\{|{\\bf\s+|\*\*|<b>|\\item\s*(?:\[[^\]]*\]\s*)?)?\s*(?:[a-d]\s*[\)\.\:\-\/]|\\?[a-d]\s*[\)]|\([a-d]\)|\[[a-d]\])/.test(questionBody) ||
       questionBody.includes('(Đúng)') ||
       questionBody.includes('(Sai)') ||
       questionBody.includes('[Đúng]') ||
       questionBody.includes('[Sai]');
-    const hasMcqABCD = /(?:^|\s{2,}|\n|\t)\s*(?:\\textbf\{|{\\bf\s+|\*\*|\*|<b>|\\item\s*(?:\[[^\]]*\]\s*)?)?\s*(?:[A-D]\s*[\.\:\-\/\)]|\([A-D]\)|\[[A-D]\])/i.test(questionBody);
+    const hasMcqABCD =
+      (quickMcqExtract ? quickMcqExtract.options.length >= 3 : false) ||
+      /(?:^|\s{2,}|\n|\t)\s*(?:\\textbf\{|{\\bf\s+|\*\*|\*|<b>|\\item\s*(?:\[[^\]]*\]\s*)?)?\s*(?:[A-D]\s*[\.\:\-\/\)]|\([A-D]\)|\[[A-D]\])/.test(questionBody);
     const hasShortAns =
       questionBody.includes('\\shortans') ||
       /(?:Đáp án|Đáp số|Kết quả|=)\s*[:\.]?\s*[-+]?\d+/i.test(questionBody);
@@ -845,22 +851,43 @@ export function parseExamFromLatexOrText(
           }
         }
       } else {
-        // Tách A. B. C. D. thông minh (hỗ trợ \textbf{A.}, **A.**, (A), [A], A., A/, A-...)
-        const optSplitRegex = /(?=(?:^|\n|\s{2,}|\t)\s*(?:\\textbf\{|{\\bf\s+|\*\*|\*|<b>|\\item\s*(?:\[[^\]]*\]\s*)?)?\s*(?:[A-D]\s*[\.\:\-\/\)]|\([A-D]\)|\[[A-D]\]))/i;
-        const parts = questionBody.split(optSplitRegex);
-        if (parts.length >= 2) {
-          prompt = parts[0];
-          for (let i = 1; i < parts.length; i++) {
-            const p = parts[i].trim();
-            const optMatch = p.match(/^(?:\\textbf\{|{\\bf\s+|\*\*|\*|<b>|\\item\s*(?:\[[^\]]*\]\s*)?)?\s*(?:([A-D])\s*[\.\:\-\/\)]|\(([A-D])\)|\[([A-D])\])\s*\}?\s*([\s\S]*)$/i);
-            if (optMatch) {
-              const key = (optMatch[1] || optMatch[2] || optMatch[3]).toUpperCase();
-              const { clean, isTrue } = cleanOptText(optMatch[4] || '');
-              if (key === 'A') { optA = clean; if (isTrue) correct = 'A'; }
-              else if (key === 'B') { optB = clean; if (isTrue) correct = 'B'; }
-              else if (key === 'C') { optC = clean; if (isTrue) correct = 'C'; }
-              else if (key === 'D') { optD = clean; if (isTrue) correct = 'D'; }
+        // Tách A. B. C. D. thông minh (ưu tiên bộ tách chuỗi có thứ tự A->B->C->D, dự phòng regex LaTeX/HTML)
+        if (quickMcqExtract && quickMcqExtract.options.length >= 3 && !/\\textbf\{|\\bf\b|<b>|\\item/i.test(questionBody)) {
+          prompt = quickMcqExtract.prompt;
+          for (const opt of quickMcqExtract.options) {
+            const { clean, isTrue } = cleanOptText(opt.text);
+            if (opt.key === 'A') { optA = clean; if (isTrue) correct = 'A'; }
+            else if (opt.key === 'B') { optB = clean; if (isTrue) correct = 'B'; }
+            else if (opt.key === 'C') { optC = clean; if (isTrue) correct = 'C'; }
+            else if (opt.key === 'D') { optD = clean; if (isTrue) correct = 'D'; }
+          }
+        }
+        if (!optA || !optB) {
+          const optSplitRegex = /(?=(?:^|\n|\s{2,}|\t)\s*(?:\\textbf\{|{\\bf\s+|\*\*|\*|<b>|\\item\s*(?:\[[^\]]*\]\s*)?)?\s*(?:[A-D]\s*[\.\:\-\/\)]|\([A-D]\)|\[[A-D]\]))/;
+          const parts = questionBody.split(optSplitRegex);
+          if (parts.length >= 2) {
+            prompt = parts[0];
+            for (let i = 1; i < parts.length; i++) {
+              const p = parts[i].trim();
+              const optMatch = p.match(/^(?:\\textbf\{|{\\bf\s+|\*\*|\*|<b>|\\item\s*(?:\[[^\]]*\]\s*)?)?\s*(?:([A-D])\s*[\.\:\-\/\)]|\(([A-D])\)|\[([A-D])\])\s*\}?\s*([\s\S]*)$/);
+              if (optMatch) {
+                const key = (optMatch[1] || optMatch[2] || optMatch[3]).toUpperCase();
+                const { clean, isTrue } = cleanOptText(optMatch[4] || '');
+                if (key === 'A') { optA = clean; if (isTrue) correct = 'A'; }
+                else if (key === 'B') { optB = clean; if (isTrue) correct = 'B'; }
+                else if (key === 'C') { optC = clean; if (isTrue) correct = 'C'; }
+                else if (key === 'D') { optD = clean; if (isTrue) correct = 'D'; }
+              }
             }
+          }
+        }
+        if ((!optA || !optB) && quickMcqExtract && quickMcqExtract.options.length >= 2) {
+          prompt = prompt || quickMcqExtract.prompt;
+          for (const opt of quickMcqExtract.options) {
+            if (opt.key === 'A' && !optA) optA = opt.text;
+            if (opt.key === 'B' && !optB) optB = opt.text;
+            if (opt.key === 'C' && !optC) optC = opt.text;
+            if (opt.key === 'D' && !optD) optD = opt.text;
           }
         }
       }
@@ -930,44 +957,60 @@ export function parseExamFromLatexOrText(
           });
         });
       } else {
-        // Tách chính xác các ý a), b), c), d) hỗ trợ \textbf{a)}, **a)**, \item a), a., a)...
-        const tfSplitRegex = /(?=(?:^|\n|\s{2,}|\t)\s*(?:\\textbf\{|{\\bf\s+|\*\*|<b>|\\item\s*(?:\[[^\]]*\]\s*)?)?\s*(?:[a-d]\s*[\)\.\:\-\/]|\\?[a-d]\s*[\)]|\([a-d]\)|\[[a-d]\]))/i;
-        const chunks = questionBody.split(tfSplitRegex);
-        if (chunks.length > 1) {
-          prompt = chunks[0];
-          for (let i = 1; i < chunks.length; i++) {
-            const chunk = chunks[i].trim();
-            const chunkMatch = chunk.match(/^(?:\\textbf\{|{\\bf\s+|\*\*|<b>|\\item\s*(?:\[[^\]]*\]\s*)?)?\s*(?:([a-d])\s*[\)\.\:\-\/]|\\?([a-d])\s*[\)]|\(([a-d])\)|\[([a-d])\])\s*\}?\s*([\s\S]*)$/i);
-            if (chunkMatch) {
-              const subKey = (chunkMatch[1] || chunkMatch[2] || chunkMatch[3] || chunkMatch[4]).toLowerCase();
-              let itemText = chunkMatch[5].trim();
-              let isCorrect = true;
+        if (quickTfExtract && quickTfExtract.items.length >= 3 && !/\\textbf\{|\\bf\b|<b>|\\item/i.test(questionBody)) {
+          prompt = quickTfExtract.prompt;
+          quickTfExtract.items.forEach((it) => {
+            if (it.text) {
+              subItems.push({
+                id: `tf_${it.subKey}_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+                subKey: it.subKey,
+                text: it.text,
+                isCorrect: it.isCorrect !== undefined ? it.isCorrect : true,
+              });
+            }
+          });
+        }
+        if (subItems.length < 3) {
+          subItems.length = 0;
+          // Tách chính xác các ý a), b), c), d) hỗ trợ \textbf{a)}, **a)**, \item a), a., a)...
+          const tfSplitRegex = /(?=(?:^|\n|\s{2,}|\t)\s*(?:\\textbf\{|{\\bf\s+|\*\*|<b>|\\item\s*(?:\[[^\]]*\]\s*)?)?\s*(?:[a-d]\s*[\)\.\:\-\/]|\\?[a-d]\s*[\)]|\([a-d]\)|\[[a-d]\]))/;
+          const chunks = questionBody.split(tfSplitRegex);
+          if (chunks.length > 1) {
+            prompt = chunks[0];
+            for (let i = 1; i < chunks.length; i++) {
+              const chunk = chunks[i].trim();
+              const chunkMatch = chunk.match(/^(?:\\textbf\{|{\\bf\s+|\*\*|<b>|\\item\s*(?:\[[^\]]*\]\s*)?)?\s*(?:([a-d])\s*[\)\.\:\-\/]|\\?([a-d])\s*[\)]|\(([a-d])\)|\[([a-d])\])\s*\}?\s*([\s\S]*)$/);
+              if (chunkMatch) {
+                const subKey = (chunkMatch[1] || chunkMatch[2] || chunkMatch[3] || chunkMatch[4]).toLowerCase();
+                let itemText = chunkMatch[5].trim();
+                let isCorrect = true;
 
-              // Kiểm tra xem ý này có ghi rõ Đúng hoặc Sai không
-              if (
-                /(?:\(|\[)\s*(?:Sai|S|False|F)\s*(?:\)|\])/i.test(itemText) ||
-                itemText.includes('\\False') ||
-                itemText.includes('\\FalseTF') ||
-                itemText.toLowerCase().endsWith('sai')
-              ) {
-                isCorrect = false;
-              }
+                // Kiểm tra xem ý này có ghi rõ Đúng hoặc Sai không
+                if (
+                  /(?:\(|\[)\s*(?:Sai|S|False|F)\s*(?:\)|\])/i.test(itemText) ||
+                  itemText.includes('\\False') ||
+                  itemText.includes('\\FalseTF') ||
+                  itemText.toLowerCase().endsWith('sai')
+                ) {
+                  isCorrect = false;
+                }
 
-              itemText = itemText
-                .replace(/\((?:Đúng|Sai|Đ|S|True|False)\)/gi, '')
-                .replace(/\[(?:Đúng|Sai|Đ|S|True|False)\]/gi, '')
-                .replace(/\\(?:True|False|TrueTF|FalseTF)/g, '')
-                .trim();
+                itemText = itemText
+                  .replace(/\((?:Đúng|Sai|Đ|S|True|False)\)/gi, '')
+                  .replace(/\[(?:Đúng|Sai|Đ|S|True|False)\]/gi, '')
+                  .replace(/\\(?:True|False|TrueTF|FalseTF)/g, '')
+                  .trim();
 
-              itemText = unwrapBalancedOuterBraces(itemText);
+                itemText = unwrapBalancedOuterBraces(itemText);
 
-              if (itemText) {
-                subItems.push({
-                  id: `tf_${subKey}_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-                  subKey: subKey as any,
-                  text: itemText,
-                  isCorrect,
-                });
+                if (itemText) {
+                  subItems.push({
+                    id: `tf_${subKey}_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+                    subKey: subKey as any,
+                    text: itemText,
+                    isCorrect,
+                  });
+                }
               }
             }
           }

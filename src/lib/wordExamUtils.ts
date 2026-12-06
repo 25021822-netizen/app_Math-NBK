@@ -5,6 +5,7 @@ import html2canvas from 'html2canvas';
 import katex from 'katex';
 import { Question, QuestionPart1MCQ, QuestionPart2TrueFalse, QuestionPart3ShortAnswer } from '../types/math';
 import { extractAnswerKeysFromTable, extractExamMetadataFromHeader } from './latexExamParser';
+import { extractStructuredQuestionContent } from './questionTextExtractor';
 
 /**
  * Chuyển đổi một node OMML (<m:oMath> / <m:oMathPara>) từ word/document.xml sang chuỗi LaTeX đọc được
@@ -665,6 +666,7 @@ function replaceMathMlWithKatex(doc: Document): void {
         displayMode,
       });
       const wrapper = doc.createElement('span');
+      wrapper.setAttribute('data-latex', latex);
       wrapper.style.display = displayMode ? 'block' : 'inline-block';
       wrapper.style.verticalAlign = 'middle';
       wrapper.innerHTML = html;
@@ -902,6 +904,15 @@ function getCleanElementText(el: Element): string {
     }
     if (node.nodeType !== Node.ELEMENT_NODE) return '';
     const elem = node as Element;
+    if (elem.hasAttribute('data-latex') || elem.classList?.contains('katex')) {
+      const tex =
+        elem.getAttribute('data-latex') ||
+        elem.querySelector('annotation[encoding="application/x-tex"]')?.textContent ||
+        '';
+      if (tex.trim()) {
+        return ` $${tex.trim()}$ `;
+      }
+    }
     if (elem.classList?.contains('katex-mathml')) return '';
     const tag = elem.tagName.toLowerCase();
     if (tag === 'br') return '\n';
@@ -1104,6 +1115,9 @@ export async function autoCropWordDocxToQuestions(
         pageDiv.innerHTML = extractedText.split('\n').map((line) => `<p>${renderTextLineWithKatex(line)}</p>`).join('');
       }
       docRoot.appendChild(pageDiv);
+      if (pageDiv.querySelector('math')) {
+        replaceMathMlWithKatex(doc);
+      }
       sections = [pageDiv];
     }
 
@@ -1499,6 +1513,8 @@ export async function autoCropWordDocxToQuestions(
       const fullExplText = grp.explanationLines.join('\n').trim();
       const seqNum = idx + 1;
       const finalPart = resolvedParts[idx].part;
+      const parsedContent = extractStructuredQuestionContent(fullQText, finalPart);
+      const extractedStem = parsedContent.prompt;
 
       const numCandidates = [grp.declaredNumber, grp.localPartNumber, seqNum];
 
@@ -1509,18 +1525,26 @@ export async function autoCropWordDocxToQuestions(
           if (tfKey) break;
         }
         const subKeys: Array<'a' | 'b' | 'c' | 'd'> = ['a', 'b', 'c', 'd'];
-        const items = subKeys.map((sk) => ({
-          id: `tf_${sk}_${baseTs}_${idx}`,
-          subKey: sk,
-          text: '',
-          isCorrect: tfKey && tfKey[sk] !== undefined ? tfKey[sk] : sk === 'a' || sk === 'b',
-        }));
+        const items = subKeys.map((sk) => {
+          const parsedIt = parsedContent.items.find((it) => it.subKey === sk);
+          return {
+            id: `tf_${sk}_${baseTs}_${idx}`,
+            subKey: sk,
+            text: parsedIt?.text || '',
+            isCorrect:
+              tfKey && tfKey[sk] !== undefined
+                ? tfKey[sk]
+                : typeof parsedIt?.isCorrect === 'boolean'
+                ? parsedIt.isCorrect
+                : sk === 'a' || sk === 'b',
+          };
+        });
 
         const qObj: QuestionPart2TrueFalse = {
           id: `q_word_${baseTs}_${seqNum}`,
           part: 'part_2_true_false',
           questionNumber: seqNum,
-          prompt: `Câu ${seqNum}. Xét tính đúng/sai của các mệnh đề sau:`,
+          prompt: extractedStem || `Câu ${seqNum}. Xét tính đúng/sai của các mệnh đề sau:`,
           pdfAttachmentUrl: croppedDataUrl || undefined,
           imageAttachment: croppedDataUrl || undefined,
           items,
@@ -1529,10 +1553,12 @@ export async function autoCropWordDocxToQuestions(
         };
         questions.push(qObj);
       } else if (finalPart === 'part_3_short_answer') {
-        let shortAns = '';
-        const inlineAns = (fullQText + '\n' + fullExplText).match(/(?:Đáp\s*(?:án|số)|Kết\s*quả|Chọn)\s*[:\.]?\s*([-+]?\d+(?:[.,\/]\d+)?)/i);
-        if (inlineAns) {
-          shortAns = inlineAns[1].replace(',', '.').slice(0, 10);
+        let shortAns = parsedContent.inlineShortAnswer || '';
+        if (!shortAns) {
+          const inlineAns = (fullQText + '\n' + fullExplText).match(/(?:Đáp\s*(?:án|số)|Kết\s*quả|Chọn)\s*[:\.]?\s*([-+]?\d+(?:[.,\/]\d+)?)/i);
+          if (inlineAns) {
+            shortAns = inlineAns[1].replace(',', '.').slice(0, 10);
+          }
         }
         if (!shortAns) {
           for (const n of numCandidates) {
@@ -1547,7 +1573,7 @@ export async function autoCropWordDocxToQuestions(
           id: `q_word_${baseTs}_${seqNum}`,
           part: 'part_3_short_answer',
           questionNumber: seqNum,
-          prompt: `Câu ${seqNum}. Điền đáp số của bài toán:`,
+          prompt: extractedStem || `Câu ${seqNum}. Điền đáp số của bài toán:`,
           pdfAttachmentUrl: croppedDataUrl || undefined,
           imageAttachment: croppedDataUrl || undefined,
           correctAnswer: shortAns,
@@ -1556,16 +1582,18 @@ export async function autoCropWordDocxToQuestions(
         };
         questions.push(qObj);
       } else {
-        let mcqAns: 'A' | 'B' | 'C' | 'D' = 'A';
-        const inlineAns = (fullQText + '\n' + fullExplText).match(/(?:Đáp\s*án|Chọn|Key)\s*[:\.]?\s*([A-D])\b/i);
-        if (inlineAns) {
-          mcqAns = inlineAns[1].toUpperCase() as 'A' | 'B' | 'C' | 'D';
-        } else {
-          for (const n of numCandidates) {
-            const k = parsedKeys.byPart?.part_1_mcq?.[n] || parsedKeys.mcqAnswers[n];
-            if (k) {
-              mcqAns = k;
-              break;
+        let mcqAns: 'A' | 'B' | 'C' | 'D' = parsedContent.inlineMcqAnswer || 'A';
+        if (!parsedContent.inlineMcqAnswer) {
+          const inlineAns = (fullQText + '\n' + fullExplText).match(/(?:Đáp\s*án|Chọn|Key)\s*[:\.]?\s*([A-D])\b/i);
+          if (inlineAns) {
+            mcqAns = inlineAns[1].toUpperCase() as 'A' | 'B' | 'C' | 'D';
+          } else {
+            for (const n of numCandidates) {
+              const k = parsedKeys.byPart?.part_1_mcq?.[n] || parsedKeys.mcqAnswers[n];
+              if (k) {
+                mcqAns = k;
+                break;
+              }
             }
           }
         }
@@ -1573,15 +1601,13 @@ export async function autoCropWordDocxToQuestions(
           id: `q_word_${baseTs}_${seqNum}`,
           part: 'part_1_mcq',
           questionNumber: seqNum,
-          prompt: `Câu ${seqNum}. Chọn một phương án đúng nhất:`,
+          prompt: extractedStem || `Câu ${seqNum}. Chọn một phương án đúng nhất:`,
           pdfAttachmentUrl: croppedDataUrl || undefined,
           imageAttachment: croppedDataUrl || undefined,
-          options: [
-            { key: 'A', text: '' },
-            { key: 'B', text: '' },
-            { key: 'C', text: '' },
-            { key: 'D', text: '' },
-          ],
+          options: (['A', 'B', 'C', 'D'] as const).map((k) => {
+            const parsedOpt = parsedContent.options.find((o) => o.key === k);
+            return { key: k, text: parsedOpt?.text || '' };
+          }),
           correctAnswer: mcqAns,
           explanation: fullExplText || '',
           points: 0.25,

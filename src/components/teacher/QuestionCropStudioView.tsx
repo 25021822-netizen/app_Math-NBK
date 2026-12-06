@@ -2244,6 +2244,9 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
                                     className="w-full bg-white/70 px-2 py-1 rounded border border-slate-200 text-xs focus:outline-none focus:border-indigo-500 font-mono"
                                     placeholder={opt.imageUrl ? 'Công thức (tùy chọn)...' : `Nhập nội dung ${key}...`}
                                   />
+                                  {opt.text && /[$\\^_=<>]/.test(opt.text) && (
+                                    <LatexLivePreview value={opt.text} className="mt-1" />
+                                  )}
                                 </div>
                               );
                             })}
@@ -2279,7 +2282,7 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
                                         newItems[itemIdx] = { ...newItems[itemIdx], text: e.target.value };
                                         handleUpdateQuestion(q.id, { items: newItems });
                                       }}
-                                      className="w-full bg-transparent text-xs focus:outline-none font-medium text-slate-800"
+                                      className="w-full bg-white/70 px-2 py-1 rounded border border-slate-200 text-xs focus:outline-none focus:border-indigo-500 font-mono text-slate-800"
                                       placeholder={item.imageUrl ? 'Đã cắt ảnh mệnh đề...' : `Nội dung mệnh đề ${item.subKey.toUpperCase()}...`}
                                     />
                                   </div>
@@ -2317,6 +2320,10 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
                                     </button>
                                   </div>
                                 </div>
+
+                                {item.text && /[$\\^_=<>]/.test(item.text) && (
+                                  <LatexLivePreview value={item.text} className="mt-1" />
+                                )}
 
                                 {/* Hiển thị ảnh của ý nếu có */}
                                 {item.imageUrl && (

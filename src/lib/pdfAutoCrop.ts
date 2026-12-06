@@ -1,5 +1,6 @@
 import { Question, QuestionPart1MCQ, QuestionPart2TrueFalse, QuestionPart3ShortAnswer } from '../types/math';
 import { extractAnswerKeysFromTable, extractExamMetadataFromHeader } from './latexExamParser';
+import { cleanQuestionStemPrefix, extractStructuredQuestionContent } from './questionTextExtractor';
 
 export interface PdfAutoCropResult {
   questions: Question[];
@@ -46,6 +47,9 @@ interface RawCroppedQuestion {
   textLines: string[];
   explanationLines: string[];
   presetCorrectAnswer?: string;
+  extractedPrompt?: string;
+  extractedOptions?: Array<{ key: 'A' | 'B' | 'C' | 'D'; text: string }>;
+  extractedItems?: Array<{ subKey: 'a' | 'b' | 'c' | 'd'; text: string; isCorrect?: boolean }>;
 }
 
 const PDF_QUESTION_START_RE =
@@ -843,8 +847,12 @@ function finalizeQuestionsFromRaw(
   const resolved = rawList.map((item) => {
     const fullQText = item.textLines.join('\n');
     const fullExpl = item.explanationLines.join('\n').trim();
-    const hasUpper = hasMcqOptionMarkers(fullQText);
-    const hasLower = hasTrueFalseItemMarkers(fullQText);
+    const hasUpper =
+      hasMcqOptionMarkers(fullQText) ||
+      (item.extractedOptions ? item.extractedOptions.filter((o) => o.text.trim()).length >= 3 : false);
+    const hasLower =
+      hasTrueFalseItemMarkers(fullQText) ||
+      (item.extractedItems ? item.extractedItems.filter((it) => it.text.trim()).length >= 3 : false);
 
     let part = item.part;
     if (hasUpper && !hasLower) {
@@ -933,6 +941,8 @@ function finalizeQuestionsFromRaw(
     const finalPart = entry.part;
 
     const numCandidates = [item.declaredNumber, item.localPartNumber, seqNum];
+    const parsedContent = extractStructuredQuestionContent(fullQText, finalPart);
+    const extractedStem = cleanQuestionStemPrefix(item.extractedPrompt || '') || parsedContent.prompt;
 
     if (finalPart === 'part_2_true_false') {
       let tfKey: Record<string, boolean> | undefined;
@@ -956,21 +966,37 @@ function finalizeQuestionsFromRaw(
         id: `${idPrefix}_${baseTs}_${seqNum}`,
         part: 'part_2_true_false',
         questionNumber: seqNum,
-        prompt: `Câu ${seqNum}. Xét tính đúng/sai của các mệnh đề sau:`,
+        prompt: extractedStem || `Câu ${seqNum}. Xét tính đúng/sai của các mệnh đề sau:`,
         pdfAttachmentUrl: croppedDataUrl || undefined,
         imageAttachment: croppedDataUrl || undefined,
-        items: (['a', 'b', 'c', 'd'] as const).map((sk) => ({
-          id: `tf_${sk}_${baseTs}_${i}`,
-          subKey: sk,
-          text: '',
-          isCorrect: tfKey && tfKey[sk] !== undefined ? tfKey[sk] : sk === 'a' || sk === 'b',
-        })),
+        items: (['a', 'b', 'c', 'd'] as const).map((sk) => {
+          const visionIt = item.extractedItems?.find((it) => it.subKey === sk);
+          const parsedIt = parsedContent.items.find((it) => it.subKey === sk);
+          const itemText = (visionIt?.text || parsedIt?.text || '').trim();
+          const resolvedCorrect =
+            tfKey && tfKey[sk] !== undefined
+              ? tfKey[sk]
+              : typeof visionIt?.isCorrect === 'boolean'
+              ? visionIt.isCorrect
+              : typeof parsedIt?.isCorrect === 'boolean'
+              ? parsedIt.isCorrect
+              : sk === 'a' || sk === 'b';
+          return {
+            id: `tf_${sk}_${baseTs}_${i}`,
+            subKey: sk,
+            text: itemText,
+            isCorrect: resolvedCorrect,
+          };
+        }),
         explanation: fullExpl,
         points: 1.0,
       };
       questions.push(qObj);
     } else if (finalPart === 'part_3_short_answer') {
       let ans = (item.presetCorrectAnswer || '').trim().slice(0, 10);
+      if (!ans && parsedContent.inlineShortAnswer) {
+        ans = parsedContent.inlineShortAnswer;
+      }
       if (!ans) {
         const inlineAns = (fullQText + '\n' + fullExpl).match(/(?:Đáp\s*(?:án|số)|Kết\s*quả)\s*[:\.]?\s*([-+]?\d+(?:[.,\/]\d+)?)/i);
         if (inlineAns) ans = inlineAns[1].replace(',', '.').slice(0, 10);
@@ -988,7 +1014,7 @@ function finalizeQuestionsFromRaw(
         id: `${idPrefix}_${baseTs}_${seqNum}`,
         part: 'part_3_short_answer',
         questionNumber: seqNum,
-        prompt: `Câu ${seqNum}. Điền đáp số của bài toán:`,
+        prompt: extractedStem || `Câu ${seqNum}. Điền đáp số của bài toán:`,
         pdfAttachmentUrl: croppedDataUrl || undefined,
         imageAttachment: croppedDataUrl || undefined,
         correctAnswer: ans,
@@ -1000,6 +1026,8 @@ function finalizeQuestionsFromRaw(
       let mcqAns: 'A' | 'B' | 'C' | 'D' = 'A';
       if (item.presetCorrectAnswer && /^[A-D]$/i.test(item.presetCorrectAnswer.trim())) {
         mcqAns = item.presetCorrectAnswer.trim().toUpperCase() as 'A' | 'B' | 'C' | 'D';
+      } else if (parsedContent.inlineMcqAnswer) {
+        mcqAns = parsedContent.inlineMcqAnswer;
       } else {
         const inlineAns = (fullQText + '\n' + fullExpl).match(/(?:Đáp\s*án|Chọn|Key)\s*[:\.]?\s*([A-D])\b/i);
         if (inlineAns) {
@@ -1019,15 +1047,17 @@ function finalizeQuestionsFromRaw(
         id: `${idPrefix}_${baseTs}_${seqNum}`,
         part: 'part_1_mcq',
         questionNumber: seqNum,
-        prompt: `Câu ${seqNum}. Chọn một phương án đúng nhất:`,
+        prompt: extractedStem || `Câu ${seqNum}. Chọn một phương án đúng nhất:`,
         pdfAttachmentUrl: croppedDataUrl || undefined,
         imageAttachment: croppedDataUrl || undefined,
-        options: [
-          { key: 'A', text: '' },
-          { key: 'B', text: '' },
-          { key: 'C', text: '' },
-          { key: 'D', text: '' },
-        ],
+        options: (['A', 'B', 'C', 'D'] as const).map((k) => {
+          const visionOpt = item.extractedOptions?.find((o) => o.key === k);
+          const parsedOpt = parsedContent.options.find((o) => o.key === k);
+          return {
+            key: k,
+            text: (visionOpt?.text || parsedOpt?.text || '').trim(),
+          };
+        }),
         correctAnswer: mcqAns,
         explanation: fullExpl,
         points: 0.25,
@@ -1702,8 +1732,21 @@ export async function autoCropPageCanvasesWithVision(
         const safeCont = protectBoundariesWithPdfSegments(y0, y1, x0, x1, pageSegs, canvas.height);
         const contSlice = cropCanvasWithTrim(canvas, x0, safeCont.y0, x1, safeCont.y1);
         if (contSlice) {
-          rawQuestions[rawQuestions.length - 1].canvases.push(contSlice);
+          const prevQ = rawQuestions[rawQuestions.length - 1];
+          prevQ.canvases.push(contSlice);
           continuationBottomY = safeCont.y1;
+          if (pageSegs && pageSegs.length > 0) {
+            const contSegs = pageSegs
+              .filter(
+                (s) =>
+                  s.yBottom > safeCont.y0 &&
+                  s.yTop < safeCont.y1 &&
+                  Math.min(x1, s.xMax) - Math.max(x0, s.xMin) > 12 &&
+                  !isHeaderTitleOrSectionBanner(s.text)
+              )
+              .sort((a, c) => a.yTop - c.yTop);
+            for (const cs of contSegs) prevQ.textLines.push(cs.text);
+          }
         }
       }
 
@@ -1922,7 +1965,6 @@ export async function autoCropPageCanvasesWithVision(
           if (secCrop) canvases.push(secCrop);
         }
 
-        if (box.shortSummary) textLines.push(String(box.shortSummary));
         if (pageSegs && pageSegs.length > 0) {
           const matchedSegs = pageSegs
             .filter(
@@ -1932,11 +1974,51 @@ export async function autoCropPageCanvasesWithVision(
                 Math.min(nb.x1, s.xMax) - Math.max(nb.x0, s.xMin) > 12 &&
                 !isHeaderTitleOrSectionBanner(s.text)
             )
-            .sort((a, c) => a.yTop - c.yTop);
+            .sort((a, c) => a.yTop - a.yTop);
           for (const ms of matchedSegs) {
             textLines.push(ms.text);
           }
+          if (matchedSegs.length === 0 && (box.promptText || box.shortSummary)) {
+            textLines.push(String(box.promptText || box.shortSummary));
+          }
+        } else if (box.promptText || box.shortSummary) {
+          textLines.push(String(box.promptText || box.shortSummary));
         }
+
+        const extractedPrompt =
+          typeof box.promptText === 'string' && box.promptText.trim()
+            ? cleanQuestionStemPrefix(box.promptText)
+            : undefined;
+
+        const extractedOptions = Array.isArray(box.mcqOptions)
+          ? box.mcqOptions
+              .map((o: any) => {
+                const k = String(o?.key || '').trim().toUpperCase();
+                if (!['A', 'B', 'C', 'D'].includes(k)) return null;
+                const cleanText = String(o?.text || '')
+                  .replace(/^(?:\(\s*[A-D]\s*\)|[A-D]\s*[\.\:\)])\s*/i, '')
+                  .trim();
+                return { key: k as 'A' | 'B' | 'C' | 'D', text: cleanText };
+              })
+              .filter(Boolean) as Array<{ key: 'A' | 'B' | 'C' | 'D'; text: string }>
+          : undefined;
+
+        const extractedItems = Array.isArray(box.tfStatements)
+          ? box.tfStatements
+              .map((it: any) => {
+                const sk = String(it?.subKey || '').trim().toLowerCase();
+                if (!['a', 'b', 'c', 'd'].includes(sk)) return null;
+                const cleanText = String(it?.text || '')
+                  .replace(/^(?:\(\s*[a-d]\s*\)|[a-d]\s*[\)\.\:])\s*/i, '')
+                  .trim();
+                return {
+                  subKey: sk as 'a' | 'b' | 'c' | 'd',
+                  text: cleanText,
+                  isCorrect: typeof it?.isCorrect === 'boolean' ? it.isCorrect : undefined,
+                };
+              })
+              .filter(Boolean) as Array<{ subKey: 'a' | 'b' | 'c' | 'd'; text: string; isCorrect?: boolean }>
+          : undefined;
 
         if (canvases.length > 0) {
           rawQuestions.push({
@@ -1947,6 +2029,9 @@ export async function autoCropPageCanvasesWithVision(
             textLines,
             explanationLines: box.explanation ? [String(box.explanation)] : [],
             presetCorrectAnswer: box.correctAnswer ? String(box.correctAnswer) : undefined,
+            extractedPrompt,
+            extractedOptions: extractedOptions && extractedOptions.length > 0 ? extractedOptions : undefined,
+            extractedItems: extractedItems && extractedItems.length > 0 ? extractedItems : undefined,
           });
         }
       }

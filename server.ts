@@ -21,6 +21,11 @@ import {
 } from 'firebase/firestore';
 import { parseExamFromLatexOrText } from './src/lib/latexExamParser';
 import { cleanPdfNoiseAndOcr } from './src/lib/ocrNoiseCleaner';
+import {
+  cleanQuestionStemPrefix,
+  extractMcqOptionsFromText,
+  extractTfStatementsFromText,
+} from './src/lib/questionTextExtractor';
 
 const requireFromHere = createRequire(import.meta.url);
 
@@ -855,6 +860,7 @@ Trả về DUY NHẤT chuỗi JSON hợp lệ, không có văn bản giải thí
       model: 'gemini-4-hydrogen',
       contents: contentsPayload,
       config: {
+        thinkingConfig: { thinkingLevel: ThinkingLevel.HIGH },
         responseMimeType: 'application/json',
       },
     });
@@ -863,12 +869,79 @@ Trả về DUY NHẤT chuỗi JSON hợp lệ, không có văn bản giải thí
     const parsedExam = safeParseJsonWithLatex(rawText);
 
     if (parsedExam && Array.isArray(parsedExam.questions) && parsedExam.questions.length > 0) {
+      const baseTs = Date.now();
       parsedExam.questions.forEach((q: any, idx: number) => {
-        if (!q.id) q.id = `q_ai_${idx + 1}_${Date.now()}`;
+        if (!q.id) q.id = `q_ai_${idx + 1}_${baseTs}`;
         q.questionNumber = idx + 1;
-        if (q.part === 'part_1_mcq' && !q.points) q.points = 0.25;
-        if (q.part === 'part_2_true_false' && !q.points) q.points = 1.0;
-        if (q.part === 'part_3_short_answer' && !q.points) q.points = 0.5;
+
+        if (q.part === 'part_1_mcq') {
+          q.points = q.points || 0.25;
+          const rawOpts = Array.isArray(q.options) ? q.options : [];
+          const hasTextInOpts = rawOpts.some((o: any) => String(o?.text || '').trim().length > 0);
+          let extractedFallback: ReturnType<typeof extractMcqOptionsFromText> | null = null;
+          if (!hasTextInOpts && typeof q.prompt === 'string') {
+            extractedFallback = extractMcqOptionsFromText(q.prompt);
+            if (extractedFallback.options.length >= 2 && extractedFallback.prompt) {
+              q.prompt = extractedFallback.prompt;
+            }
+          }
+          q.prompt = cleanQuestionStemPrefix(String(q.prompt || '')) || `Chọn một phương án đúng nhất:`;
+          q.options = (['A', 'B', 'C', 'D'] as const).map((k, optIdx) => {
+            const matched =
+              rawOpts.find((o: any) => String(o?.key || '').trim().toUpperCase().startsWith(k)) ||
+              rawOpts[optIdx];
+            const fb = extractedFallback?.options.find((o) => o.key === k);
+            const rawOptText = String(matched?.text || fb?.text || '')
+              .replace(/^(?:\(\s*[A-D]\s*\)|[A-D]\s*[\.\:\)])\s*/i, '')
+              .trim();
+            return {
+              key: k,
+              text: rawOptText,
+              ...(matched?.latex ? { latex: matched.latex } : {}),
+              ...(matched?.imageUrl ? { imageUrl: matched.imageUrl } : {}),
+            };
+          });
+          const ansUpper = String(q.correctAnswer || extractedFallback?.inlineAnswer || 'A').trim().toUpperCase();
+          q.correctAnswer = (['A', 'B', 'C', 'D'].includes(ansUpper) ? ansUpper : 'A') as 'A' | 'B' | 'C' | 'D';
+        } else if (q.part === 'part_2_true_false') {
+          q.points = q.points || 1.0;
+          const rawItems = Array.isArray(q.items) ? q.items : [];
+          const hasTextInItems = rawItems.some((it: any) => String(it?.text || '').trim().length > 0);
+          let extractedTf: ReturnType<typeof extractTfStatementsFromText> | null = null;
+          if (!hasTextInItems && typeof q.prompt === 'string') {
+            extractedTf = extractTfStatementsFromText(q.prompt);
+            if (extractedTf.items.length >= 2 && extractedTf.prompt) {
+              q.prompt = extractedTf.prompt;
+            }
+          }
+          q.prompt = cleanQuestionStemPrefix(String(q.prompt || '')) || `Xét tính đúng/sai của các mệnh đề sau:`;
+          q.items = (['a', 'b', 'c', 'd'] as const).map((sk, itemIdx) => {
+            const matched =
+              rawItems.find((it: any) => String(it?.subKey || it?.key || '').trim().toLowerCase().startsWith(sk)) ||
+              rawItems[itemIdx];
+            const fb = extractedTf?.items.find((it) => it.subKey === sk);
+            const rawItemText = String(matched?.text || fb?.text || '')
+              .replace(/^(?:\(\s*[a-d]\s*\)|[a-d]\s*[\)\.\:])\s*/i, '')
+              .trim();
+            return {
+              id: matched?.id || `tf_${sk}_${baseTs}_${idx}`,
+              subKey: sk,
+              text: rawItemText,
+              isCorrect:
+                typeof matched?.isCorrect === 'boolean'
+                  ? matched.isCorrect
+                  : typeof fb?.isCorrect === 'boolean'
+                  ? fb.isCorrect
+                  : sk === 'a' || sk === 'b',
+              ...(matched?.latex ? { latex: matched.latex } : {}),
+              ...(matched?.imageUrl ? { imageUrl: matched.imageUrl } : {}),
+            };
+          });
+        } else {
+          q.part = 'part_3_short_answer';
+          q.points = q.points || 0.5;
+          q.prompt = cleanQuestionStemPrefix(String(q.prompt || '')) || `Điền đáp số của bài toán:`;
+        }
       });
 
       const total = parsedExam.questions.reduce((sum: number, q: any) => sum + (q.points || 0), 0);
@@ -980,7 +1053,12 @@ QUY TẮC ĐỊNH VỊ BOUNDING BOX [ymin, xmin, ymax, xmax] (số nguyên 0..10
    - Nếu trong câu có đáp án được tô đỏ, gạch chân, khoanh tròn, bôi đậm hoặc ghi "Chọn B" / "Đáp án: 12": ghi vào "correctAnswer" ("A"/"B"/"C"/"D", "Đ,S,Đ,S" cho Đúng/Sai, hoặc số/phân số cho Trả lời ngắn). Nếu không thấy dấu hiệu đáp án in sẵn, để "".
    - Trong "shortSummary": chép ngắn gọn dòng đầu của câu (gồm chữ "Câu X.") + các ký hiệu phương án nhìn thấy (ví dụ: "Câu 3. Tìm tập xác định... A. B. C. D." hoặc "Câu 1. Cho hàm số... a) b) c) d)" hoặc "Câu 2. Tính tổng... (trả lời ngắn)").
 
-5. TRÀN TRANG & BẢNG ĐÁP ÁN:
+5. TRÍCH XUẤT NỘI DUNG CÂU HỎI, ĐÁP ÁN A/B/C/D VÀ MỆNH ĐỀ a/b/c/d BẰNG CHỮ & LATEX:
+   - "promptText": Chép đầy đủ lời dẫn/đề bài của câu hỏi bằng tiếng Việt UTF-8 chuẩn + công thức toán học bọc trong $...$ (ví dụ: $y = x^3 - 3x$, $\\int_0^1 f(x)dx$, $\\frac{a}{b}$). KHÔNG lặp lại chữ "Câu X." ở đầu và KHÔNG đưa các đáp án A/B/C/D hay mệnh đề a/b/c/d vào "promptText".
+   - "mcqOptions": Nếu câu hỏi thuộc part_1_mcq (optionStyle = "abcd_uppercase"), BẮT BUỘC trích xuất ĐẦY ĐỦ 4 phần tử { key: "A"|"B"|"C"|"D", text: "..." } chứa nội dung từng phương án (công thức bọc trong $...$, KHÔNG kèm nhãn A., B., C., D. ở đầu text). Nếu một phương án chỉ là hình vẽ/đồ thị không có chữ, ghi ngắn gọn "[Hình vẽ phương án A]". Nếu không phải câu trắc nghiệm A-D thì để mảng rỗng [].
+   - "tfStatements": Nếu câu hỏi thuộc part_2_true_false (optionStyle = "abcd_lowercase_tf"), BẮT BUỘC trích xuất ĐẦY ĐỦ 4 phần tử { subKey: "a"|"b"|"c"|"d", text: "...", isCorrect: boolean } chứa nội dung từng mệnh đề đúng/sai (công thức bọc trong $...$, KHÔNG kèm nhãn a), b), c), d) ở đầu text; xác định isCorrect dựa vào dấu hiệu đáp án trên ảnh hoặc giải toán chính xác). Nếu không phải câu Đúng/Sai thì để mảng rỗng [].
+
+6. TRÀN TRANG & BẢNG ĐÁP ÁN:
    - Nếu đầu trang có phần tiếp nối của câu cuối trang trước (trước khi tới Câu đầu tiên của trang này): đặt hasTopContinuation = true, continuationBox = { ymin, xmin, ymax, xmax }, và KHÔNG đưa vùng continuationBox này vào "questions".
    - Nếu trang chứa BẢNG ĐÁP ÁN / HƯỚNG DẪN CHẤM: trích xuất toàn bộ các đáp án vào mảng "answerKeyEntries" (theo từng phần part_1_mcq, part_2_true_false, part_3_short_answer) VÀ chuỗi "rawAnswerKeyText". Nếu cả trang chỉ là bảng đáp án thì đặt isAnswerKeyPage = true và questions = [].${textHintBlock}`;
 
@@ -1076,6 +1154,30 @@ QUY TẮC ĐỊNH VỊ BOUNDING BOX [ymin, xmin, ymax, xmax] (số nguyên 0..10
                       correctAnswer: { type: Type.STRING },
                       explanation: { type: Type.STRING },
                       shortSummary: { type: Type.STRING },
+                      promptText: { type: Type.STRING },
+                      mcqOptions: {
+                        type: Type.ARRAY,
+                        items: {
+                          type: Type.OBJECT,
+                          properties: {
+                            key: { type: Type.STRING, enum: ['A', 'B', 'C', 'D'] },
+                            text: { type: Type.STRING },
+                          },
+                          required: ['key', 'text'],
+                        },
+                      },
+                      tfStatements: {
+                        type: Type.ARRAY,
+                        items: {
+                          type: Type.OBJECT,
+                          properties: {
+                            subKey: { type: Type.STRING, enum: ['a', 'b', 'c', 'd'] },
+                            text: { type: Type.STRING },
+                            isCorrect: { type: Type.BOOLEAN },
+                          },
+                          required: ['subKey', 'text'],
+                        },
+                      },
                     },
                     required: ['questionNumber', 'isValidQuestion', 'optionStyle', 'part', 'ymin', 'xmin', 'ymax', 'xmax'],
                   },
