@@ -49,8 +49,16 @@ interface RawCroppedQuestion {
 }
 
 const PDF_QUESTION_START_RE =
-  /^(?:(?:PHẦN|Phần)\s+[IVX123]+\s*[\.\:\-]?\s*)?(?:[\[\(][^\]\)]{1,45}[\]\)]\s*)?(?:C\s*[â©ª]\s*u|CÂU|B\s*[àµ]\s*i|BÀI|Question)\s+(\d{1,3})(?:\s*[\.\:\)\-–—\/]|\s+(?!(?:và|hoặc|,|đến)\s*(?:câu|bài)?\s*\d)|\s*$)/i;
+  /^(?:(?:PHẦN|Phần)\s+[IVX123]+\s*[\.\:\-]?\s*)?(?:[\[\(][^\]\)]{1,45}[\]\)]\s*)?(?:C\s*[â©ª]\s*u|CÂU|B\s*[àµ]\s*i|BÀI|Question)\s+(\d{1,3})(?=(?:\s*[\.\:\)\/]|(?:\s*[\-–—]\s*(?!\d))|\s+(?!(?:và|hoặc|,|đến|tới)\b)|\s*$))/i;
+const PDF_QUESTION_RANGE_RE =
+  /^(?:C\s*[â©ª]\s*u|CÂU|B\s*[àµ]\s*i|BÀI|Question)\s+\d{1,3}\s*(?:[\-–—]|đến|tới|và|,)\s*(?:câu|bài)?\s*\d{1,3}/i;
 const PDF_ALT_NUM_START_RE = /^(\d{1,2})[\.\)\:\/]\s+(?=[A-ZÀ-Ỹa-zà-ỹ0-9\(\[$])/;
+
+function matchPdfQuestionStart(text: string): RegExpMatchArray | null {
+  const trimmed = (text || '').trim();
+  if (!trimmed || PDF_QUESTION_RANGE_RE.test(trimmed)) return null;
+  return trimmed.match(PDF_QUESTION_START_RE);
+}
 
 function detectPartFromLine(text: string): 'part_1_mcq' | 'part_2_true_false' | 'part_3_short_answer' | null {
   const lower = text.toLowerCase();
@@ -82,22 +90,76 @@ function isNoiseOrBoilerplateLine(text: string): boolean {
   if (/^(?:trang|page)\s+\d+(?:\s*\/\s*\d+)?$/i.test(lower)) return true;
   if (/^[-–—]\s*\d+\s*[-–—]$/.test(lower)) return true;
   if (/^\d{1,2}\s*\/\s*\d{1,2}$/.test(lower)) return true;
-  if (/^[-–—\*\s]{2,}hết[-–—\*\s]{2,}$/i.test(lower)) return true;
+  if (/^[-–—\*\s_]{2,}(?:hết|het)[-–—\*\s_]{0,}$/i.test(lower) || /^hết\.?$/i.test(lower)) return true;
   if (
     lower.includes('thí sinh không được sử dụng tài liệu') ||
     lower.includes('cán bộ coi thi không giải thích') ||
+    lower.includes('giám thị không giải thích') ||
     lower.includes('thí sinh trả lời từ câu') ||
     lower.includes('mỗi câu hỏi thí sinh chỉ chọn') ||
-    lower.includes('trong mỗi ý a), b), c), d)')
+    lower.includes('trong mỗi ý a), b), c), d)') ||
+    lower.includes('thí sinh chọn đúng hoặc sai') ||
+    lower.includes('mỗi ý đúng được') ||
+    lower.includes('tô vào phiếu trả lời')
   ) {
     return true;
   }
   return false;
 }
 
+function isHeaderTitleOrSectionBanner(text: string): boolean {
+  const trimmed = (text || '').trim();
+  if (!trimmed) return true;
+  if (isNoiseOrBoilerplateLine(trimmed)) return true;
+
+  // Nếu là dòng mở đầu câu hỏi thực sự ("Câu 1. Cho hàm số...") thì KHÔNG coi là tiêu đề
+  if (matchPdfQuestionStart(trimmed)) return false;
+
+  const lower = trimmed.toLowerCase();
+  // Nếu chứa dấu hỏi hoặc phương án trả lời thực sự (ngoài dòng quy chế đã lọc ở trên) -> câu hỏi
+  if (trimmed.includes('?') || hasMcqOptionMarkers(trimmed) || hasTrueFalseItemMarkers(trimmed)) {
+    return false;
+  }
+
+  if (detectPartFromLine(trimmed) !== null) return true;
+
+  if (trimmed.length <= 220) {
+    if (
+      /^(?:\d{1,2}[\.\)]\s*)?(?:sở\s+(?:giáo\s+dục|gd\s*(?:&|và)\s*đào\s+tạo|gdđt)|bộ\s+giáo\s+dục|ubnd\s+|phòng\s+(?:giáo\s+dục|gd)|trường\s+(?:thpt|thcs|chuyên|liên\s+cấp)|cụm\s+(?:trường|thpt))/i.test(
+        lower
+      )
+    ) {
+      return true;
+    }
+    if (
+      /^(?:đề\s+(?:thi|kiểm\s+tra|khảo\s+sát|tham\s+khảo|minh\s+họa|chính\s+thức|ôn\s+tập)|kỳ\s+thi|kiểm\s+tra\s+(?:giữa|cuối|định\s+kỳ|học\s+kỳ)|thi\s+thử\s+tốt\s+nghiệp)/i.test(
+        lower
+      )
+    ) {
+      return true;
+    }
+    if (
+      /^(?:năm\s+học\s+\d{4}|môn\s*[:\s]*toán|thời\s+gian\s+làm\s+bài|họ\s*(?:và\s*)?tên\s*(?:thí\s+sinh|học\s+sinh)?|số\s+báo\s+danh|sbd\s*[:\.]|mã\s+đề(?:\s+thi)?\s*[:\s\d]*|lớp\s*[:\.]|đề\s+(?:thi\s+)?gồm\s+có\s+\d+\s+trang|cộng\s+hòa\s+xã\s+hội|độc\s+lập\s*-\s*tự\s+do)/i.test(
+        lower
+      )
+    ) {
+      return true;
+    }
+    if (
+      /^(?:câu\s+trắc\s+nghiệm\s+(?:nhiều\s+phương\s+án|đúng\s*\/?\s*sai|trả\s+lời\s+ngắn)|trắc\s+nghiệm\s+(?:nhiều\s+phương\s+án|đúng\s*\/?\s*sai|trả\s+lời\s+ngắn)|tự\s+luận|trắc\s+nghiệm\s+khách\s+quan)\b/i.test(
+        lower
+      )
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 function isPageEdgeFooterOrHeader(seg: PdfTextSegment, pageHeight: number): boolean {
   const t = seg.text.trim();
-  if (PDF_QUESTION_START_RE.test(t) || detectPartFromLine(t) || isAnswerSectionLine(t)) return false;
+  if (matchPdfQuestionStart(t) || detectPartFromLine(t) || isAnswerSectionLine(t)) return false;
   if (seg.yTop > pageHeight * 0.92 && (/^(?:trang|page|\d+|mã\s*đề)/i.test(t) || t.length < 35)) {
     return true;
   }
@@ -572,7 +634,7 @@ function findConnectedDiagramBottom(
 
 function isOptionOnlySegment(text: string): boolean {
   const t = text.trim();
-  return /^(?:[A-D]\s*[\.\:\)]|[a-d]\s*[\)\.])\s+/i.test(t) && !PDF_QUESTION_START_RE.test(t);
+  return /^(?:[A-D]\s*[\.\:\)]|[a-d]\s*[\)\.])\s*\S/i.test(t) && !matchPdfQuestionStart(t);
 }
 
 /**
@@ -613,7 +675,7 @@ function buildPageColumns(
 
   // Kiểm tra cột phải thực sự có câu hỏi hoặc đoạn văn dài (tránh nhầm phương án C, D của trang 1 cột)
   const rightQuestionStarts = rightStarts.filter(
-    (s) => s.xMin >= bestGutterX - 8 && PDF_QUESTION_START_RE.test(s.text)
+    (s) => s.xMin >= bestGutterX - 8 && matchPdfQuestionStart(s.text) !== null
   ).length;
   const rightProseSegs = rightStarts.filter(
     (s) => s.xMin >= bestGutterX - 8 && !isOptionOnlySegment(s.text) && s.text.trim().length >= 14
@@ -646,7 +708,7 @@ function buildPageColumns(
       s.xMin < bestGutterX - W * 0.06 &&
       s.xMax > bestGutterX + W * 0.06 &&
       s.xMax - s.xMin > W * 0.44 &&
-      (PDF_QUESTION_START_RE.test(s.text) || detectPartFromLine(s.text) !== null || s.text.trim().length >= 38)
+      (matchPdfQuestionStart(s.text) !== null || detectPartFromLine(s.text) !== null || s.text.trim().length >= 38)
   );
 
   // Chia các đoạn theo từng dải dọc (zone): vùng nào có ít đoạn vắt ngang thì đọc 2 cột, vùng full-width đọc 1 cột
@@ -681,7 +743,7 @@ function buildPageColumns(
     const zoneIsTwoCol =
       zLeft.length >= 2 &&
       zRight.length >= 2 &&
-      (zRight.some((s) => PDF_QUESTION_START_RE.test(s.text)) || zRightProse.length >= 2) &&
+      (zRight.some((s) => matchPdfQuestionStart(s.text) !== null) || zRightProse.length >= 2) &&
       zoneCrossings.length <= Math.max(1, Math.floor(zoneSegs.length * 0.15));
 
     if (!zoneIsTwoCol) {
@@ -720,25 +782,25 @@ function buildPageColumns(
 }
 
 function hasMcqOptionMarkers(text: string): boolean {
-  const hasA = /(?:^|\n|\s)\s*A\s*[\.\:\)]\s+\S/m.test(text);
-  const hasB = /(?:^|\n|\s)\s*B\s*[\.\:\)]\s+\S/m.test(text);
-  const hasC = /(?:^|\n|\s)\s*C\s*[\.\:\)]\s+\S/m.test(text);
-  const hasD = /(?:^|\n|\s)\s*D\s*[\.\:\)]\s+\S/m.test(text);
+  const hasA = /(?:^|\n|\s)\s*(?:\(\s*A\s*\)\s*\S|A\s*[\.\:\)]\s*\S)/m.test(text);
+  const hasB = /(?:^|\n|\s)\s*(?:\(\s*B\s*\)\s*\S|B\s*[\.\:\)]\s*\S)/m.test(text);
+  const hasC = /(?:^|\n|\s)\s*(?:\(\s*C\s*\)\s*\S|C\s*[\.\:\)]\s*\S)/m.test(text);
+  const hasD = /(?:^|\n|\s)\s*(?:\(\s*D\s*\)\s*\S|D\s*[\.\:\)]\s*\S)/m.test(text);
   const hitCount = Number(hasA) + Number(hasB) + Number(hasC) + Number(hasD);
   if (hitCount >= 3) return true;
   // Hỗ trợ dạng A. ... B. ... tách riêng trên dòng/khoảng trống rộng
-  const strictA = /(?:^|\n|\s{2,})\s*A\s*[\.\:\)]\s+\S/m.test(text);
-  const strictB = /(?:^|\n|\s{2,})\s*B\s*[\.\:\)]\s+\S/m.test(text);
-  const strictC = /(?:^|\n|\s{2,})\s*C\s*[\.\:\)]\s+\S/m.test(text);
-  const strictD = /(?:^|\n|\s{2,})\s*D\s*[\.\:\)]\s+\S/m.test(text);
+  const strictA = /(?:^|\n|\s{2,})\s*(?:\(\s*A\s*\)\s*\S|A\s*[\.\:\)]\s*\S)/m.test(text);
+  const strictB = /(?:^|\n|\s{2,})\s*(?:\(\s*B\s*\)\s*\S|B\s*[\.\:\)]\s*\S)/m.test(text);
+  const strictC = /(?:^|\n|\s{2,})\s*(?:\(\s*C\s*\)\s*\S|C\s*[\.\:\)]\s*\S)/m.test(text);
+  const strictD = /(?:^|\n|\s{2,})\s*(?:\(\s*D\s*\)\s*\S|D\s*[\.\:\)]\s*\S)/m.test(text);
   return (strictA && strictB && (strictC || strictD)) || (strictC && strictD && (strictA || strictB));
 }
 
 function hasTrueFalseItemMarkers(text: string): boolean {
-  const hasA = /(?:^|\n|\s)\s*a\s*\)\s*\S/m.test(text) || /(?:^|\n|\s{2,})\s*a\s*\.\s+\S/m.test(text);
-  const hasB = /(?:^|\n|\s)\s*b\s*\)\s*\S/m.test(text) || /(?:^|\n|\s{2,})\s*b\s*\.\s+\S/m.test(text);
-  const hasC = /(?:^|\n|\s)\s*c\s*\)\s*\S/m.test(text) || /(?:^|\n|\s{2,})\s*c\s*\.\s+\S/m.test(text);
-  const hasD = /(?:^|\n|\s)\s*d\s*\)\s*\S/m.test(text) || /(?:^|\n|\s{2,})\s*d\s*\.\s+\S/m.test(text);
+  const hasA = /(?:^|\n|\s)\s*(?:\(\s*a\s*\)\s*\S|a\s*\)\s*\S)/m.test(text) || /(?:^|\n|\s{2,})\s*a\s*\.\s*\S/m.test(text);
+  const hasB = /(?:^|\n|\s)\s*(?:\(\s*b\s*\)\s*\S|b\s*\)\s*\S)/m.test(text) || /(?:^|\n|\s{2,})\s*b\s*\.\s*\S/m.test(text);
+  const hasC = /(?:^|\n|\s)\s*(?:\(\s*c\s*\)\s*\S|c\s*\)\s*\S)/m.test(text) || /(?:^|\n|\s{2,})\s*c\s*\.\s*\S/m.test(text);
+  const hasD = /(?:^|\n|\s)\s*(?:\(\s*d\s*\)\s*\S|d\s*\)\s*\S)/m.test(text) || /(?:^|\n|\s{2,})\s*d\s*\.\s*\S/m.test(text);
   return Number(hasA) + Number(hasB) + Number(hasC) + Number(hasD) >= 3;
 }
 
@@ -777,36 +839,98 @@ function finalizeQuestionsFromRaw(
     }
   }
 
-  const baseTs = Date.now();
-  const questions: Question[] = [];
-  let sawTfSection = false;
-
-  for (let i = 0; i < rawList.length; i++) {
-    const item = rawList[i];
-    const seqNum = i + 1;
-    const croppedDataUrl = stitchCanvasesToDataUrl(item.canvases);
+  // Pass 1: Xác định dạng câu hỏi ban đầu dựa trên nhãn phương án thực tế (A-D vs a-d vs không có phương án)
+  const resolved = rawList.map((item) => {
     const fullQText = item.textLines.join('\n');
     const fullExpl = item.explanationLines.join('\n').trim();
-
     const hasUpper = hasMcqOptionMarkers(fullQText);
     const hasLower = hasTrueFalseItemMarkers(fullQText);
 
-    let finalPart = item.part;
+    let part = item.part;
     if (hasUpper && !hasLower) {
-      finalPart = 'part_1_mcq';
+      part = 'part_1_mcq';
     } else if (hasLower && !hasUpper) {
-      finalPart = 'part_2_true_false';
+      part = 'part_2_true_false';
     } else if (
-      finalPart === 'part_1_mcq' &&
+      part === 'part_1_mcq' &&
       !hasUpper &&
       !hasLower &&
-      fullQText.trim().length > 35 &&
-      (sawTfSection || /(?:trả\s*lời\s*ngắn|điền\s*(?:đáp\s*số|kết\s*quả)|làm\s+tròn\s+(?:đến|kết\s*quả))/i.test(fullQText))
+      fullQText.trim().length > 30 &&
+      /(?:trả\s*lời\s*ngắn|điền\s*(?:đáp\s*số|kết\s*quả)|viết\s+kết\s*quả|làm\s+tròn\s+(?:đến|kết\s*quả)\s+hàng)/i.test(fullQText)
     ) {
-      finalPart = 'part_3_short_answer';
+      part = 'part_3_short_answer';
     }
 
-    if (finalPart === 'part_2_true_false') sawTfSection = true;
+    return {
+      item,
+      part,
+      hasUpper,
+      hasLower,
+      fullQText,
+      fullExpl,
+      croppedDataUrl: stitchCanvasesToDataUrl(item.canvases),
+    };
+  });
+
+  // Pass 2: Sửa sai lệch cục bộ theo tính liên tục của từng PHẦN trong đề thi (tránh 1 câu bị tụt nhầm dạng giữa khối Đúng/Sai hoặc Trả lời ngắn)
+  let sawTfBlock = false;
+  let inTailShortAnswer = false;
+  for (let i = 0; i < resolved.length; i++) {
+    const cur = resolved[i];
+    const prev = i > 0 ? resolved[i - 1] : null;
+    const next = i + 1 < resolved.length ? resolved[i + 1] : null;
+
+    if (cur.part === 'part_2_true_false') sawTfBlock = true;
+    if (cur.part === 'part_3_short_answer') inTailShortAnswer = true;
+
+    if (!cur.hasUpper && !cur.hasLower) {
+      // Kẹp giữa 2 câu Đúng/Sai -> Đúng/Sai
+      if (prev?.part === 'part_2_true_false' && next?.part === 'part_2_true_false') {
+        cur.part = 'part_2_true_false';
+      } else if (prev?.part === 'part_3_short_answer' && next?.part === 'part_3_short_answer') {
+        cur.part = 'part_3_short_answer';
+      } else if (
+        cur.part === 'part_1_mcq' &&
+        sawTfBlock &&
+        prev?.part === 'part_2_true_false' &&
+        cur.item.declaredNumber === 1 &&
+        prev.item.declaredNumber >= 2
+      ) {
+        // Số câu reset về 1 ngay sau khối Đúng/Sai nhưng không có A-D và không có a-d -> sang Phần III Trả lời ngắn
+        cur.part = 'part_3_short_answer';
+        inTailShortAnswer = true;
+      } else if (
+        cur.part === 'part_1_mcq' &&
+        inTailShortAnswer &&
+        prev?.part === 'part_3_short_answer' &&
+        cur.item.declaredNumber === prev.item.declaredNumber + 1
+      ) {
+        cur.part = 'part_3_short_answer';
+      } else if (
+        cur.part === 'part_1_mcq' &&
+        sawTfBlock &&
+        cur.fullQText.trim().length > 35 &&
+        /(?:trả\s*lời\s*ngắn|điền\s*(?:đáp\s*số|kết\s*quả)|làm\s+tròn\s+(?:đến|kết\s*quả)|bằng\s+bao\s+nhiêu\s*\??)/i.test(
+          cur.fullQText
+        )
+      ) {
+        cur.part = 'part_3_short_answer';
+        inTailShortAnswer = true;
+      }
+    }
+  }
+
+  const baseTs = Date.now();
+  const questions: Question[] = [];
+
+  for (let i = 0; i < resolved.length; i++) {
+    const entry = resolved[i];
+    const item = entry.item;
+    const seqNum = i + 1;
+    const croppedDataUrl = entry.croppedDataUrl;
+    const fullQText = entry.fullQText;
+    const fullExpl = entry.fullExpl;
+    const finalPart = entry.part;
 
     const numCandidates = [item.declaredNumber, item.localPartNumber, seqNum];
 
@@ -1058,12 +1182,33 @@ function extractLayoutRawQuestionsForPage(
     countSideInk(Math.round(W * 0.08), bestGutterX - 18) > 45 &&
     countSideInk(bestGutterX + 18, Math.round(W * 0.92)) > 45;
 
+  // Ở trang 1, dò đường kẻ ngang phân cách phần tiêu đề Sở/Trường/Kỳ thi/Mã đề (trong khoảng 6%..28% chiều cao)
+  let page1HeaderCutoffY = pIdx === 0 ? Math.round(H * 0.085) : Math.round(H * 0.04);
+  if (pIdx === 0) {
+    let lastDividerY = -1;
+    for (let y = Math.round(H * 0.06); y <= Math.round(H * 0.27); y++) {
+      let dark = 0;
+      let total = 0;
+      for (let x = Math.round(W * 0.08); x <= Math.round(W * 0.92); x += 4) {
+        if (isInk(x, y)) dark++;
+        total++;
+      }
+      if (total > 0 && dark / total >= 0.42) {
+        lastDividerY = y;
+      }
+    }
+    if (lastDividerY > H * 0.08) {
+      page1HeaderCutoffY = Math.min(Math.round(H * 0.28), lastDividerY + 8);
+    }
+  }
+
+  const colYStart = pIdx === 0 ? page1HeaderCutoffY : Math.round(H * 0.04);
   const columnRanges: Array<{ x0: number; x1: number; yStart: number }> = isTwoColumn
     ? [
-        { x0: Math.round(W * 0.02), x1: bestGutterX - 4, yStart: Math.round(H * 0.04) },
-        { x0: bestGutterX + 4, x1: Math.round(W * 0.98), yStart: Math.round(H * 0.04) },
+        { x0: Math.round(W * 0.02), x1: bestGutterX - 4, yStart: colYStart },
+        { x0: bestGutterX + 4, x1: Math.round(W * 0.98), yStart: colYStart },
       ]
-    : [{ x0: Math.round(W * 0.02), x1: Math.round(W * 0.98), yStart: Math.round(H * 0.04) }];
+    : [{ x0: Math.round(W * 0.02), x1: Math.round(W * 0.98), yStart: colYStart }];
 
   for (const col of columnRanges) {
     const yEnd = Math.round(H * 0.94);
@@ -1145,13 +1290,13 @@ function extractLayoutRawQuestionsForPage(
       const bh = b.bottom - b.top + 1;
       const bw = b.rightX - b.leftX;
       if (bh < 5 || bw < 10) return false;
-      if (pIdx === 0 && b.top < H * 0.1 && bh < 42) return false;
+      if (pIdx === 0 && b.top < H * 0.14 && bh < 48) return false;
       if (b.top > H * 0.9 && bh < 36) return false;
       return true;
     });
     if (cleanBands.length === 0) continue;
 
-    // Tính lề trái chuẩn của cột để phân biệt dòng bắt đầu câu ("Câu X.") với hình vẽ/đáp án thụt lề
+    // Tính lề trái chuẩn của cột để phân biệt dòng bắt đầu câu ("Câu X.") với hình vẽ/tiêu đề căn giữa
     const significantLefts = cleanBands
       .filter((b) => b.rightX - b.leftX > colW * 0.28)
       .map((b) => b.leftX)
@@ -1161,9 +1306,17 @@ function extractLayoutRawQuestionsForPage(
         ? significantLefts[Math.min(significantLefts.length - 1, Math.floor(significantLefts.length * 0.15))]
         : col.x0 + colW * 0.05;
 
-    // Bỏ qua tiêu đề trường/sở căn giữa ở đầu trang 1
-    const bodyBands = cleanBands.filter((b) => {
-      if (pIdx === 0 && b.top < H * 0.21 && b.leftX > colLeftMargin + colW * 0.14) {
+    // Loại bỏ tiêu đề đề thi, dòng metadata đầu trang 1 và các tiêu đề PHẦN I/II/III căn giữa đứng tách biệt
+    const bodyBands = cleanBands.filter((b, idx) => {
+      const bh = b.bottom - b.top + 1;
+      const isCentered = b.leftX > colLeftMargin + colW * 0.1 && b.rightX < col.x1 - colW * 0.08;
+      if (pIdx === 0 && b.top < H * 0.23 && (isCentered || bh < 46)) {
+        return false;
+      }
+      // Băng tiêu đề PHẦN / --- HẾT --- căn giữa, mỏng, tách rời phía trên câu hỏi
+      const nextGap = idx + 1 < cleanBands.length ? cleanBands[idx + 1].top - b.bottom : 40;
+      const prevGap = idx > 0 ? b.top - cleanBands[idx - 1].bottom : 40;
+      if (isCentered && bh <= 48 && prevGap >= 14 && nextGap >= 14) {
         return false;
       }
       return true;
@@ -1178,9 +1331,11 @@ function extractLayoutRawQuestionsForPage(
     const medianGap = sortedGaps.length > 0 ? sortedGaps[Math.floor(sortedGaps.length * 0.45)] : 12;
     const questionSplitGap = Math.max(18, Math.round(medianGap * 1.65));
 
-    const blocks: Array<{ top: number; bottom: number }> = [];
+    const blocks: Array<{ top: number; bottom: number; leftX: number; rightX: number }> = [];
     let blockTop = bodyBands[0].top;
     let blockBottom = bodyBands[0].bottom;
+    let blockLeftX = bodyBands[0].leftX;
+    let blockRightX = bodyBands[0].rightX;
 
     for (let i = 1; i < bodyBands.length; i++) {
       const band = bodyBands[i];
@@ -1194,19 +1349,31 @@ function extractLayoutRawQuestionsForPage(
           (currentBlockH > H * 0.28 && gap >= Math.max(12, Math.round(medianGap * 1.25))));
 
       if (shouldSplit) {
-        blocks.push({ top: blockTop, bottom: blockBottom });
+        blocks.push({ top: blockTop, bottom: blockBottom, leftX: blockLeftX, rightX: blockRightX });
         blockTop = band.top;
         blockBottom = band.bottom;
+        blockLeftX = band.leftX;
+        blockRightX = band.rightX;
       } else {
         blockBottom = band.bottom;
+        blockLeftX = Math.min(blockLeftX, band.leftX);
+        blockRightX = Math.max(blockRightX, band.rightX);
       }
     }
-    blocks.push({ top: blockTop, bottom: blockBottom });
+    blocks.push({ top: blockTop, bottom: blockBottom, leftX: blockLeftX, rightX: blockRightX });
 
-    // Gộp các mảnh nhỏ mồ côi (< 46px) vào câu hỏi ngay trước nó
-    const mergedBlocks: Array<{ top: number; bottom: number }> = [];
-    for (const blk of blocks) {
+    // Không gộp các mảnh tiêu đề mỏng ở đầu trang 1 hoặc khối căn giữa vào câu trước; chỉ gộp mảnh mồ côi thực sự
+    const mergedBlocks: Array<{ top: number; bottom: number; leftX: number; rightX: number }> = [];
+    for (let bIdx = 0; bIdx < blocks.length; bIdx++) {
+      const blk = blocks[bIdx];
       const h = blk.bottom - blk.top;
+      const isCenteredBanner = blk.leftX > colLeftMargin + colW * 0.09 && blk.rightX < col.x1 - colW * 0.08 && h < 58;
+      if (pIdx === 0 && blk.top < H * 0.24 && h < 60 && bIdx < blocks.length - 1) {
+        continue;
+      }
+      if (isCenteredBanner) {
+        continue;
+      }
       if (mergedBlocks.length > 0 && h < 46 && blk.top - mergedBlocks[mergedBlocks.length - 1].bottom < 90) {
         mergedBlocks[mergedBlocks.length - 1].bottom = blk.bottom;
       } else {
@@ -1215,9 +1382,9 @@ function extractLayoutRawQuestionsForPage(
     }
 
     for (const blk of mergedBlocks) {
-      if (blk.bottom - blk.top < 28) continue;
+      if (blk.bottom - blk.top < 36) continue;
       const cropped = cropCanvasWithTrim(canvas, col.x0, blk.top - 8, col.x1, blk.bottom + 8);
-      if (cropped && cropped.height >= 28) {
+      if (cropped && cropped.height >= 36) {
         const qIndex = startQuestionIndex + rawQuestions.length + 1;
         rawQuestions.push({
           part: 'part_1_mcq',
@@ -1296,12 +1463,12 @@ function buildPositionedTextHintsForPage(
     const t = s.text.trim();
     if (!t) continue;
     const isImportant =
-      PDF_QUESTION_START_RE.test(t) ||
+      matchPdfQuestionStart(t) !== null ||
       detectPartFromLine(t) !== null ||
       isAnswerSectionLine(t) ||
       /^(?:Lời\s+giải|Hướng\s+dẫn|Bài\s+giải|Phương\s+pháp|HDG|Giải)/i.test(t) ||
-      /(?:^|\s)[A-D]\s*[\.\:\)]\s+\S/.test(t) ||
-      /(?:^|\s)[a-d]\s*[\)\.]\s+\S/.test(t) ||
+      /(?:^|\s)[A-D]\s*[\.\:\)]\s*\S/.test(t) ||
+      /(?:^|\s)[a-d]\s*[\)\.]\s*\S/.test(t) ||
       /(?:dựa\s+vào|dữ\s+kiện\s+chung|thông\s+tin\s+sau)/i.test(t);
     if (isImportant || selected.length < 48) {
       selected.push(s);
@@ -1579,6 +1746,7 @@ export async function autoCropPageCanvasesWithVision(
       }
 
       const rawNormBoxes: VisionNormBox[] = rawBoxes
+        .filter((box) => box && box.isValidQuestion !== false)
         .map((box) => {
           const xminN = Math.max(0, Number(box.xmin) || 0);
           const xmaxN = Math.min(1000, Number(box.xmax) || 1000);
@@ -1616,14 +1784,43 @@ export async function autoCropPageCanvasesWithVision(
             colBucket,
           };
         })
-        // Loại bỏ box bị trùng với vùng continuationBox ở đầu trang
+        // Loại bỏ box bị trùng continuationBox hoặc thực chất là khối tiêu đề / đề mục / quy chế
         .filter((b) => {
-          if (b.y1 <= b.y0 + 14 || b.x1 <= b.x0 + 20) return false;
+          if (b.y1 <= b.y0 + 16 || b.x1 <= b.x0 + 24) return false;
           if (continuationBottomY > 0 && (b.y0 + b.y1) / 2 < continuationBottomY) return false;
           if (continuationBottomY > 0 && b.y0 < continuationBottomY - 6 && b.y1 > continuationBottomY + 20) {
             b.y0 = continuationBottomY + 2;
           }
-          return true;
+
+          const summaryStr = String(b.raw?.shortSummary || '').trim();
+          if (summaryStr && isHeaderTitleOrSectionBanner(summaryStr)) {
+            return false;
+          }
+
+          if (pageSegs && pageSegs.length > 0) {
+            const overlapping = pageSegs
+              .filter(
+                (s) =>
+                  s.yBottom > b.y0 + 2 &&
+                  s.yTop < b.y1 - 2 &&
+                  Math.min(b.x1, s.xMax) - Math.max(b.x0, s.xMin) > 12
+              )
+              .sort((a, c) => a.yTop - c.yTop);
+
+            if (overlapping.length > 0) {
+              const nonHeaderSegs = overlapping.filter((s) => !isHeaderTitleOrSectionBanner(s.text));
+              if (nonHeaderSegs.length === 0) {
+                return false;
+              }
+              // Nếu AI cắt dính tiêu đề PHẦN hoặc tiêu đề trang 1 ngay phía trên "Câu X.", gọt mép trên y0 xuống ngay trên câu hỏi thực tế
+              const firstBodySeg = nonHeaderSegs[0];
+              if (firstBodySeg.yTop > b.y0 + 8 && overlapping[0].yTop < firstBodySeg.yTop) {
+                b.y0 = Math.max(b.y0, firstBodySeg.yTop - 6);
+              }
+            }
+          }
+
+          return b.y1 > b.y0 + 16;
         });
 
       const normBoxes = sortVisionBoxesInReadingOrder(rawNormBoxes);
@@ -1664,8 +1861,14 @@ export async function autoCropPageCanvasesWithVision(
 
       for (const nb of normBoxes) {
         const box = nb.raw;
-        const part: 'part_1_mcq' | 'part_2_true_false' | 'part_3_short_answer' =
-          box.part === 'part_2_true_false'
+        let part: 'part_1_mcq' | 'part_2_true_false' | 'part_3_short_answer' =
+          box.optionStyle === 'abcd_lowercase_tf'
+            ? 'part_2_true_false'
+            : box.optionStyle === 'short_answer_no_options'
+            ? 'part_3_short_answer'
+            : box.optionStyle === 'abcd_uppercase'
+            ? 'part_1_mcq'
+            : box.part === 'part_2_true_false'
             ? 'part_2_true_false'
             : box.part === 'part_3_short_answer'
             ? 'part_3_short_answer'
@@ -1720,6 +1923,20 @@ export async function autoCropPageCanvasesWithVision(
         }
 
         if (box.shortSummary) textLines.push(String(box.shortSummary));
+        if (pageSegs && pageSegs.length > 0) {
+          const matchedSegs = pageSegs
+            .filter(
+              (s) =>
+                s.yBottom > safeBounds.y0 &&
+                s.yTop < safeBounds.y1 &&
+                Math.min(nb.x1, s.xMax) - Math.max(nb.x0, s.xMin) > 12 &&
+                !isHeaderTitleOrSectionBanner(s.text)
+            )
+            .sort((a, c) => a.yTop - c.yTop);
+          for (const ms of matchedSegs) {
+            textLines.push(ms.text);
+          }
+        }
 
         if (canvases.length > 0) {
           rawQuestions.push({
@@ -1819,7 +2036,7 @@ function analyzePdfTextUsability(
   cauHits: number;
 } {
   const totalChars = fullExtractedText.replace(/\s+/g, '').length;
-  const cauHits = allTextLines.filter((t) => PDF_QUESTION_START_RE.test(t)).length;
+  const cauHits = allTextLines.filter((t) => matchPdfQuestionStart(t) !== null).length;
   const isScanOrEmpty = totalChars < numPages * 45 || (cauHits === 0 && numPages >= 1 && totalChars < 350);
 
   const garbledMatches = (fullExtractedText.match(/[\uFFFD\uE000-\uF8FF©µ§¸¶ÇØ]/g) || []).length;
@@ -1858,7 +2075,7 @@ function runPdfCoordinateCrop(
   const partCounters = { part_1_mcq: 0, part_2_true_false: 0, part_3_short_answer: 0 };
 
   interface ColAnchor {
-    kind: 'question' | 'part' | 'answer' | 'solution' | 'end_exam';
+    kind: 'question' | 'part' | 'answer' | 'solution' | 'end_exam' | 'skip_banner';
     segIdx: number;
     seg: PdfTextSegment;
     qNumber?: number;
@@ -1885,13 +2102,16 @@ function runPdfCoordinateCrop(
         continue;
       }
 
-      if (/^[-–—\*\s]{2,}hết[-–—\*\s]{2,}$/i.test(txt)) {
+      if (/^[-–—\*\s_]{2,}(?:hết|het)[-–—\*\s_]{0,}$/i.test(txt) || /^hết\.?$/i.test(txt.trim())) {
         anchors.push({ kind: 'end_exam', segIdx: sIdx, seg });
         continue;
       }
 
       const detectedPart = detectPartFromLine(txt);
-      const qMatch = txt.match(PDF_QUESTION_START_RE) || (useAltNumbering ? txt.match(PDF_ALT_NUM_START_RE) : null);
+      const isBanner = isHeaderTitleOrSectionBanner(txt);
+      const qMatch =
+        matchPdfQuestionStart(txt) ||
+        (useAltNumbering && !isBanner ? txt.match(PDF_ALT_NUM_START_RE) : null);
 
       if (qMatch) {
         anchors.push({
@@ -1909,16 +2129,21 @@ function runPdfCoordinateCrop(
         continue;
       }
 
+      if (isBanner) {
+        anchors.push({ kind: 'skip_banner', segIdx: sIdx, seg });
+        continue;
+      }
+
       if (/^(?:Lời\s+giải(?:\s+chi\s+tiết)?|Hướng\s+dẫn(?:\s+giải|\s+chấm)?|Bài\s+giải|Phương\s+pháp|HDG|Giải)\s*(?:[:\.]|$)/i.test(txt)) {
         anchors.push({ kind: 'solution', segIdx: sIdx, seg });
         continue;
       }
     }
 
-    // Kiểm tra phần đầu cột hiện tại có phải đoạn nối tiếp của câu hỏi trang/cột trước không
+    // Kiểm tra phần đầu cột hiện tại có phải đoạn nối tiếp của câu hỏi trang/cột trước không (bỏ qua hoàn toàn tiêu đề/quy chế/đề mục)
     const firstAnchorIdx = anchors.length > 0 ? anchors[0].segIdx : segs.length;
     if (rawQuestions.length > 0 && firstAnchorIdx > 0) {
-      const leadingSegs = segs.slice(0, firstAnchorIdx).filter((s) => !isNoiseOrBoilerplateLine(s.text));
+      const leadingSegs = segs.slice(0, firstAnchorIdx).filter((s) => !isHeaderTitleOrSectionBanner(s.text));
       if (leadingSegs.length > 0) {
         const contTopRaw = leadingSegs[0].yTop - 10;
         const contBotRaw =
@@ -1966,6 +2191,10 @@ function runPdfCoordinateCrop(
         break;
       }
 
+      if (anchor.kind === 'skip_banner') {
+        continue;
+      }
+
       if (anchor.kind === 'part' && anchor.part) {
         activePart = anchor.part;
         lastDeclaredNum = 0;
@@ -1996,7 +2225,7 @@ function runPdfCoordinateCrop(
 
         const nextAnchor = anchors[aIdx + 1];
         const endSegIdx = nextAnchor ? nextAnchor.segIdx : segs.length;
-        const qSegs = segs.slice(anchor.segIdx, endSegIdx).filter((s) => !isNoiseOrBoilerplateLine(s.text));
+        const qSegs = segs.slice(anchor.segIdx, endSegIdx).filter((s) => !isHeaderTitleOrSectionBanner(s.text));
 
         onProgress?.(`Đang cắt ảnh Câu ${rawQuestions.length + 1} (Trang ${col.pageNumber})...`);
 

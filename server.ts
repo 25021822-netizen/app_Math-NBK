@@ -955,7 +955,11 @@ QUY TẮC ĐỊNH VỊ BOUNDING BOX [ymin, xmin, ymax, xmax] (số nguyên 0..10
 1. ĐỘ CHÍNH XÁC RANH GIỚI CÂU HỎI (KHÔNG CẮT LẸM CHỮ HAY HÌNH):
    - Mỗi hộp phải ôm trọn từ mép trên chữ "Câu X." (hoặc dòng đầu tiên/công thức phân số cao nhất của câu) đến hết dòng cuối cùng (bao gồm toàn bộ 4 đáp án A,B,C,D / 4 ý a,b,c,d / bảng biến thiên / đồ thị / hình vẽ minh họa nằm bên dưới hoặc bên cạnh câu đó).
    - Đặt ymin/ymax nằm ở KHE TRẮNG SẠCH ngay trước và ngay sau câu hỏi; tuyệt đối không cắt xuyên qua mũ số, dấu tích phân, dấu tiếng Việt hay đường viền hình vẽ.
-   - LOẠI BỎ HOÀN TOÀN: tiêu đề Sở GD/Trường, họ tên/SBD/mã đề đầu trang 1, dòng quy chế ("Thí sinh trả lời từ câu...", "Mỗi câu hỏi thí sinh chỉ chọn..."), số trang/watermark chân trang, dòng "--- HẾT ---".
+   - CẤM TUYỆT ĐỐI CẮT NHẦM TIÊU ĐỀ / ĐỀ MỤC / QUY CHẾ (KHÔNG đưa vào mảng "questions" và KHÔNG gộp phần đầu này vào ymin của Câu 1):
+     * Khối tiêu đề đầu trang 1: SỞ GIÁO DỤC / TRƯỜNG THPT / ĐỀ THI THỬ / KỲ THI / MÔN TOÁN / Thời gian làm bài / Họ và tên / Số báo danh / Mã đề / đường kẻ ngang phân cách tiêu đề.
+     * Khối tiêu đề từng phần & dòng hướng dẫn: "PHẦN I. Câu trắc nghiệm nhiều phương án lựa chọn", "PHẦN II. Câu trắc nghiệm đúng sai", "PHẦN III. Câu trắc nghiệm trả lời ngắn", "Thí sinh trả lời từ câu...", "Mỗi câu hỏi thí sinh chỉ chọn một phương án", "Trong mỗi ý a), b), c), d)...", số trang, tiêu đề lặp đầu trang, dòng "--- HẾT ---".
+     * Mép trên (ymin) của câu đầu tiên ngay dưới tiêu đề đề thi hoặc tiêu đề PHẦN I/II/III PHẢI bắt đầu ngay phía trên dòng "Câu X.", tuyệt đối KHÔNG bao trùm tiêu đề PHẦN hoặc tiêu đề đề thi phía trên nó!
+     * Chỉ xuất câu hỏi thực sự (isValidQuestion = true). Nếu một khung chỉ là tiêu đề/đề mục thì KHÔNG trả về khung đó.
    - Nếu ngay dưới một câu có khối "Lời giải:" / "Hướng dẫn giải:" / "Giải:" / "HDG:": dừng ymax NGAY TRƯỚC dòng lời giải đó (không đưa lời giải vào ảnh đề của học sinh) và tóm tắt lời giải vào trường "explanation".
 
 2. BỐ CỤC CỘT & THỨ TỰ ĐỌC CHUẨN:
@@ -967,13 +971,14 @@ QUY TẮC ĐỊNH VỊ BOUNDING BOX [ymin, xmin, ymax, xmax] (số nguyên 0..10
 3. DỮ KIỆN CHUNG CHO NHIỀU CÂU (SHARED CONTEXT):
    - Nếu trên trang có đoạn ngữ liệu/bảng số liệu/biểu đồ dùng chung (ví dụ: "Dựa vào thông tin sau để trả lời Câu 1 và Câu 2...", "Thông tin chung cho các câu 4, 5:"): đưa tọa độ khung dữ kiện chung đó vào "sharedContexts" kèm danh sách số câu áp dụng "targetQuestions", KHÔNG biến nó thành một câu hỏi riêng.
 
-4. PHÂN LOẠI "part" CHÍNH XÁC & NHẬN DIỆN ĐÁP ÁN:
-   - "part_1_mcq": có các phương án A., B., C., D. (hoặc A) B) C) D)).
-   - "part_2_true_false": thuộc PHẦN II hoặc có các mệnh đề con a), b), c), d) / bảng Đúng-Sai.
-   - "part_3_short_answer": thuộc PHẦN III ("Trả lời ngắn" / "Điền đáp số") HOẶC câu yêu cầu tự điền số, KHÔNG có A-D và KHÔNG có a-d.
+4. KIỂM TRA HÌNH THỨC ĐÁP ÁN ("optionStyle") TRƯỚC KHI PHÂN LOẠI "part":
+   - Hãy nhìn trực tiếp vào phần phương án ở bên dưới câu hỏi để chọn đúng "optionStyle" và "part":
+     * Nếu có các nhãn chữ IN HOA A., B., C., D. (hoặc A) B) C) D) hoặc (A)(B)(C)(D)) -> optionStyle = "abcd_uppercase", part = "part_1_mcq".
+     * Nếu có các mệnh đề con chữ THƯỜNG a), b), c), d) (hoặc a. b. c. d. hoặc bảng chọn Đúng - Sai) hoặc thuộc PHẦN II -> optionStyle = "abcd_lowercase_tf", part = "part_2_true_false". (Lưu ý: Phần II thường đánh số lại từ "Câu 1.", phải phân loại là "part_2_true_false", tuyệt đối không nhầm sang "part_1_mcq").
+     * Nếu KHÔNG có phương án A-D và KHÔNG có ý a-d (chỉ có đề bài yêu cầu tính kết quả/điền số/làm tròn hoặc thuộc PHẦN III) -> optionStyle = "short_answer_no_options", part = "part_3_short_answer". (Lưu ý: Phần III thường đánh số lại từ "Câu 1.", phải phân loại là "part_3_short_answer").
    - Cập nhật "sectionPartHint" theo phần đang hoạt động ở CUỐI trang.
    - Nếu trong câu có đáp án được tô đỏ, gạch chân, khoanh tròn, bôi đậm hoặc ghi "Chọn B" / "Đáp án: 12": ghi vào "correctAnswer" ("A"/"B"/"C"/"D", "Đ,S,Đ,S" cho Đúng/Sai, hoặc số/phân số cho Trả lời ngắn). Nếu không thấy dấu hiệu đáp án in sẵn, để "".
-   - Trong "shortSummary": ghi ngắn gọn câu mở đầu + dấu hiệu đáp án (ví dụ: "Câu 3. Tìm tập xác định... A. B. C. D." hoặc "Câu 1. Cho hàm số... a) b) c) d)").
+   - Trong "shortSummary": chép ngắn gọn dòng đầu của câu (gồm chữ "Câu X.") + các ký hiệu phương án nhìn thấy (ví dụ: "Câu 3. Tìm tập xác định... A. B. C. D." hoặc "Câu 1. Cho hàm số... a) b) c) d)" hoặc "Câu 2. Tính tổng... (trả lời ngắn)").
 
 5. TRÀN TRANG & BẢNG ĐÁP ÁN:
    - Nếu đầu trang có phần tiếp nối của câu cuối trang trước (trước khi tới Câu đầu tiên của trang này): đặt hasTopContinuation = true, continuationBox = { ymin, xmin, ymax, xmax }, và KHÔNG đưa vùng continuationBox này vào "questions".
@@ -1054,6 +1059,11 @@ QUY TẮC ĐỊNH VỊ BOUNDING BOX [ymin, xmin, ymax, xmax] (số nguyên 0..10
                     type: Type.OBJECT,
                     properties: {
                       questionNumber: { type: Type.INTEGER },
+                      isValidQuestion: { type: Type.BOOLEAN },
+                      optionStyle: {
+                        type: Type.STRING,
+                        enum: ['abcd_uppercase', 'abcd_lowercase_tf', 'short_answer_no_options'],
+                      },
                       part: {
                         type: Type.STRING,
                         enum: ['part_1_mcq', 'part_2_true_false', 'part_3_short_answer'],
@@ -1067,7 +1077,7 @@ QUY TẮC ĐỊNH VỊ BOUNDING BOX [ymin, xmin, ymax, xmax] (số nguyên 0..10
                       explanation: { type: Type.STRING },
                       shortSummary: { type: Type.STRING },
                     },
-                    required: ['questionNumber', 'part', 'ymin', 'xmin', 'ymax', 'xmax'],
+                    required: ['questionNumber', 'isValidQuestion', 'optionStyle', 'part', 'ymin', 'xmin', 'ymax', 'xmax'],
                   },
                 },
               },
