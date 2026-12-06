@@ -1054,11 +1054,17 @@ QUY TẮC ĐỊNH VỊ BOUNDING BOX [ymin, xmin, ymax, xmax] (số nguyên 0..10
    - Trong "shortSummary": chép ngắn gọn dòng đầu của câu (gồm chữ "Câu X.") + các ký hiệu phương án nhìn thấy (ví dụ: "Câu 3. Tìm tập xác định... A. B. C. D." hoặc "Câu 1. Cho hàm số... a) b) c) d)" hoặc "Câu 2. Tính tổng... (trả lời ngắn)").
 
 5. TRÍCH XUẤT NỘI DUNG CÂU HỎI, ĐÁP ÁN A/B/C/D VÀ MỆNH ĐỀ a/b/c/d BẰNG CHỮ & LATEX:
+   - Hệ thống sẽ nhập câu hỏi dưới dạng CHỮ + CÔNG THỨC LATEX để học sinh làm bài sắc nét (không hiển thị ảnh chụp toàn bộ chữ đề bài nếu không có hình). Vì vậy hãy đọc ĐẦY ĐỦ và CHÍNH XÁC từng ký tự, dấu, số, biến và công thức:
    - "promptText": Chép đầy đủ lời dẫn/đề bài của câu hỏi bằng tiếng Việt UTF-8 chuẩn + công thức toán học bọc trong $...$ (ví dụ: $y = x^3 - 3x$, $\\int_0^1 f(x)dx$, $\\frac{a}{b}$). KHÔNG lặp lại chữ "Câu X." ở đầu và KHÔNG đưa các đáp án A/B/C/D hay mệnh đề a/b/c/d vào "promptText".
    - "mcqOptions": Nếu câu hỏi thuộc part_1_mcq (optionStyle = "abcd_uppercase"), BẮT BUỘC trích xuất ĐẦY ĐỦ 4 phần tử { key: "A"|"B"|"C"|"D", text: "..." } chứa nội dung từng phương án (công thức bọc trong $...$, KHÔNG kèm nhãn A., B., C., D. ở đầu text). Nếu một phương án chỉ là hình vẽ/đồ thị không có chữ, ghi ngắn gọn "[Hình vẽ phương án A]". Nếu không phải câu trắc nghiệm A-D thì để mảng rỗng [].
    - "tfStatements": Nếu câu hỏi thuộc part_2_true_false (optionStyle = "abcd_lowercase_tf"), BẮT BUỘC trích xuất ĐẦY ĐỦ 4 phần tử { subKey: "a"|"b"|"c"|"d", text: "...", isCorrect: boolean } chứa nội dung từng mệnh đề đúng/sai (công thức bọc trong $...$, KHÔNG kèm nhãn a), b), c), d) ở đầu text; xác định isCorrect dựa vào dấu hiệu đáp án trên ảnh hoặc giải toán chính xác). Nếu không phải câu Đúng/Sai thì để mảng rỗng [].
 
-6. TRÀN TRANG & BẢNG ĐÁP ÁN:
+6. PHÁT HIỆN HÌNH MINH HỌA & CHỈ CẮT RIÊNG PHẦN HÌNH ("hasIllustration" & "figureBox"):
+   - "hasIllustration": Đặt true CHỈ KHI câu hỏi có hình vẽ hình học, đồ thị hàm số, bảng biến thiên, bảng xét dấu, biểu đồ, bảng số liệu phức tạp, ảnh sơ đồ/thí nghiệm hoặc các phương án A/B/C/D là 4 hình vẽ/đồ thị. Nếu câu hỏi CHỈ là chữ viết và công thức toán học (kể cả phân số, căn thức, tích phân, hệ phương trình) -> BẮT BUỘC đặt hasIllustration = false.
+   - "figureBox": Khi hasIllustration = true, xác định tọa độ CHẶT CHẼ [ymin, xmin, ymax, xmax] (0..1000) ôm CHỈ RIÊNG PHẦN HÌNH VẼ / ĐỒ THỊ / BẢNG BIẾN THIÊN / BIỂU ĐỒ minh họa trong câu đó (KHÔNG bao gồm đoạn chữ lời dẫn "Câu X. ..." hay các đáp án chữ đứng tách rời phía trên/dưới hình; chỉ giữ nhãn chữ/số nằm trực tiếp trên hình/trục tọa độ như O, x, y, A, B, C, S). Nếu 4 phương án A, B, C, D là 4 hình đồ thị, figureBox ôm trọn khối hình vẽ đó.
+   - Với "sharedContexts": nếu ngữ liệu chung có hình vẽ/biểu đồ/bảng số liệu thì đặt hasIllustration = true (và chép chữ vào "summary"); nếu ngữ liệu chung chỉ là đoạn văn bản thì đặt hasIllustration = false và chép toàn bộ nội dung văn bản vào "summary".
+
+7. TRÀN TRANG & BẢNG ĐÁP ÁN:
    - Nếu đầu trang có phần tiếp nối của câu cuối trang trước (trước khi tới Câu đầu tiên của trang này): đặt hasTopContinuation = true, continuationBox = { ymin, xmin, ymax, xmax }, và KHÔNG đưa vùng continuationBox này vào "questions".
    - Nếu trang chứa BẢNG ĐÁP ÁN / HƯỚNG DẪN CHẤM: trích xuất toàn bộ các đáp án vào mảng "answerKeyEntries" (theo từng phần part_1_mcq, part_2_true_false, part_3_short_answer) VÀ chuỗi "rawAnswerKeyText". Nếu cả trang chỉ là bảng đáp án thì đặt isAnswerKeyPage = true và questions = [].${textHintBlock}`;
 
@@ -1122,6 +1128,8 @@ QUY TẮC ĐỊNH VỊ BOUNDING BOX [ymin, xmin, ymax, xmax] (số nguyên 0..10
                       xmin: { type: Type.INTEGER },
                       ymax: { type: Type.INTEGER },
                       xmax: { type: Type.INTEGER },
+                      hasIllustration: { type: Type.BOOLEAN },
+                      figureBox: boxSchema,
                       targetQuestions: {
                         type: Type.ARRAY,
                         items: { type: Type.INTEGER },
@@ -1151,6 +1159,8 @@ QUY TẮC ĐỊNH VỊ BOUNDING BOX [ymin, xmin, ymax, xmax] (số nguyên 0..10
                       ymax: { type: Type.INTEGER },
                       xmax: { type: Type.INTEGER },
                       secondaryBox: boxSchema,
+                      hasIllustration: { type: Type.BOOLEAN },
+                      figureBox: boxSchema,
                       correctAnswer: { type: Type.STRING },
                       explanation: { type: Type.STRING },
                       shortSummary: { type: Type.STRING },
@@ -1179,7 +1189,7 @@ QUY TẮC ĐỊNH VỊ BOUNDING BOX [ymin, xmin, ymax, xmax] (số nguyên 0..10
                         },
                       },
                     },
-                    required: ['questionNumber', 'isValidQuestion', 'optionStyle', 'part', 'ymin', 'xmin', 'ymax', 'xmax'],
+                    required: ['questionNumber', 'isValidQuestion', 'optionStyle', 'part', 'ymin', 'xmin', 'ymax', 'xmax', 'hasIllustration'],
                   },
                 },
               },

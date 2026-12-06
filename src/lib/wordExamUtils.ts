@@ -1370,7 +1370,92 @@ export async function autoCropWordDocxToQuestions(
       return { questions: [], extractedText, metadata: headerMeta };
     }
 
-    // Tạo vùng staging chuẩn bề rộng để render từng câu hỏi thành ảnh sắc nét
+    // Trích xuất RIÊNG các phần tử hình minh họa (ảnh/đồ thị/SVG/canvas/bảng biến thiên) khi DOM vẫn đang gắn để đo đúng kích thước
+    const isVisualGraphicElement = (el: Element): boolean => {
+      if (el.closest('.katex, [data-latex]')) return false;
+      const tag = el.tagName.toLowerCase();
+      const rect = el.getBoundingClientRect();
+      if (tag === 'img') {
+        const imgEl = el as HTMLImageElement;
+        return (rect.width >= 38 && rect.height >= 32) || (imgEl.naturalWidth >= 42 && imgEl.naturalHeight >= 36);
+      }
+      if (tag === 'canvas') {
+        return rect.width >= 38 && rect.height >= 32;
+      }
+      if (tag === 'svg') {
+        if (rect.width > 0 && (rect.width < 34 || rect.height < 28)) return false;
+        return (rect.width >= 34 && rect.height >= 28) || (rect.width === 0 && el.outerHTML.length > 220);
+      }
+      return false;
+    };
+
+    const isOptionOrTfLayoutTable = (tbl: Element): boolean => {
+      // Nếu trong bảng có hình vẽ/đồ thị thực sự (ví dụ 4 đáp án là 4 đồ thị) -> giữ nguyên bảng làm hình minh họa
+      const hasGraphics = Array.from(tbl.querySelectorAll('img, canvas, svg')).some((el) => isVisualGraphicElement(el));
+      if (hasGraphics) return false;
+
+      const txt = getCleanElementText(tbl);
+      const upperHits =
+        Number(/(?:^|\n|\s)\s*(?:\(\s*A\s*\)\s*\S|A\s*[\.\:\)]\s*\S)/m.test(txt)) +
+        Number(/(?:^|\n|\s)\s*(?:\(\s*B\s*\)\s*\S|B\s*[\.\:\)]\s*\S)/m.test(txt)) +
+        Number(/(?:^|\n|\s)\s*(?:\(\s*C\s*\)\s*\S|C\s*[\.\:\)]\s*\S)/m.test(txt)) +
+        Number(/(?:^|\n|\s)\s*(?:\(\s*D\s*\)\s*\S|D\s*[\.\:\)]\s*\S)/m.test(txt));
+      if (upperHits >= 3) return true;
+
+      const lowerHits =
+        Number(/(?:^|\n|\s)\s*(?:\(\s*a\s*\)\s*\S|a\s*[\)\.]\s*\S)/m.test(txt)) +
+        Number(/(?:^|\n|\s)\s*(?:\(\s*b\s*\)\s*\S|b\s*[\)\.]\s*\S)/m.test(txt)) +
+        Number(/(?:^|\n|\s)\s*(?:\(\s*c\s*\)\s*\S|c\s*[\)\.]\s*\S)/m.test(txt)) +
+        Number(/(?:^|\n|\s)\s*(?:\(\s*d\s*\)\s*\S|d\s*[\)\.]\s*\S)/m.test(txt));
+      if (lowerHits >= 2) return true;
+      if (/mệnh\s*đề/i.test(txt) && /đúng/i.test(txt) && /sai/i.test(txt)) return true;
+      return false;
+    };
+
+    const groupIllustrations: HTMLElement[][] = grouped.map((grp) => {
+      const clones: HTMLElement[] = [];
+      const keptTables = new Set<Element>();
+
+      for (const node of grp.nodes) {
+        const candidateTables =
+          node.tagName.toLowerCase() === 'table'
+            ? [node]
+            : (Array.from(node.querySelectorAll('table')) as HTMLElement[]);
+        for (const tbl of candidateTables) {
+          if (Array.from(keptTables).some((kt) => kt.contains(tbl))) continue;
+          if (!isOptionOrTfLayoutTable(tbl) && (getCleanElementText(tbl).length > 0 || tbl.querySelector('img, canvas, svg'))) {
+            const tblClone = tbl.cloneNode(true) as HTMLElement;
+            tblClone.style.margin = '6px auto';
+            tblClone.style.maxWidth = '100%';
+            clones.push(tblClone);
+            keptTables.add(tbl);
+          }
+        }
+
+        const candidateGraphics = node.matches('img, canvas, svg')
+          ? [node]
+          : (Array.from(node.querySelectorAll('img, canvas, svg')) as HTMLElement[]);
+        for (const gfx of candidateGraphics) {
+          if (Array.from(keptTables).some((kt) => kt.contains(gfx))) continue;
+          if (!isVisualGraphicElement(gfx)) continue;
+          const wrapper = doc.createElement('div');
+          wrapper.style.margin = '6px auto';
+          wrapper.style.textAlign = 'center';
+          wrapper.style.maxWidth = '100%';
+          const gClone = gfx.cloneNode(true) as HTMLElement;
+          gClone.style.maxWidth = '100%';
+          if (gfx.tagName.toLowerCase() === 'img') {
+            gClone.style.height = 'auto';
+          }
+          wrapper.appendChild(gClone);
+          clones.push(wrapper);
+        }
+      }
+
+      return clones;
+    });
+
+    // Tạo vùng staging chuẩn bề rộng để render riêng phần hình minh họa (hoặc ảnh dự phòng nếu thiếu chữ)
     const staging = doc.createElement('div');
     staging.id = 'auto-crop-question-staging';
     staging.style.width = `${contentWidthPx}px`;
@@ -1469,52 +1554,79 @@ export async function autoCropWordDocxToQuestions(
 
     for (let idx = 0; idx < grouped.length; idx++) {
       const grp = grouped[idx];
-      onProgress?.(`Đang cắt ảnh câu ${idx + 1}/${grouped.length} từ file Word...`);
-
-      staging.innerHTML = '';
-      for (const origNode of grp.nodes) {
-        const clone = origNode.cloneNode(true) as HTMLElement;
-        // Chuẩn hóa nhẹ margin đầu/cuối để khung cắt cân đối
-        clone.style.maxWidth = '100%';
-        staging.appendChild(clone);
-      }
-
-      await waitForIframeAssets(doc);
-
-      let croppedDataUrl = '';
-      if (staging.offsetHeight >= 8 && staging.offsetWidth >= 20) {
-        const rawCanvas = await html2canvas(staging, {
-          scale: 2,
-          backgroundColor: '#ffffff',
-          useCORS: true,
-          logging: false,
-        });
-
-        const MAX_W = 1200;
-        if (rawCanvas.width > MAX_W) {
-          const outCanvas = doc.createElement('canvas');
-          outCanvas.width = MAX_W;
-          outCanvas.height = Math.max(1, Math.round((rawCanvas.height * MAX_W) / rawCanvas.width));
-          const ctx = outCanvas.getContext('2d');
-          if (ctx) {
-            ctx.fillStyle = '#ffffff';
-            ctx.fillRect(0, 0, outCanvas.width, outCanvas.height);
-            ctx.drawImage(rawCanvas, 0, 0, outCanvas.width, outCanvas.height);
-            croppedDataUrl = outCanvas.toDataURL('image/jpeg', 0.9);
-          } else {
-            croppedDataUrl = rawCanvas.toDataURL('image/jpeg', 0.9);
-          }
-        } else {
-          croppedDataUrl = rawCanvas.toDataURL('image/jpeg', 0.9);
-        }
-      }
-
       const fullQText = resolvedParts[idx].fullQText;
       const fullExplText = grp.explanationLines.join('\n').trim();
       const seqNum = idx + 1;
       const finalPart = resolvedParts[idx].part;
       const parsedContent = extractStructuredQuestionContent(fullQText, finalPart);
       const extractedStem = parsedContent.prompt;
+
+      const resolvedMcqOptions = (['A', 'B', 'C', 'D'] as const).map((k) => {
+        const parsedOpt = parsedContent.options.find((o) => o.key === k);
+        return { key: k, text: (parsedOpt?.text || '').trim() };
+      });
+      const resolvedTfItems = (['a', 'b', 'c', 'd'] as const).map((sk) => {
+        const parsedIt = parsedContent.items.find((it) => it.subKey === sk);
+        return { sk, parsedIt, text: (parsedIt?.text || '').trim() };
+      });
+
+      const hasCompleteText =
+        extractedStem.trim().length >= 5 &&
+        (finalPart === 'part_1_mcq'
+          ? resolvedMcqOptions.filter((o) => o.text.length > 0).length >= 3
+          : finalPart === 'part_2_true_false'
+          ? resolvedTfItems.filter((it) => it.text.length > 0).length >= 3
+          : extractedStem.trim().length >= 8);
+
+      const illusClones = groupIllustrations[idx] || [];
+      let croppedDataUrl = '';
+
+      if (illusClones.length > 0 || !hasCompleteText) {
+        onProgress?.(
+          illusClones.length > 0
+            ? `Đang cắt hình minh họa câu ${idx + 1}/${grouped.length} từ file Word...`
+            : `Đang cắt ảnh câu ${idx + 1}/${grouped.length} từ file Word...`
+        );
+
+        staging.innerHTML = '';
+        const nodesToRender = illusClones.length > 0 ? illusClones : grp.nodes;
+        for (const origNode of nodesToRender) {
+          const clone = origNode.cloneNode(true) as HTMLElement;
+          clone.style.maxWidth = '100%';
+          staging.appendChild(clone);
+        }
+
+        await waitForIframeAssets(doc);
+
+        if (staging.offsetHeight >= 8 && staging.offsetWidth >= 20) {
+          const rawCanvas = await html2canvas(staging, {
+            scale: 2,
+            backgroundColor: '#ffffff',
+            useCORS: true,
+            logging: false,
+          });
+
+          const MAX_W = 1200;
+          if (rawCanvas.width > MAX_W) {
+            const outCanvas = doc.createElement('canvas');
+            outCanvas.width = MAX_W;
+            outCanvas.height = Math.max(1, Math.round((rawCanvas.height * MAX_W) / rawCanvas.width));
+            const ctx = outCanvas.getContext('2d');
+            if (ctx) {
+              ctx.fillStyle = '#ffffff';
+              ctx.fillRect(0, 0, outCanvas.width, outCanvas.height);
+              ctx.drawImage(rawCanvas, 0, 0, outCanvas.width, outCanvas.height);
+              croppedDataUrl = outCanvas.toDataURL('image/jpeg', 0.9);
+            } else {
+              croppedDataUrl = rawCanvas.toDataURL('image/jpeg', 0.9);
+            }
+          } else {
+            croppedDataUrl = rawCanvas.toDataURL('image/jpeg', 0.9);
+          }
+        }
+      } else {
+        onProgress?.(`Đang bóc tách câu ${idx + 1}/${grouped.length} từ file Word...`);
+      }
 
       const numCandidates = [grp.declaredNumber, grp.localPartNumber, seqNum];
 
@@ -1524,13 +1636,11 @@ export async function autoCropWordDocxToQuestions(
           tfKey = parsedKeys.byPart?.part_2_true_false?.[n] || parsedKeys.tfAnswers[n];
           if (tfKey) break;
         }
-        const subKeys: Array<'a' | 'b' | 'c' | 'd'> = ['a', 'b', 'c', 'd'];
-        const items = subKeys.map((sk) => {
-          const parsedIt = parsedContent.items.find((it) => it.subKey === sk);
+        const items = resolvedTfItems.map(({ sk, parsedIt, text: itemText }) => {
           return {
             id: `tf_${sk}_${baseTs}_${idx}`,
             subKey: sk,
-            text: parsedIt?.text || '',
+            text: itemText,
             isCorrect:
               tfKey && tfKey[sk] !== undefined
                 ? tfKey[sk]
@@ -1604,10 +1714,7 @@ export async function autoCropWordDocxToQuestions(
           prompt: extractedStem || `Câu ${seqNum}. Chọn một phương án đúng nhất:`,
           pdfAttachmentUrl: croppedDataUrl || undefined,
           imageAttachment: croppedDataUrl || undefined,
-          options: (['A', 'B', 'C', 'D'] as const).map((k) => {
-            const parsedOpt = parsedContent.options.find((o) => o.key === k);
-            return { key: k, text: parsedOpt?.text || '' };
-          }),
+          options: resolvedMcqOptions,
           correctAnswer: mcqAns,
           explanation: fullExplText || '',
           points: 0.25,

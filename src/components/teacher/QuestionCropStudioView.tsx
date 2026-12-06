@@ -98,7 +98,6 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
   });
 
   const [activeQuestionId, setActiveQuestionId] = useState<string | null>(null);
-  const [autoCropMode, setAutoCropMode] = useState<'smart' | 'fast'>('smart');
   const [isAiCroppingAll, setIsAiCroppingAll] = useState<boolean>(false);
   const [isPublishingExam, setIsPublishingExam] = useState<boolean>(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -767,12 +766,11 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
           }
         }
       }
-      // 2. FILE PDF: Hệ thống AI lai thông minh (AI Vision + Neo tọa độ PDF + khe trắng pixel, tự lùi tọa độ/khe trắng)
+      // 2. FILE PDF: Hệ thống AI hợp nhất (AI Vision + Neo tọa độ PDF + khe trắng pixel, tự lùi tọa độ/khe trắng)
       else if (documentData?.isPdf && (documentData.rawFile || documentData.fileUrl || documentData.fileBase64)) {
         const pdfSource = documentData.rawFile || documentData.fileUrl || documentData.fileBase64!;
         const pdfRes = await autoCropPdfDocument(pdfSource, {
           onProgress: (msg) => setStatusMessage(msg),
-          cropMode: autoCropMode,
         });
         croppedQuestions = pdfRes.questions;
         detectedMeta = pdfRes.metadata || {};
@@ -824,9 +822,14 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
         const p1 = croppedQuestions.filter((q) => q.part === 'part_1_mcq').length;
         const p2 = croppedQuestions.filter((q) => q.part === 'part_2_true_false').length;
         const p3 = croppedQuestions.filter((q) => q.part === 'part_3_short_answer').length;
+        const withImg = croppedQuestions.filter((q) => Boolean(q.pdfAttachmentUrl || q.imageAttachment)).length;
+        const imgNote =
+          withImg > 0
+            ? `, tách riêng ${withImg} hình minh họa`
+            : ', toàn bộ ở dạng chữ & công thức';
         setStatusMessage(
           noticeMsg ||
-            `Đã tự động cắt ${croppedQuestions.length} câu hỏi (${p1} MCQ, ${p2} Đúng/Sai, ${p3} Trả lời ngắn) bằng ${usedVisualMethodLabel}! Thầy/Cô có thể kiểm tra và tinh chỉnh đáp án ở cột bên phải.`
+            `Đã tự động nhận ${croppedQuestions.length} câu hỏi (${p1} MCQ, ${p2} Đúng/Sai, ${p3} Trả lời ngắn${imgNote}) bằng ${usedVisualMethodLabel}!`
         );
         return;
       }
@@ -1105,29 +1108,15 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
               <span>Quay Lại</span>
             </button>
 
-            <div className="flex items-center rounded-xl border border-purple-200 bg-purple-50 p-0.5">
-              {documentData?.isPdf && (
-                <select
-                  value={autoCropMode}
-                  onChange={(e) => setAutoCropMode(e.target.value as 'smart' | 'fast')}
-                  disabled={isAiCroppingAll}
-                  title="Chọn chế độ tự động cắt đề PDF"
-                  className="bg-transparent text-purple-800 text-[11px] font-bold px-2 py-1.5 outline-none cursor-pointer border-r border-purple-200"
-                >
-                  <option value="smart">AI Thông Minh</option>
-                  <option value="fast">Nhanh (Tọa độ)</option>
-                </select>
-              )}
-              <button
-                type="button"
-                onClick={handleAutoCropAllQuestions}
-                disabled={isAiCroppingAll}
-                className="px-3.5 py-1.5 rounded-lg hover:bg-purple-100 text-purple-700 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
-              >
-                <Sparkles size={14} className={isAiCroppingAll ? 'animate-spin' : ''} />
-                <span>{isAiCroppingAll ? 'Đang Nhận Diện...' : 'AI Cắt Tự Động Toàn Đề'}</span>
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={handleAutoCropAllQuestions}
+              disabled={isAiCroppingAll}
+              className="px-4 py-2 rounded-xl border border-purple-200 bg-purple-50 hover:bg-purple-100 text-purple-700 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+            >
+              <Sparkles size={14} className={isAiCroppingAll ? 'animate-spin' : ''} />
+              <span>{isAiCroppingAll ? 'Đang Nhận Diện...' : 'AI Cắt Tự Động Toàn Đề'}</span>
+            </button>
 
             <button
               type="button"
