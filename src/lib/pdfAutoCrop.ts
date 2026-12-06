@@ -2,6 +2,8 @@ import { Question, QuestionPart1MCQ, QuestionPart2TrueFalse, QuestionPart3ShortA
 import { extractAnswerKeysFromTable, extractExamMetadataFromHeader } from './latexExamParser';
 import { cleanQuestionStemPrefix, extractStructuredQuestionContent } from './questionTextExtractor';
 
+export type AutoCropMode = 'image_crop' | 'extract_text';
+
 export interface PdfAutoCropResult {
   questions: Question[];
   extractedText: string;
@@ -940,7 +942,8 @@ function finalizeQuestionsFromRaw(
   fullDocumentText: string,
   answerKeyText: string,
   idPrefix: string,
-  structuredEntries: VisionAnswerKeyEntry[] = []
+  structuredEntries: VisionAnswerKeyEntry[] = [],
+  cropMode: AutoCropMode = 'extract_text'
 ): Question[] {
   const parsedKeys = answerKeyText
     ? extractAnswerKeysFromTable(answerKeyText, true)
@@ -1105,13 +1108,17 @@ function finalizeQuestionsFromRaw(
         ? resolvedTfTexts.filter((it) => it.text.length > 0).length >= 3
         : extractedStem.trim().length >= 8);
 
-    // Chỉ gắn ảnh phần hình minh họa; bỏ qua ảnh chụp chữ nếu đã trích xuất đủ đề/đáp án
+    const isImageOnlyMode = cropMode === 'image_crop';
     const figureDataUrl = stitchCanvasesToDataUrl(item.canvases);
-    const croppedDataUrl =
-      figureDataUrl ||
-      (!hasCompleteText && item.fallbackCanvases && item.fallbackCanvases.length > 0
+    const fallbackDataUrl =
+      item.fallbackCanvases && item.fallbackCanvases.length > 0
         ? stitchCanvasesToDataUrl(item.fallbackCanvases)
-        : '');
+        : '';
+
+    // Nếu ở chế độ Cắt câu hỏi (giống ban đầu): luôn ưu tiên ảnh nguyên câu; nếu ở chế độ Trích xuất: chỉ gắn ảnh hình minh họa (hoặc dự phòng nếu thiếu chữ)
+    const croppedDataUrl = isImageOnlyMode
+      ? fallbackDataUrl || figureDataUrl
+      : figureDataUrl || (!hasCompleteText ? fallbackDataUrl : '');
 
     if (finalPart === 'part_2_true_false') {
       let tfKey: Record<string, boolean> | undefined;
@@ -1135,7 +1142,9 @@ function finalizeQuestionsFromRaw(
         id: `${idPrefix}_${baseTs}_${seqNum}`,
         part: 'part_2_true_false',
         questionNumber: seqNum,
-        prompt: extractedStem || `Câu ${seqNum}. Xét tính đúng/sai của các mệnh đề sau:`,
+        prompt: isImageOnlyMode
+          ? `Câu ${seqNum}. Xét tính đúng/sai của các mệnh đề sau:`
+          : extractedStem || `Câu ${seqNum}. Xét tính đúng/sai của các mệnh đề sau:`,
         pdfAttachmentUrl: croppedDataUrl || undefined,
         imageAttachment: croppedDataUrl || undefined,
         items: resolvedTfTexts.map(({ sk, visionIt, parsedIt, text: itemText }) => {
@@ -1150,7 +1159,7 @@ function finalizeQuestionsFromRaw(
           return {
             id: `tf_${sk}_${baseTs}_${i}`,
             subKey: sk,
-            text: itemText,
+            text: isImageOnlyMode ? '' : itemText,
             isCorrect: resolvedCorrect,
           };
         }),
@@ -1180,7 +1189,9 @@ function finalizeQuestionsFromRaw(
         id: `${idPrefix}_${baseTs}_${seqNum}`,
         part: 'part_3_short_answer',
         questionNumber: seqNum,
-        prompt: extractedStem || `Câu ${seqNum}. Điền đáp số của bài toán:`,
+        prompt: isImageOnlyMode
+          ? `Câu ${seqNum}. Điền đáp số của bài toán:`
+          : extractedStem || `Câu ${seqNum}. Điền đáp số của bài toán:`,
         pdfAttachmentUrl: croppedDataUrl || undefined,
         imageAttachment: croppedDataUrl || undefined,
         correctAnswer: ans,
@@ -1213,10 +1224,14 @@ function finalizeQuestionsFromRaw(
         id: `${idPrefix}_${baseTs}_${seqNum}`,
         part: 'part_1_mcq',
         questionNumber: seqNum,
-        prompt: extractedStem || `Câu ${seqNum}. Chọn một phương án đúng nhất:`,
+        prompt: isImageOnlyMode
+          ? `Câu ${seqNum}. Chọn một phương án đúng nhất:`
+          : extractedStem || `Câu ${seqNum}. Chọn một phương án đúng nhất:`,
         pdfAttachmentUrl: croppedDataUrl || undefined,
         imageAttachment: croppedDataUrl || undefined,
-        options: resolvedOptions,
+        options: isImageOnlyMode
+          ? (['A', 'B', 'C', 'D'] as const).map((k) => ({ key: k, text: '' }))
+          : resolvedOptions,
         correctAnswer: mcqAns,
         explanation: fullExpl,
         points: 0.25,
@@ -1600,6 +1615,7 @@ export async function autoCropPageCanvasesByLayout(
     onProgress?: (msg: string) => void;
     initialExtractedText?: string;
     visionErrorReason?: string;
+    cropMode?: AutoCropMode;
   }
 ): Promise<PdfAutoCropResult> {
   const onProgress = options?.onProgress;
@@ -1612,7 +1628,7 @@ export async function autoCropPageCanvasesByLayout(
   }
 
   const fullText = options?.initialExtractedText || '';
-  const questions = finalizeQuestionsFromRaw(rawQuestions, fullText, '', 'q_layout');
+  const questions = finalizeQuestionsFromRaw(rawQuestions, fullText, '', 'q_layout', [], options?.cropMode || 'extract_text');
   const layoutMeta = extractExamMetadataFromHeader(fullText);
 
   const reasonPrefix = options?.visionErrorReason ? `${options.visionErrorReason} ` : '';
@@ -1771,9 +1787,11 @@ export async function autoCropPageCanvasesWithVision(
     pageTexts?: string[];
     pageSegmentsList?: PdfTextSegment[][];
     skipLocalLayoutFallback?: boolean;
+    cropMode?: AutoCropMode;
   }
 ): Promise<PdfAutoCropResult> {
   const onProgress = options?.onProgress;
+  const cropMode: AutoCropMode = options?.cropMode || 'extract_text';
   const rawQuestions: RawCroppedQuestion[] = [];
   const answerKeyParts: string[] = [];
   const structuredAnswerKeys: VisionAnswerKeyEntry[] = [];
@@ -1829,6 +1847,7 @@ export async function autoCropPageCanvasesWithVision(
           extractedPageText,
           pageTextHints,
           trailingQuestionSummary,
+          cropMode,
         }),
       });
 
@@ -1912,9 +1931,11 @@ export async function autoCropPageCanvasesWithVision(
             for (const cs of contSegs) prevQ.textLines.push(cs.text);
           }
 
-          // Chỉ cắt phần hình (nếu có) từ phần tràn sang trang tiếp theo
+          // Nếu là Cắt câu hỏi -> ghép nguyên ảnh tràn; nếu Trích xuất -> chỉ cắt phần hình (nếu có)
           const contFig =
-            contSegs.length > 0
+            cropMode === 'image_crop'
+              ? contSlice
+              : contSegs.length > 0
               ? extractFigureCanvasOutsideText(canvas, x0, safeCont.y0, x1, safeCont.y1, contSegs)
               : prevQ.hasIllustration
               ? contSlice
@@ -1937,7 +1958,9 @@ export async function autoCropPageCanvasesWithVision(
 
           let scFigCrop: HTMLCanvasElement | null = null;
           const scHasIllus = Boolean(sc.hasIllustration);
-          if (scHasIllus) {
+          if (cropMode === 'image_crop') {
+            scFigCrop = scCrop;
+          } else if (scHasIllus) {
             if (sc.figureBox && typeof sc.figureBox === 'object') {
               const fb = sc.figureBox;
               const fx0 = Math.max(0, ((Number(fb.xmin) || 0) - 6) / 1000) * canvas.width;
@@ -2193,9 +2216,12 @@ export async function autoCropPageCanvasesWithVision(
           textLines.push(String(box.promptText || box.shortSummary));
         }
 
-        // CHỈ cắt riêng phần hình minh họa nếu câu hỏi thực sự có hình/đồ thị/bảng biến thiên
+        // Nếu Cắt câu hỏi -> lấy ảnh nguyên câu; nếu Trích xuất -> chỉ cắt riêng phần hình minh họa
         const hasIllus = Boolean(box.hasIllustration);
-        if (hasIllus) {
+        if (cropMode === 'image_crop') {
+          if (mainCrop) canvases.push(mainCrop);
+          if (secCrop) canvases.push(secCrop);
+        } else if (hasIllus) {
           let figCrop: HTMLCanvasElement | null = null;
           if (box.figureBox && typeof box.figureBox === 'object') {
             const fb = box.figureBox;
@@ -2318,6 +2344,7 @@ export async function autoCropPageCanvasesWithVision(
       onProgress,
       initialExtractedText: options?.initialExtractedText,
       visionErrorReason: lastErrorMsg || undefined,
+      cropMode,
     });
   }
 
@@ -2328,7 +2355,8 @@ export async function autoCropPageCanvasesWithVision(
     fullText,
     answerText,
     'q_vision',
-    structuredAnswerKeys
+    structuredAnswerKeys,
+    cropMode
   );
 
   const visionMeta = extractExamMetadataFromHeader(fullText);
@@ -2350,6 +2378,7 @@ export async function autoCropImagePages(
   options?: {
     onProgress?: (msg: string) => void;
     initialExtractedText?: string;
+    cropMode?: AutoCropMode;
   }
 ): Promise<PdfAutoCropResult> {
   const onProgress = options?.onProgress;
@@ -2397,7 +2426,8 @@ function runPdfCoordinateCrop(
   pageSegmentsList: PdfTextSegment[][],
   fullExtractedText: string,
   cauHits: number,
-  onProgress?: (msg: string) => void
+  onProgress?: (msg: string) => void,
+  cropMode: AutoCropMode = 'extract_text'
 ): PdfAutoCropResult | null {
   const numPages = pageCanvases.length;
   const allColumns: ColumnSlice[] = [];
@@ -2510,7 +2540,10 @@ function runPdfCoordinateCrop(
           'down'
         );
         const contCanvas = cropCanvasWithTrim(col.canvas, col.cropXMin, y0, col.cropXMax, y1);
-        const contFig = extractFigureCanvasOutsideText(col.canvas, col.cropXMin, y0, col.cropXMax, y1, leadingSegs);
+        const contFig =
+          cropMode === 'image_crop'
+            ? contCanvas
+            : extractFigureCanvasOutsideText(col.canvas, col.cropXMin, y0, col.cropXMax, y1, leadingSegs);
         if (contCanvas || leadingSegs.length > 0) {
           const lastQ = rawQuestions[rawQuestions.length - 1];
           if (contFig) lastQ.canvases.push(contFig);
@@ -2617,7 +2650,10 @@ function runPdfCoordinateCrop(
           : rawBottom;
 
         const cropped = cropCanvasWithTrim(col.canvas, col.cropXMin, y0, col.cropXMax, y1);
-        const figCrop = extractFigureCanvasOutsideText(col.canvas, col.cropXMin, y0, col.cropXMax, y1, qSegs);
+        const figCrop =
+          cropMode === 'image_crop'
+            ? cropped
+            : extractFigureCanvasOutsideText(col.canvas, col.cropXMin, y0, col.cropXMax, y1, qSegs);
         const qLines = qSegs.map((s) => s.text);
 
         if (cropped || qLines.length > 0) {
@@ -2641,7 +2677,7 @@ function runPdfCoordinateCrop(
   }
 
   const answerText = answerKeyLines.join('\n');
-  const questions = finalizeQuestionsFromRaw(rawQuestions, fullExtractedText, answerText, 'q_pdfcrop');
+  const questions = finalizeQuestionsFromRaw(rawQuestions, fullExtractedText, answerText, 'q_pdfcrop', [], cropMode);
   const coordMeta = extractExamMetadataFromHeader(fullExtractedText);
 
   return {
@@ -2665,9 +2701,11 @@ export async function autoCropPdfDocument(
   pdfSource: string | File | ArrayBuffer | Uint8Array,
   options?: {
     onProgress?: (msg: string) => void;
+    cropMode?: AutoCropMode;
   }
 ): Promise<PdfAutoCropResult> {
   const onProgress = options?.onProgress;
+  const cropMode: AutoCropMode = options?.cropMode || 'extract_text';
 
   let pdfjs = (window as any).pdfjsLib;
   if (!pdfjs) {
@@ -2760,6 +2798,7 @@ export async function autoCropPdfDocument(
       pageTexts,
       pageSegmentsList,
       skipLocalLayoutFallback: hasUsableDigitalText,
+      cropMode,
     });
 
     if (visionResult.questions.length > 0) {
@@ -2774,7 +2813,8 @@ export async function autoCropPdfDocument(
         pageSegmentsList,
         fullExtractedText,
         quality.cauHits,
-        onProgress
+        onProgress,
+        cropMode
       );
       if (coordFallback && coordFallback.questions.length > 0) {
         return {
@@ -2790,6 +2830,7 @@ export async function autoCropPdfDocument(
       onProgress,
       initialExtractedText: fullExtractedText,
       visionErrorReason: visionResult.errorMessage,
+      cropMode,
     });
   }
 
@@ -2799,7 +2840,8 @@ export async function autoCropPdfDocument(
     pageSegmentsList,
     fullExtractedText,
     quality.cauHits,
-    onProgress
+    onProgress,
+    cropMode
   );
   if (coordResult && coordResult.questions.length > 0) {
     return coordResult;
@@ -2811,5 +2853,6 @@ export async function autoCropPdfDocument(
     initialExtractedText: fullExtractedText,
     pageTexts,
     pageSegmentsList,
+    cropMode,
   });
 }

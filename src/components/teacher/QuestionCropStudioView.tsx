@@ -5,7 +5,7 @@ import { LatexLivePreview } from './LatexFieldTools';
 import { ExamImage } from '../common/ExamImage';
 import { parseExamFromLatexOrText } from '../../lib/latexExamParser';
 import { cleanPdfNoiseAndOcr } from '../../lib/ocrNoiseCleaner';
-import { autoCropPdfDocument, autoCropImagePages } from '../../lib/pdfAutoCrop';
+import { autoCropPdfDocument, autoCropImagePages, AutoCropMode } from '../../lib/pdfAutoCrop';
 import { convertQuestionPart, getExamPartShortLabel } from '../../lib/questionConvert';
 import {
   Scissors,
@@ -99,6 +99,7 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
 
   const [activeQuestionId, setActiveQuestionId] = useState<string | null>(null);
   const [isAiCroppingAll, setIsAiCroppingAll] = useState<boolean>(false);
+  const [activeAiCropMode, setActiveAiCropMode] = useState<AutoCropMode | null>(null);
   const [isPublishingExam, setIsPublishingExam] = useState<boolean>(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [cropError, setCropError] = useState<string | null>(null);
@@ -692,8 +693,8 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
     );
   };
 
-  // Tự động nhận diện và cắt ảnh từng câu hỏi chuẩn xác từ PDF, Word hoặc Ảnh đề thi
-  const handleAutoCropAllQuestions = async () => {
+  // Tự động nhận diện đề thi theo 2 chế độ: 'image_crop' (cắt ảnh nguyên câu) hoặc 'extract_text' (trích xuất chữ + đáp án A/B/C/D)
+  const handleAutoCropAllQuestions = async (cropMode: AutoCropMode = 'extract_text') => {
     if (
       !documentData ||
       (!documentData.rawFile &&
@@ -707,8 +708,13 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
     }
 
     setIsAiCroppingAll(true);
+    setActiveAiCropMode(cropMode);
     setCropError(null);
-    setStatusMessage('Đang phân tích bố cục tài liệu và tự động cắt từng câu hỏi...');
+    setStatusMessage(
+      cropMode === 'image_crop'
+        ? 'Đang tự động cắt ảnh từng câu hỏi như ban đầu...'
+        : 'Đang nhận diện đề bài, đáp án A/B/C/D và tách riêng hình minh họa...'
+    );
 
     try {
       const safeExamDuration = Math.max(1, Number(examDuration) || 90);
@@ -741,6 +747,7 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
           const { autoCropWordDocxToQuestions } = await import('../../lib/wordExamUtils');
           const wordResult = await autoCropWordDocxToQuestions(docxBuffer, {
             onProgress: (msg) => setStatusMessage(msg),
+            cropMode,
           });
           croppedQuestions = wordResult.questions;
           detectedMeta = wordResult.metadata || {};
@@ -754,6 +761,7 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
           const imgRes = await autoCropImagePages(documentData.pageImages, {
             onProgress: (msg) => setStatusMessage(msg),
             initialExtractedText: documentData.extractedText,
+            cropMode,
           });
           croppedQuestions = imgRes.questions;
           detectedMeta = imgRes.metadata || {};
@@ -771,6 +779,7 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
         const pdfSource = documentData.rawFile || documentData.fileUrl || documentData.fileBase64!;
         const pdfRes = await autoCropPdfDocument(pdfSource, {
           onProgress: (msg) => setStatusMessage(msg),
+          cropMode,
         });
         croppedQuestions = pdfRes.questions;
         detectedMeta = pdfRes.metadata || {};
@@ -800,6 +809,7 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
         const imgRes = await autoCropImagePages(imgs, {
           onProgress: (msg) => setStatusMessage(msg),
           initialExtractedText: documentData.extractedText,
+          cropMode,
         });
         croppedQuestions = imgRes.questions;
         detectedMeta = imgRes.metadata || {};
@@ -823,14 +833,21 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
         const p2 = croppedQuestions.filter((q) => q.part === 'part_2_true_false').length;
         const p3 = croppedQuestions.filter((q) => q.part === 'part_3_short_answer').length;
         const withImg = croppedQuestions.filter((q) => Boolean(q.pdfAttachmentUrl || q.imageAttachment)).length;
-        const imgNote =
-          withImg > 0
-            ? `, tách riêng ${withImg} hình minh họa`
-            : ', toàn bộ ở dạng chữ & công thức';
-        setStatusMessage(
-          noticeMsg ||
-            `Đã tự động nhận ${croppedQuestions.length} câu hỏi (${p1} MCQ, ${p2} Đúng/Sai, ${p3} Trả lời ngắn${imgNote}) bằng ${usedVisualMethodLabel}!`
-        );
+        if (cropMode === 'image_crop') {
+          setStatusMessage(
+            noticeMsg ||
+              `Đã cắt ảnh ${croppedQuestions.length} câu hỏi (${p1} MCQ, ${p2} Đúng/Sai, ${p3} Trả lời ngắn) bằng ${usedVisualMethodLabel}!`
+          );
+        } else {
+          const imgNote =
+            withImg > 0
+              ? `, tách riêng ${withImg} hình minh họa`
+              : ', toàn bộ ở dạng chữ & công thức';
+          setStatusMessage(
+            noticeMsg ||
+              `Đã trích xuất ${croppedQuestions.length} câu hỏi (${p1} MCQ, ${p2} Đúng/Sai, ${p3} Trả lời ngắn${imgNote}) bằng ${usedVisualMethodLabel}!`
+          );
+        }
         return;
       }
 
@@ -894,6 +911,7 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
       setCropError(err?.message || 'Có lỗi khi tự động cắt đề. Thầy/Cô có thể khoanh chuột cắt thủ công từng câu.');
     } finally {
       setIsAiCroppingAll(false);
+      setActiveAiCropMode(null);
     }
   };
 
@@ -1108,15 +1126,33 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
               <span>Quay Lại</span>
             </button>
 
-            <button
-              type="button"
-              onClick={handleAutoCropAllQuestions}
-              disabled={isAiCroppingAll}
-              className="px-4 py-2 rounded-xl border border-purple-200 bg-purple-50 hover:bg-purple-100 text-purple-700 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
-            >
-              <Sparkles size={14} className={isAiCroppingAll ? 'animate-spin' : ''} />
-              <span>{isAiCroppingAll ? 'Đang Nhận Diện...' : 'AI Cắt Tự Động Toàn Đề'}</span>
-            </button>
+            <div className="inline-flex items-center gap-1 p-1 rounded-2xl bg-slate-100 border border-slate-200">
+              <button
+                type="button"
+                onClick={() => handleAutoCropAllQuestions('image_crop')}
+                disabled={isAiCroppingAll}
+                title="Cắt ảnh từng câu hỏi nguyên bản giống như ban đầu"
+                className="px-3 py-1.5 rounded-xl bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-200/80 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 shadow-2xs"
+              >
+                {isAiCroppingAll && activeAiCropMode === 'image_crop' ? (
+                  <Loader2 size={14} className="animate-spin" />
+                ) : (
+                  <Scissors size={14} />
+                )}
+                <span>{isAiCroppingAll && activeAiCropMode === 'image_crop' ? 'Đang Cắt Ảnh...' : 'AI Cắt Câu Hỏi'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleAutoCropAllQuestions('extract_text')}
+                disabled={isAiCroppingAll}
+                title="Nhận diện nội dung câu hỏi, đáp án A/B/C/D, mệnh đề a/b/c/d và chỉ cắt riêng hình minh họa"
+                className="px-3 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 shadow-xs"
+              >
+                <Sparkles size={14} className={isAiCroppingAll && activeAiCropMode === 'extract_text' ? 'animate-spin' : ''} />
+                <span>{isAiCroppingAll && activeAiCropMode === 'extract_text' ? 'Đang Trích Xuất...' : 'AI Cắt Trích Xuất'}</span>
+              </button>
+            </div>
 
             <button
               type="button"

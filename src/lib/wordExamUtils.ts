@@ -1061,9 +1061,11 @@ export async function autoCropWordDocxToQuestions(
   arrayBuffer: ArrayBuffer,
   options?: {
     onProgress?: (msg: string) => void;
+    cropMode?: 'image_crop' | 'extract_text';
   }
 ): Promise<WordAutoCropResult> {
   const onProgress = options?.onProgress;
+  const isImageOnlyMode = (options?.cropMode || 'extract_text') === 'image_crop';
   onProgress?.('Đang phân tích cấu trúc tài liệu Word...');
 
   const extractedText = await extractWordTextFromDocx(arrayBuffer);
@@ -1578,18 +1580,18 @@ export async function autoCropWordDocxToQuestions(
           ? resolvedTfItems.filter((it) => it.text.length > 0).length >= 3
           : extractedStem.trim().length >= 8);
 
-      const illusClones = groupIllustrations[idx] || [];
+      const illusClones = isImageOnlyMode ? [] : groupIllustrations[idx] || [];
       let croppedDataUrl = '';
 
-      if (illusClones.length > 0 || !hasCompleteText) {
+      if (isImageOnlyMode || illusClones.length > 0 || !hasCompleteText) {
         onProgress?.(
-          illusClones.length > 0
+          !isImageOnlyMode && illusClones.length > 0
             ? `Đang cắt hình minh họa câu ${idx + 1}/${grouped.length} từ file Word...`
             : `Đang cắt ảnh câu ${idx + 1}/${grouped.length} từ file Word...`
         );
 
         staging.innerHTML = '';
-        const nodesToRender = illusClones.length > 0 ? illusClones : grp.nodes;
+        const nodesToRender = !isImageOnlyMode && illusClones.length > 0 ? illusClones : grp.nodes;
         for (const origNode of nodesToRender) {
           const clone = origNode.cloneNode(true) as HTMLElement;
           clone.style.maxWidth = '100%';
@@ -1640,7 +1642,7 @@ export async function autoCropWordDocxToQuestions(
           return {
             id: `tf_${sk}_${baseTs}_${idx}`,
             subKey: sk,
-            text: itemText,
+            text: isImageOnlyMode ? '' : itemText,
             isCorrect:
               tfKey && tfKey[sk] !== undefined
                 ? tfKey[sk]
@@ -1654,7 +1656,9 @@ export async function autoCropWordDocxToQuestions(
           id: `q_word_${baseTs}_${seqNum}`,
           part: 'part_2_true_false',
           questionNumber: seqNum,
-          prompt: extractedStem || `Câu ${seqNum}. Xét tính đúng/sai của các mệnh đề sau:`,
+          prompt: isImageOnlyMode
+            ? `Câu ${seqNum}. Xét tính đúng/sai của các mệnh đề sau:`
+            : extractedStem || `Câu ${seqNum}. Xét tính đúng/sai của các mệnh đề sau:`,
           pdfAttachmentUrl: croppedDataUrl || undefined,
           imageAttachment: croppedDataUrl || undefined,
           items,
@@ -1683,7 +1687,9 @@ export async function autoCropWordDocxToQuestions(
           id: `q_word_${baseTs}_${seqNum}`,
           part: 'part_3_short_answer',
           questionNumber: seqNum,
-          prompt: extractedStem || `Câu ${seqNum}. Điền đáp số của bài toán:`,
+          prompt: isImageOnlyMode
+            ? `Câu ${seqNum}. Điền đáp số của bài toán:`
+            : extractedStem || `Câu ${seqNum}. Điền đáp số của bài toán:`,
           pdfAttachmentUrl: croppedDataUrl || undefined,
           imageAttachment: croppedDataUrl || undefined,
           correctAnswer: shortAns,
@@ -1711,10 +1717,14 @@ export async function autoCropWordDocxToQuestions(
           id: `q_word_${baseTs}_${seqNum}`,
           part: 'part_1_mcq',
           questionNumber: seqNum,
-          prompt: extractedStem || `Câu ${seqNum}. Chọn một phương án đúng nhất:`,
+          prompt: isImageOnlyMode
+            ? `Câu ${seqNum}. Chọn một phương án đúng nhất:`
+            : extractedStem || `Câu ${seqNum}. Chọn một phương án đúng nhất:`,
           pdfAttachmentUrl: croppedDataUrl || undefined,
           imageAttachment: croppedDataUrl || undefined,
-          options: resolvedMcqOptions,
+          options: isImageOnlyMode
+            ? (['A', 'B', 'C', 'D'] as const).map((k) => ({ key: k, text: '' }))
+            : resolvedMcqOptions,
           correctAnswer: mcqAns,
           explanation: fullExplText || '',
           points: 0.25,
