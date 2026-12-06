@@ -1,0 +1,653 @@
+import { ExamPartType, Question, QuestionPart1MCQ, QuestionPart2TrueFalse, QuestionPart3ShortAnswer } from '../types/math';
+import { ExtractedAnswerKeys, extractAnswerKeysFromTable } from './latexExamParser';
+import { extractWordTextFromDocx } from './wordExamUtils';
+import type { CropDocumentData } from '../components/teacher/QuestionCropStudioView';
+
+export interface RecognizedAnswerEntry {
+  part: ExamPartType;
+  questionNumber: number;
+  mcqAnswer?: 'A' | 'B' | 'C' | 'D';
+  tfAnswers?: boolean[];
+  shortAnswer?: string;
+  explanation?: string;
+}
+
+export interface AnswerKeyExtractionResult {
+  entries: RecognizedAnswerEntry[];
+  rawText: string;
+  detectedFormatNote?: string;
+  numberingMode?: 'reset_per_part' | 'sequential' | 'mixed';
+  source: 'regex' | 'gemini_ai';
+}
+
+export interface ApplyAnswerKeysSummary {
+  updatedQuestions: Question[];
+  matchedCount: number;
+  matchedByPart: {
+    part1: number;
+    part2: number;
+    part3: number;
+  };
+  unmatchedEntriesCount: number;
+}
+
+export function buildQuestionsSummary(questions: Question[]) {
+  const partCounters: Record<ExamPartType, number> = {
+    part_1_mcq: 0,
+    part_2_true_false: 0,
+    part_3_short_answer: 0,
+  };
+  return questions.map((q, idx) => {
+    partCounters[q.part] = (partCounters[q.part] || 0) + 1;
+    return {
+      index: idx + 1,
+      part: q.part,
+      questionNumber: q.questionNumber || idx + 1,
+      partLocalNumber: partCounters[q.part],
+    };
+  });
+}
+
+export function convertExtractedKeysToEntries(extracted: ExtractedAnswerKeys): RecognizedAnswerEntry[] {
+  const entries: RecognizedAnswerEntry[] = [];
+  const seen = new Set<string>();
+
+  const p1Map =
+    extracted.byPart?.part_1_mcq && Object.keys(extracted.byPart.part_1_mcq).length > 0
+      ? extracted.byPart.part_1_mcq
+      : extracted.mcqAnswers;
+  Object.entries(p1Map)
+    .map(([num, ans]) => [Number(num), ans] as const)
+    .sort((a, b) => a[0] - b[0])
+    .forEach(([qNum, ans]) => {
+      if (!Number.isFinite(qNum) || qNum <= 0) return;
+      const upper = String(ans || '').trim().toUpperCase();
+      if (!['A', 'B', 'C', 'D'].includes(upper)) return;
+      const key = `part_1_mcq:${qNum}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      entries.push({
+        part: 'part_1_mcq',
+        questionNumber: qNum,
+        mcqAnswer: upper as 'A' | 'B' | 'C' | 'D',
+      });
+    });
+
+  const p2Map =
+    extracted.byPart?.part_2_true_false && Object.keys(extracted.byPart.part_2_true_false).length > 0
+      ? extracted.byPart.part_2_true_false
+      : extracted.tfAnswers;
+  Object.entries(p2Map)
+    .map(([num, map]) => [Number(num), map] as const)
+    .sort((a, b) => a[0] - b[0])
+    .forEach(([qNum, itemsMap]) => {
+      if (!Number.isFinite(qNum) || qNum <= 0 || !itemsMap) return;
+      const tfArr = (['a', 'b', 'c', 'd'] as const).map((sk) => Boolean(itemsMap[sk]));
+      const key = `part_2_true_false:${qNum}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      entries.push({
+        part: 'part_2_true_false',
+        questionNumber: qNum,
+        tfAnswers: tfArr,
+      });
+    });
+
+  const p3Map =
+    extracted.byPart?.part_3_short_answer && Object.keys(extracted.byPart.part_3_short_answer).length > 0
+      ? extracted.byPart.part_3_short_answer
+      : extracted.shortAnswers;
+  Object.entries(p3Map)
+    .map(([num, val]) => [Number(num), val] as const)
+    .sort((a, b) => a[0] - b[0])
+    .forEach(([qNum, val]) => {
+      if (!Number.isFinite(qNum) || qNum <= 0) return;
+      const cleanVal = String(val || '').trim().replace(/,/g, '.').slice(0, 12);
+      if (!cleanVal) return;
+      const key = `part_3_short_answer:${qNum}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      entries.push({
+        part: 'part_3_short_answer',
+        questionNumber: qNum,
+        shortAnswer: cleanVal,
+      });
+    });
+
+  return entries;
+}
+
+/**
+ * Phân tích nhanh bảng đáp án từ văn bản thô bằng bộ bóc tách cục bộ (không cần gọi API).
+ */
+export function parseAnswerKeysLocally(
+  rawText: string,
+  forceTreatAsAnswerSection: boolean = true
+): AnswerKeyExtractionResult {
+  const cleaned = (rawText || '').trim();
+  if (!cleaned) {
+    return { entries: [], rawText: '', source: 'regex' };
+  }
+
+  const extracted = extractAnswerKeysFromTable(cleaned, forceTreatAsAnswerSection);
+  let entries = convertExtractedKeysToEntries(extracted);
+
+  // Hỗ trợ thêm dạng giáo viên dán một dãy chữ đáp án liền hoặc cách khoảng trắng (VD: "A B C D A C..." hoặc "ABCDAB")
+  if (entries.length === 0) {
+    const tokens = cleaned
+      .replace(/[,;|\t\r\n]+/g, ' ')
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean);
+    if (tokens.length >= 3 && tokens.every((t) => /^[A-D]$/i.test(t))) {
+      entries = tokens.map((t, i) => ({
+        part: 'part_1_mcq' as const,
+        questionNumber: i + 1,
+        mcqAnswer: t.toUpperCase() as 'A' | 'B' | 'C' | 'D',
+      }));
+    } else {
+      const compactLetters = cleaned.replace(/\s+/g, '');
+      if (compactLetters.length >= 4 && compactLetters.length <= 60 && /^[A-D]+$/i.test(compactLetters)) {
+        entries = compactLetters.split('').map((ch, i) => ({
+          part: 'part_1_mcq' as const,
+          questionNumber: i + 1,
+          mcqAnswer: ch.toUpperCase() as 'A' | 'B' | 'C' | 'D',
+        }));
+      }
+    }
+  }
+
+  return {
+    entries,
+    rawText: cleaned,
+    source: 'regex',
+  };
+}
+
+/**
+ * Gọi AI Gemini phía Server để nhận diện bảng đáp án từ ảnh, vùng khoanh, PDF, Word hoặc văn bản phức tạp.
+ */
+export async function extractAnswerKeysWithAi(payload: {
+  rawText?: string;
+  imagesBase64?: string[];
+  pdfBase64?: string;
+  wordBase64?: string;
+  questions?: Question[];
+}): Promise<AnswerKeyExtractionResult> {
+  const questionsSummary = Array.isArray(payload.questions) ? buildQuestionsSummary(payload.questions) : [];
+
+  const resp: Response = await fetch('/api/gemini/extract-answer-keys', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      rawText: payload.rawText || '',
+      imagesBase64: payload.imagesBase64 || [],
+      pdfBase64: payload.pdfBase64 || '',
+      wordBase64: payload.wordBase64 || '',
+      questionsSummary,
+    }),
+  });
+
+  const data: any = await resp.json().catch(() => null);
+  if (!resp.ok || !data?.success) {
+    throw new Error(data?.error || `Không thể nhận diện đáp án bằng AI (HTTP ${resp.status}).`);
+  }
+
+  const entries: RecognizedAnswerEntry[] = Array.isArray(data?.result?.entries) ? data.result.entries : [];
+  return {
+    entries,
+    rawText: data?.result?.rawExtractedSummary || payload.rawText || '',
+    detectedFormatNote: data?.result?.detectedFormatNote || '',
+    numberingMode: data?.result?.numberingMode || 'reset_per_part',
+    source: 'gemini_ai',
+  };
+}
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Không thể đọc dữ liệu tệp đã chọn.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function getPdfJsInstance(): Promise<any> {
+  let pdfjs = (window as any).pdfjsLib;
+  if (!pdfjs) {
+    let attempts = 0;
+    while (!pdfjs && attempts < 25) {
+      await new Promise((r) => setTimeout(r, 120));
+      pdfjs = (window as any).pdfjsLib;
+      attempts++;
+    }
+  }
+  return pdfjs || null;
+}
+
+async function extractPdfAnswerPagesAndText(
+  pdfInput: { rawFile?: File; fileUrl?: string; fileBase64?: string },
+  onProgress?: (msg: string) => void
+): Promise<{ candidateText: string; fullText: string; candidateImages: string[] }> {
+  const pdfjs = await getPdfJsInstance();
+  if (!pdfjs) {
+    throw new Error('Trình đọc PDF chưa sẵn sàng. Vui lòng thử lại sau giây lát.');
+  }
+
+  let docInput: any;
+  if (pdfInput.rawFile) {
+    const buf = await pdfInput.rawFile.arrayBuffer();
+    docInput = { data: new Uint8Array(buf) };
+  } else if (pdfInput.fileUrl) {
+    docInput = { url: pdfInput.fileUrl };
+  } else {
+    const cleanB64 = String(pdfInput.fileBase64 || '').replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, '');
+    const binary = atob(cleanB64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    docInput = { data: bytes };
+  }
+
+  const pdf = await pdfjs.getDocument(docInput).promise;
+  const numPages = pdf.numPages || 0;
+  const pageTexts: string[] = [];
+
+  for (let p = 1; p <= numPages; p++) {
+    onProgress?.(`Đang kiểm tra văn bản trang ${p}/${numPages}...`);
+    const page = await pdf.getPage(p);
+    const tc = await page.getTextContent();
+    const lines: string[] = [];
+    let curLine = '';
+    let lastY: number | null = null;
+    for (const item of tc.items as any[]) {
+      const str = String(item?.str || '');
+      if (!str) continue;
+      const y = Array.isArray(item?.transform) ? item.transform[5] : null;
+      if (lastY !== null && y !== null && Math.abs(y - lastY) > 4) {
+        if (curLine.trim()) lines.push(curLine.trim());
+        curLine = str;
+      } else {
+        curLine += (curLine && !curLine.endsWith(' ') && !str.startsWith(' ') ? ' ' : '') + str;
+      }
+      if (y !== null) lastY = y;
+    }
+    if (curLine.trim()) lines.push(curLine.trim());
+    pageTexts.push(lines.join('\n'));
+  }
+
+  const fullText = pageTexts.join('\n\n').trim();
+
+  // Xác định các trang có khả năng chứa Bảng đáp án / Hướng dẫn chấm / Lời giải
+  const answerHeadingRe = /(?:BẢNG\s+ĐÁP\s+ÁN|ĐÁP\s+ÁN\s*(?:CHI\s+TIẾT|THAM\s+KHẢO|ĐỀ\s+THI|CHÍNH\s+THỨC)?|HƯỚNG\s+DẪN\s+CHẤM|LỜI\s+GIẢI\s+CHI\s+TIẾT|B¶ng\s+®¸p\s+¸n|§¸p\s+¸n)/i;
+  let candidatePageNums: number[] = [];
+
+  const firstAnswerHeadingIdx = pageTexts.findIndex((txt) => answerHeadingRe.test(txt));
+  if (firstAnswerHeadingIdx !== -1) {
+    for (let p = firstAnswerHeadingIdx + 1; p <= numPages; p++) {
+      candidatePageNums.push(p);
+    }
+  } else {
+    // Nếu không tìm thấy tiêu đề rõ ràng (do scan hoặc font lỗi), ưu tiên quét các trang cuối (hoặc tất cả nếu <= 6 trang)
+    const startPage = numPages <= 6 ? 1 : Math.max(1, numPages - 3);
+    for (let p = startPage; p <= numPages; p++) {
+      candidatePageNums.push(p);
+    }
+  }
+
+  // Giới hạn tối đa 6 trang cuối chứa đáp án để gửi AI Vision nhanh và chuẩn
+  if (candidatePageNums.length > 6) {
+    candidatePageNums = candidatePageNums.slice(-6);
+  }
+
+  const candidateImages: string[] = [];
+  for (const pNum of candidatePageNums) {
+    onProgress?.(`Đang kết xuất ảnh trang đáp án ${pNum}/${numPages}...`);
+    const page = await pdf.getPage(pNum);
+    const viewport = page.getViewport({ scale: 1.8 });
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(viewport.width);
+    canvas.height = Math.round(viewport.height);
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      await page.render({ canvasContext: ctx, viewport }).promise;
+      candidateImages.push(canvas.toDataURL('image/jpeg', 0.88));
+    }
+  }
+
+  const candidateText = candidatePageNums.map((pNum) => pageTexts[pNum - 1] || '').join('\n\n').trim();
+  return { candidateText, fullText, candidateImages };
+}
+
+/**
+ * Quét bảng đáp án từ chính tài liệu đang mở trên Bàn Cắt.
+ */
+export async function extractAnswerKeysFromLoadedDocument(
+  documentData: CropDocumentData,
+  questions: Question[],
+  onProgress?: (msg: string) => void
+): Promise<AnswerKeyExtractionResult> {
+  if (documentData.isPdf && (documentData.rawFile || documentData.fileUrl || documentData.fileBase64)) {
+    const { candidateText, fullText, candidateImages } = await extractPdfAnswerPagesAndText(
+      {
+        rawFile: documentData.rawFile,
+        fileUrl: documentData.fileUrl,
+        fileBase64: documentData.fileBase64,
+      },
+      onProgress
+    );
+
+    onProgress?.('AI đang đọc bảng đáp án từ các trang vừa quét...');
+    try {
+      return await extractAnswerKeysWithAi({
+        rawText: candidateText || fullText,
+        imagesBase64: candidateImages,
+        questions,
+      });
+    } catch (aiErr: any) {
+      const localFallback = parseAnswerKeysLocally(fullText, false);
+      if (localFallback.entries.length > 0) {
+        return {
+          ...localFallback,
+          detectedFormatNote: `Đã đọc bằng bộ phân tích văn bản nội bộ (${aiErr?.message || 'AI tạm bận'}).`,
+        };
+      }
+      throw aiErr;
+    }
+  }
+
+  if (documentData.isWord || /\.docx?$/i.test(documentData.fileName || '')) {
+    let wordText = (documentData.extractedText || '').trim();
+    if (!wordText && documentData.rawFile && /\.docx$/i.test(documentData.rawFile.name)) {
+      onProgress?.('Đang trích xuất văn bản từ tệp Word...');
+      const buf = await documentData.rawFile.arrayBuffer();
+      wordText = await extractWordTextFromDocx(buf);
+    }
+
+    const answerImgs =
+      Array.isArray(documentData.pageImages) && documentData.pageImages.length > 0
+        ? documentData.pageImages.slice(-4)
+        : [];
+
+    if (wordText || answerImgs.length > 0) {
+      onProgress?.('AI đang nhận diện bảng đáp án từ tài liệu Word...');
+      try {
+        return await extractAnswerKeysWithAi({
+          rawText: wordText,
+          imagesBase64: answerImgs,
+          questions,
+        });
+      } catch (aiErr: any) {
+        if (wordText) {
+          const localFallback = parseAnswerKeysLocally(wordText, false);
+          if (localFallback.entries.length > 0) {
+            return {
+              ...localFallback,
+              detectedFormatNote: `Đã đọc bằng bộ phân tích nội bộ (${aiErr?.message || 'AI tạm bận'}).`,
+            };
+          }
+        }
+        throw aiErr;
+      }
+    }
+  }
+
+  // Trường hợp trang ảnh đơn hoặc danh sách pageImages
+  const images: string[] = [];
+  if (documentData.pageImages && documentData.pageImages.length > 0) {
+    images.push(...documentData.pageImages.slice(-4));
+  } else if (documentData.fileBase64 && documentData.fileBase64.startsWith('data:image/')) {
+    images.push(documentData.fileBase64);
+  } else if (documentData.fileUrl && !documentData.isPdf) {
+    images.push(documentData.fileUrl);
+  }
+
+  const rawText = (documentData.extractedText || '').trim();
+  if (images.length === 0 && !rawText) {
+    throw new Error('Tài liệu đang mở chưa có dữ liệu ảnh hoặc văn bản để quét đáp án.');
+  }
+
+  onProgress?.('AI đang nhận diện đáp án từ hình ảnh tài liệu...');
+  return await extractAnswerKeysWithAi({
+    rawText,
+    imagesBase64: images,
+    questions,
+  });
+}
+
+/**
+ * Nhận diện bảng đáp án từ một file đáp án riêng biệt (PDF, Word, Ảnh, TXT/TEX) không giới hạn dung lượng.
+ */
+export async function extractAnswerKeysFromUploadedFile(
+  file: File,
+  questions: Question[],
+  onProgress?: (msg: string) => void
+): Promise<AnswerKeyExtractionResult> {
+  const lowerName = file.name.toLowerCase();
+
+  if (file.type.startsWith('image/') || /\.(png|jpe?g|webp|bmp|gif)$/i.test(lowerName)) {
+    onProgress?.('Đang đọc ảnh bảng đáp án...');
+    const dataUrl = await readFileAsDataUrl(file);
+    onProgress?.('AI Vision đang nhận diện bảng đáp án từ ảnh...');
+    return await extractAnswerKeysWithAi({
+      imagesBase64: [dataUrl],
+      questions,
+    });
+  }
+
+  if (file.type === 'application/pdf' || lowerName.endsWith('.pdf')) {
+    const { candidateText, fullText, candidateImages } = await extractPdfAnswerPagesAndText(
+      { rawFile: file },
+      onProgress
+    );
+    onProgress?.('AI đang trích xuất đáp án từ tệp PDF...');
+    try {
+      return await extractAnswerKeysWithAi({
+        rawText: candidateText || fullText,
+        imagesBase64: candidateImages,
+        questions,
+      });
+    } catch (aiErr: any) {
+      const localFallback = parseAnswerKeysLocally(fullText, true);
+      if (localFallback.entries.length > 0) {
+        return localFallback;
+      }
+      throw aiErr;
+    }
+  }
+
+  if (lowerName.endsWith('.docx')) {
+    onProgress?.('Đang trích xuất nội dung từ tệp Word (.docx)...');
+    const buf = await file.arrayBuffer();
+    const text = await extractWordTextFromDocx(buf);
+    if (!text.trim()) {
+      throw new Error('Không đọc được văn bản trong file Word này (có thể file chỉ chứa ảnh scan).');
+    }
+    onProgress?.('AI đang bóc tách bảng đáp án từ file Word...');
+    try {
+      return await extractAnswerKeysWithAi({
+        rawText: text,
+        questions,
+      });
+    } catch (aiErr: any) {
+      const localFallback = parseAnswerKeysLocally(text, true);
+      if (localFallback.entries.length > 0) {
+        return localFallback;
+      }
+      throw aiErr;
+    }
+  }
+
+  if (lowerName.endsWith('.doc')) {
+    onProgress?.('Đang gửi tệp Word (.doc) lên máy chủ để đọc đáp án...');
+    const dataUrl = await readFileAsDataUrl(file);
+    return await extractAnswerKeysWithAi({
+      wordBase64: dataUrl,
+      questions,
+    });
+  }
+
+  // TXT / TEX / CSV
+  onProgress?.('Đang đọc văn bản từ tệp đáp án...');
+  const plainText = await file.text();
+  if (!plainText.trim()) {
+    throw new Error('Tệp văn bản đáp án đang trống.');
+  }
+  onProgress?.('AI đang trích xuất đáp án từ văn bản...');
+  try {
+    return await extractAnswerKeysWithAi({
+      rawText: plainText,
+      questions,
+    });
+  } catch (aiErr: any) {
+    const localFallback = parseAnswerKeysLocally(plainText, true);
+    if (localFallback.entries.length > 0) {
+      return localFallback;
+    }
+    throw aiErr;
+  }
+}
+
+/**
+ * Khớp danh sách đáp án đã nhận diện vào danh sách câu hỏi trong đề thi.
+ * Tự động xử lý cả 2 kiểu đánh số: đánh số lại từ Câu 1 ở mỗi phần (BGD 2025) hoặc đánh số liên tục 1..N.
+ */
+export function applyAnswerKeysToQuestions(
+  questions: Question[],
+  entries: RecognizedAnswerEntry[]
+): ApplyAnswerKeysSummary {
+  if (!questions.length || !entries.length) {
+    return {
+      updatedQuestions: questions,
+      matchedCount: 0,
+      matchedByPart: { part1: 0, part2: 0, part3: 0 },
+      unmatchedEntriesCount: entries.length,
+    };
+  }
+
+  const partCounters: Record<ExamPartType, number> = {
+    part_1_mcq: 0,
+    part_2_true_false: 0,
+    part_3_short_answer: 0,
+  };
+
+  const qMeta = questions.map((q, idx) => {
+    partCounters[q.part] = (partCounters[q.part] || 0) + 1;
+    return {
+      idx,
+      seqNum: idx + 1,
+      printedNum: q.questionNumber || idx + 1,
+      partLocalNum: partCounters[q.part],
+      part: q.part,
+    };
+  });
+
+  // Xác định chiến lược khớp số cho từng phần (local theo phần hay liên tục toàn đề)
+  const detectPreferLocalForPart = (part: ExamPartType): boolean => {
+    const partMetas = qMeta.filter((m) => m.part === part);
+    const partEntries = entries.filter((e) => e.part === part);
+    if (partMetas.length === 0 || partEntries.length === 0) return true;
+    if (part === 'part_1_mcq') return true;
+
+    const localSet = new Set(partMetas.map((m) => m.partLocalNum));
+    const seqSet = new Set(partMetas.flatMap((m) => [m.seqNum, m.printedNum]));
+    const localHits = partEntries.filter((e) => localSet.has(e.questionNumber)).length;
+    const seqHits = partEntries.filter((e) => seqSet.has(e.questionNumber)).length;
+    return localHits >= seqHits;
+  };
+
+  const preferLocal: Record<ExamPartType, boolean> = {
+    part_1_mcq: detectPreferLocalForPart('part_1_mcq'),
+    part_2_true_false: detectPreferLocalForPart('part_2_true_false'),
+    part_3_short_answer: detectPreferLocalForPart('part_3_short_answer'),
+  };
+
+  const matchedEntryIndices = new Set<number>();
+  let matchedByPart = { part1: 0, part2: 0, part3: 0 };
+
+  const updatedQuestions = questions.map((q, idx) => {
+    const meta = qMeta[idx];
+    const preferLoc = preferLocal[q.part];
+
+    const findEntryIdx = (targetNum: number): number =>
+      entries.findIndex(
+        (e, eIdx) => !matchedEntryIndices.has(eIdx) && e.part === q.part && e.questionNumber === targetNum
+      );
+
+    let entryIdx = -1;
+    if (preferLoc) {
+      entryIdx = findEntryIdx(meta.partLocalNum);
+      if (entryIdx === -1) entryIdx = findEntryIdx(meta.printedNum);
+      if (entryIdx === -1) entryIdx = findEntryIdx(meta.seqNum);
+    } else {
+      entryIdx = findEntryIdx(meta.printedNum);
+      if (entryIdx === -1) entryIdx = findEntryIdx(meta.seqNum);
+      if (entryIdx === -1) entryIdx = findEntryIdx(meta.partLocalNum);
+    }
+
+    if (entryIdx === -1) return q;
+
+    const entry = entries[entryIdx];
+    matchedEntryIndices.add(entryIdx);
+
+    if (q.part === 'part_1_mcq' && entry.mcqAnswer) {
+      matchedByPart.part1 += 1;
+      const updated: QuestionPart1MCQ = {
+        ...q,
+        correctAnswer: entry.mcqAnswer,
+        ...(entry.explanation ? { explanation: entry.explanation } : {}),
+      };
+      return updated;
+    }
+
+    if (q.part === 'part_2_true_false' && Array.isArray(entry.tfAnswers) && entry.tfAnswers.length > 0) {
+      matchedByPart.part2 += 1;
+      const baseItems = q.items || [
+        { id: `tf_a_${q.id}`, subKey: 'a' as const, text: '', isCorrect: false },
+        { id: `tf_b_${q.id}`, subKey: 'b' as const, text: '', isCorrect: false },
+        { id: `tf_c_${q.id}`, subKey: 'c' as const, text: '', isCorrect: false },
+        { id: `tf_d_${q.id}`, subKey: 'd' as const, text: '', isCorrect: false },
+      ];
+      const newItems = (['a', 'b', 'c', 'd'] as const).map((sk, itemIdx) => {
+        const existing = baseItems.find((it) => it.subKey === sk) || baseItems[itemIdx];
+        return {
+          id: existing?.id || `tf_${sk}_${q.id}`,
+          subKey: sk,
+          text: existing?.text || '',
+          isCorrect: Boolean(entry.tfAnswers?.[itemIdx]),
+          ...(existing?.latex ? { latex: existing.latex } : {}),
+          ...(existing?.imageUrl ? { imageUrl: existing.imageUrl } : {}),
+        };
+      });
+      const updated: QuestionPart2TrueFalse = {
+        ...q,
+        items: newItems,
+        ...(entry.explanation ? { explanation: entry.explanation } : {}),
+      };
+      return updated;
+    }
+
+    if (q.part === 'part_3_short_answer' && entry.shortAnswer) {
+      matchedByPart.part3 += 1;
+      const updated: QuestionPart3ShortAnswer = {
+        ...q,
+        correctAnswer: entry.shortAnswer,
+        ...(entry.explanation ? { explanation: entry.explanation } : {}),
+      };
+      return updated;
+    }
+
+    return q;
+  });
+
+  const matchedCount = matchedByPart.part1 + matchedByPart.part2 + matchedByPart.part3;
+  return {
+    updatedQuestions,
+    matchedCount,
+    matchedByPart,
+    unmatchedEntriesCount: Math.max(0, entries.length - matchedEntryIndices.size),
+  };
+}

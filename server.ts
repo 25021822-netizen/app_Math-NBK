@@ -1243,6 +1243,245 @@ ${
   }
 });
 
+// API 3.6: AI NHẬN DIỆN BẢNG ĐÁP ÁN & LỜI GIẢI CHI TIẾT (TỪ ẢNH, VÙNG KHOANH, PDF, WORD HOẶC VĂN BẢN)
+app.post('/api/gemini/extract-answer-keys', async (req, res) => {
+  const {
+    rawText = '',
+    imagesBase64 = [],
+    pdfBase64 = '',
+    wordBase64 = '',
+    questionsSummary = [],
+  } = req.body || {};
+
+  const imageList = Array.isArray(imagesBase64)
+    ? imagesBase64.filter((item): item is string => typeof item === 'string' && item.trim().length > 0).slice(0, 12)
+    : [];
+
+  let combinedText = typeof rawText === 'string' ? rawText.trim() : '';
+  let cleanPdfB64 = '';
+
+  if (pdfBase64 && typeof pdfBase64 === 'string') {
+    cleanPdfB64 = pdfBase64.replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, '');
+    if (!combinedText && cleanPdfB64) {
+      try {
+        const pdfBuffer = Buffer.from(cleanPdfB64, 'base64');
+        const { PDFParse } = await import('pdf-parse');
+        const parser = new PDFParse({ data: pdfBuffer });
+        const textResult = await parser.getText();
+        if (textResult?.text) {
+          combinedText = textResult.text.trim();
+        }
+        await parser.destroy().catch(() => {});
+      } catch (err: any) {
+        console.warn('[AnswerKeys PDFParse] Lỗi đọc text PDF:', err?.message);
+      }
+    }
+  }
+
+  if (!combinedText && wordBase64 && typeof wordBase64 === 'string') {
+    try {
+      const cleanWordB64 = wordBase64.replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, '');
+      const wordBuffer = Buffer.from(cleanWordB64, 'base64');
+      const wordMod: any = await import('word-extractor');
+      const WordExtractorCtor = wordMod?.default || wordMod;
+      const extractor = new WordExtractorCtor();
+      const doc = await extractor.extract(wordBuffer);
+      const bodyText = (doc.getBody?.() || '').trim();
+      if (bodyText) {
+        combinedText = bodyText;
+      }
+    } catch (err: any) {
+      console.warn('[AnswerKeys WordExtractor] Lỗi đọc text Word:', err?.message);
+    }
+  }
+
+  if (!combinedText && imageList.length === 0 && !cleanPdfB64) {
+    return res.status(400).json({
+      success: false,
+      code: 'EMPTY_INPUT',
+      error: 'Vui lòng cung cấp ảnh, vùng khoanh, file đáp án hoặc đoạn văn bản chứa đáp án.',
+    });
+  }
+
+  const activeClient = getActiveGeminiClient();
+  if (!activeClient) {
+    const errInfo = classifyGeminiError(new Error('MISSING_API_KEY'));
+    return res.status(errInfo.status).json({
+      success: false,
+      code: errInfo.code,
+      error: errInfo.message,
+    });
+  }
+
+  try {
+    const summaryArr = Array.isArray(questionsSummary) ? questionsSummary.slice(0, 120) : [];
+    const p1Total = summaryArr.filter((q: any) => q?.part === 'part_1_mcq').length;
+    const p2Total = summaryArr.filter((q: any) => q?.part === 'part_2_true_false').length;
+    const p3Total = summaryArr.filter((q: any) => q?.part === 'part_3_short_answer').length;
+
+    const structureHint =
+      summaryArr.length > 0
+        ? `\nCẤU TRÚC ĐỀ THI ĐANG MỞ CỦA GIÁO VIÊN (${summaryArr.length} câu):
+- Phần I (Trắc nghiệm 4 lựa chọn A/B/C/D): ${p1Total} câu.
+- Phần II (Đúng/Sai 4 ý a, b, c, d): ${p2Total} câu.
+- Phần III (Trả lời ngắn điền số): ${p3Total} câu.
+(Lưu ý: Khi bảng đáp án của Phần II hoặc Phần III đánh số lại từ "Câu 1", hãy giữ nguyên questionNumber theo đúng số thứ tự trong Phần đó; nếu bảng đánh số nối tiếp ví dụ 13..16 thì giữ nguyên số đó và vẫn gắn đúng "part".)`
+        : '';
+
+    const prompt = `Bạn là chuyên gia đọc và trích xuất BẢNG ĐÁP ÁN / HƯỚNG DẪN CHẤM đề thi THPT Việt Nam (chuẩn BGD 2025 gồm 3 phần).
+Nhiệm vụ của bạn: Đọc thật chính xác TẤT CẢ đáp án xuất hiện trong dữ liệu đầu vào (bảng đáp án ngang/dọc, danh sách 1.A 2.B..., đề có tô màu/gạch chân/bôi đậm đáp án đúng, hoặc lời giải chi tiết).${structureHint}
+
+QUY TẮC BÓC TÁCH BẮT BUỘC:
+1. PHÂN LOẠI CHÍNH XÁC 3 PHẦN:
+   - "part_1_mcq": Trắc nghiệm 4 lựa chọn -> "mcqAnswer" CHỈ là 1 trong "A", "B", "C", "D".
+   - "part_2_true_false": Trắc nghiệm Đúng/Sai 4 mệnh đề (a, b, c, d) -> "tfAnswers" là mảng đúng 4 boolean [a, b, c, d] (true = Đúng/Đ/T, false = Sai/S/F).
+     * Ví dụ: "Đ S Đ S", "ĐSĐS", "a-Đ, b-S, c-Đ, d-Đ", hoặc bảng có 4 cột a, b, c, d đánh dấu Đ/S hoặc X.
+   - "part_3_short_answer": Trả lời ngắn điền kết quả -> "shortAnswer" chuẩn hóa về số hoặc phân số gọn (dùng dấu chấm "." cho số thập phân nếu có, ví dụ "12", "-3.5", "0.25", "3/4", KHÔNG ghi đơn vị thừa trừ khi cần).
+2. CHỐNG LỆCH CỘT & LỆCH HÀNG TRONG BẢNG:
+   - Đọc cẩn thận từng cặp (Số câu <-> Đáp án) theo đúng cột hoặc từng dòng trong bảng lưới. Nếu có nhiều Mã đề trên cùng trang (ví dụ Mã đề 101, 102...), ưu tiên mã đề đầu tiên trừ khi chỉ có một bảng duy nhất, và ghi chú lại trong "detectedFormatNote".
+3. TRÍCH LỜI GIẢI NGẮN (NẾU CÓ):
+   - Nếu dữ liệu đầu vào có phần hướng dẫn giải / lời giải cho câu nào thì tóm tắt ngắn gọn 1-2 câu vào "explanation" (bọc công thức LaTeX trong $...$); nếu chỉ là bảng đáp án thì để "".
+4. KHÔNG BỊA ĐẶT:
+   - Chỉ trả về các câu thực sự tìm thấy đáp án hoặc có hướng dẫn giải/đánh dấu đáp án trong dữ liệu cung cấp.
+
+${combinedText ? `\nVĂN BẢN ĐẦU VÀO:\n${combinedText.slice(0, 60000)}` : ''}`;
+
+    const parts: any[] = [];
+    for (const imgB64 of imageList) {
+      const part = buildInlinePartFromDataUrl(imgB64);
+      if (part) parts.push(part);
+    }
+    if (cleanPdfB64 && imageList.length === 0) {
+      parts.push({
+        inlineData: {
+          mimeType: 'application/pdf',
+          data: cleanPdfB64,
+        },
+      });
+    }
+    parts.push({ text: prompt });
+
+    const response = await callWithTransientRetry(
+      () =>
+        activeClient.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: { parts },
+          config: {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.HIGH },
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                detectedFormatNote: { type: Type.STRING },
+                rawExtractedSummary: { type: Type.STRING },
+                numberingMode: {
+                  type: Type.STRING,
+                  enum: ['reset_per_part', 'sequential', 'mixed'],
+                },
+                entries: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      part: {
+                        type: Type.STRING,
+                        enum: ['part_1_mcq', 'part_2_true_false', 'part_3_short_answer'],
+                      },
+                      questionNumber: { type: Type.INTEGER },
+                      mcqAnswer: { type: Type.STRING },
+                      tfAnswers: {
+                        type: Type.ARRAY,
+                        items: { type: Type.BOOLEAN },
+                      },
+                      shortAnswer: { type: Type.STRING },
+                      explanation: { type: Type.STRING },
+                    },
+                    required: ['part', 'questionNumber'],
+                  },
+                },
+              },
+              required: ['entries'],
+            },
+          },
+        }),
+      2
+    );
+
+    const parsed = safeParseObjectJsonWithLatex(response.text || '');
+    if (!parsed || !Array.isArray(parsed.entries)) {
+      throw new Error('AI không trích xuất được danh sách đáp án hợp lệ từ dữ liệu đã cung cấp.');
+    }
+
+    const normalizedEntries = parsed.entries
+      .map((entry: any) => {
+        const part =
+          entry?.part === 'part_2_true_false' || entry?.part === 'part_3_short_answer'
+            ? entry.part
+            : 'part_1_mcq';
+        const qNum = Number(entry?.questionNumber || 0);
+        if (!Number.isFinite(qNum) || qNum <= 0) return null;
+
+        if (part === 'part_1_mcq') {
+          const rawAns = String(entry?.mcqAnswer || '').trim().toUpperCase();
+          const letter = rawAns.match(/[A-D]/)?.[0];
+          if (!letter) return null;
+          return {
+            part,
+            questionNumber: qNum,
+            mcqAnswer: letter as 'A' | 'B' | 'C' | 'D',
+            explanation: typeof entry?.explanation === 'string' ? entry.explanation.trim() : '',
+          };
+        }
+
+        if (part === 'part_2_true_false') {
+          const tfArr = Array.isArray(entry?.tfAnswers) ? entry.tfAnswers.slice(0, 4).map(Boolean) : [];
+          if (tfArr.length < 2) return null;
+          while (tfArr.length < 4) tfArr.push(false);
+          return {
+            part,
+            questionNumber: qNum,
+            tfAnswers: tfArr,
+            explanation: typeof entry?.explanation === 'string' ? entry.explanation.trim() : '',
+          };
+        }
+
+        const shortVal = String(entry?.shortAnswer || '')
+          .trim()
+          .replace(/,/g, '.')
+          .slice(0, 12);
+        if (!shortVal) return null;
+        return {
+          part: 'part_3_short_answer' as const,
+          questionNumber: qNum,
+          shortAnswer: shortVal,
+          explanation: typeof entry?.explanation === 'string' ? entry.explanation.trim() : '',
+        };
+      })
+      .filter(Boolean);
+
+    return res.json({
+      success: true,
+      result: {
+        detectedFormatNote: String(parsed.detectedFormatNote || ''),
+        rawExtractedSummary: String(parsed.rawExtractedSummary || ''),
+        numberingMode:
+          parsed.numberingMode === 'sequential' || parsed.numberingMode === 'mixed'
+            ? parsed.numberingMode
+            : 'reset_per_part',
+        entries: normalizedEntries,
+      },
+    });
+  } catch (error: any) {
+    const errInfo = classifyGeminiError(error);
+    console.warn('[ExtractAnswerKeys] Error:', errInfo.code, error?.message);
+    return res.status(errInfo.status).json({
+      success: false,
+      code: errInfo.code,
+      error: errInfo.message,
+    });
+  }
+});
+
 // =========================================================================
 // HỆ THỐNG CƠ SỞ DỮ LIỆU ĐỒNG BỘ REAL-TIME GIỮA CÁC THIẾT BỊ (CROSS-MACHINE SYNC)
 // =========================================================================

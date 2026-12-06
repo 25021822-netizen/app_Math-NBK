@@ -295,11 +295,22 @@ export function extractAnswerKeysFromTable(fullText: string, forceTreatAsAnswerS
 
   const lines = answerText.split(/\r?\n/);
   let currentPart: 'unknown' | 'p1' | 'p2' | 'p3' = 'unknown';
+  let activeTfQuestionNum: number | null = null;
+  let activeTfBuffer: Record<string, boolean> = {};
+
+  const flushActiveTf = () => {
+    if (activeTfQuestionNum !== null && Object.keys(activeTfBuffer).length >= 2) {
+      tfAnswers[activeTfQuestionNum] = { ...activeTfBuffer };
+      part2Map[activeTfQuestionNum] = { ...activeTfBuffer };
+    }
+    activeTfQuestionNum = null;
+    activeTfBuffer = {};
+  };
 
   const parseLineTokensForTables = (lineIdx: number) => {
     const line = lines[lineIdx].trim();
     const nextLine = (lines[lineIdx + 1] || '').trim();
-    if (!line || !nextLine) return;
+    if (!line || !nextLine) return false;
 
     // Dạng bảng ngang 2 dòng:
     // Dòng 1: "Câu | 1 | 2 | 3 | 4" hoặc "1  2  3  4  5"
@@ -310,7 +321,7 @@ export function extractAnswerKeysFromTable(fullText: string, forceTreatAsAnswerS
       .filter((t) => /^\d{1,2}$/.test(t))
       .map((t) => parseInt(t, 10));
 
-    if (numTokens.length >= 3) {
+    if (numTokens.length >= 2) {
       const nextTokens = nextLine
         .replace(/^(?:Đáp\s*án|ĐA|Chọn|Kết\s*quả|KQ)\s*[:\|]?\s*/i, '')
         .split(/[\s\|\t,;]+/)
@@ -332,6 +343,7 @@ export function extractAnswerKeysFromTable(fullText: string, forceTreatAsAnswerS
             mcqAnswers[qNum] = ans;
             part1Map[qNum] = ans;
           });
+          return true;
         } else if (looksLikeTfCompactRow && (currentPart === 'unknown' || currentPart === 'p2')) {
           numTokens.forEach((qNum, i) => {
             const chars = nextTokens[i].toUpperCase().split('');
@@ -344,35 +356,48 @@ export function extractAnswerKeysFromTable(fullText: string, forceTreatAsAnswerS
             tfAnswers[qNum] = itemsMap;
             part2Map[qNum] = itemsMap;
           });
+          return true;
         } else if (looksLikeShortRow && (currentPart === 'unknown' || currentPart === 'p3')) {
           numTokens.forEach((qNum, i) => {
             const ans = nextTokens[i].replace(',', '.').slice(0, 10);
             shortAnswers[qNum] = ans;
             part3Map[qNum] = ans;
           });
+          return true;
         }
       }
     }
+    return false;
   };
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i].trim();
-    if (!line) continue;
+    if (!line) {
+      flushActiveTf();
+      continue;
+    }
     const lower = line.toLowerCase();
 
     if (/phần\s*(?:iii|3)|trả\s+lời\s+ngắn|điền\s+đáp/i.test(lower)) {
+      flushActiveTf();
       currentPart = 'p3';
     } else if (/phần\s*(?:ii|2)|đúng\s*\/?\s*sai|trắc\s+nghiệm\s+đúng/i.test(lower)) {
+      flushActiveTf();
       currentPart = 'p2';
     } else if (/phần\s*(?:i|1)(?!i)|nhiều\s+phương\s+án|trắc\s+nghiệm\s+4/i.test(lower)) {
+      flushActiveTf();
       currentPart = 'p1';
     }
 
-    parseLineTokensForTables(i);
+    if (parseLineTokensForTables(i)) {
+      i++;
+      continue;
+    }
 
     // 1. Quét đáp án Đúng/Sai dạng tường minh: "Câu 1: a-Đ, b-S, c-Đ, d-S" hoặc "1. aĐ bS cĐ dS"
     const tfExplicitRegex = /(?:Câu\s*)?(\d+)\s*[:\.\|\-\s]+((?:[a-d]\s*[:\.\-–—\)]*\s*(?:Đúng|Sai|True|False|[ĐS])\s*[,;\|\s]*){2,4})/gi;
     let tfMatch;
+    let matchedTfOnLine = false;
     while ((tfMatch = tfExplicitRegex.exec(line)) !== null) {
       const qNum = parseInt(tfMatch[1], 10);
       const itemMatches = tfMatch[2].matchAll(/([a-d])\s*[:\.\-–—\)]*\s*(Đúng|Sai|True|False|[ĐS])/gi);
@@ -385,7 +410,12 @@ export function extractAnswerKeysFromTable(fullText: string, forceTreatAsAnswerS
       if (Object.keys(itemsMap).length >= 2) {
         tfAnswers[qNum] = itemsMap;
         part2Map[qNum] = itemsMap;
+        matchedTfOnLine = true;
       }
+    }
+    if (matchedTfOnLine) {
+      flushActiveTf();
+      continue;
     }
 
     // Dạng gọn 4 ký tự Đ/S: "1 | Đ | S | Đ | S" hoặc "Câu 1: Đ - S - Đ - Đ" hoặc "1. ĐSĐS"
@@ -403,11 +433,45 @@ export function extractAnswerKeysFromTable(fullText: string, forceTreatAsAnswerS
         };
         tfAnswers[qNum] = itemsMap;
         part2Map[qNum] = itemsMap;
+        matchedTfOnLine = true;
+      }
+    }
+    if (matchedTfOnLine) {
+      flushActiveTf();
+      continue;
+    }
+
+    // Dạng Đúng/Sai xuống dòng:
+    // "Câu 1:" hoặc "Câu 1." rồi các dòng sau là "a) Đúng" / "b) Sai" / "c) Đ" ...
+    if (currentPart === 'p2' || activeTfQuestionNum !== null) {
+      const tfHeaderOnly = line.match(/^(?:Câu|Bài)\s*(\d+)\s*[:\.\-\|]?\s*$/i);
+      if (tfHeaderOnly) {
+        flushActiveTf();
+        activeTfQuestionNum = parseInt(tfHeaderOnly[1], 10);
+        continue;
+      }
+      const singleTfItem = line.match(/^([a-d])\s*[\)\.\:\-–—\s]+\s*(Đúng|Sai|True|False|[ĐSTF])(?:\b|$|\s)/i);
+      if (singleTfItem && activeTfQuestionNum !== null) {
+        const k = singleTfItem[1].toLowerCase();
+        const val = singleTfItem[2].toLowerCase();
+        activeTfBuffer[k] = val.startsWith('đ') || val.startsWith('t');
+        continue;
       }
     }
 
-    // 2. Quét đáp án Phần I MCQ: dạng "1.A 2.B", "1-A", "1 | A", "Câu 1: A" hoặc dạng viết liền "1A 2B 3C"
+    // 2. Quét đáp án Phần I MCQ: dạng "1.A 2.B", "1-A", "1 | A", "Câu 1: A", "Câu 1. Chọn B" hoặc "1A 2B 3C"
     if (currentPart === 'p1' || currentPart === 'unknown') {
+      const explicitChoiceMatch = line.match(/^(?:Câu|Bài)\s*(\d+)\s*[\.\:\-\|]*\s*(?:Đáp\s*án|Chọn|ĐA)?\s*[:\.]?\s*([A-D])\s*$/i);
+      if (explicitChoiceMatch) {
+        const qNum = parseInt(explicitChoiceMatch[1], 10);
+        const ans = explicitChoiceMatch[2].toUpperCase() as 'A' | 'B' | 'C' | 'D';
+        if (qNum >= 1 && qNum <= 60) {
+          mcqAnswers[qNum] = ans;
+          part1Map[qNum] = ans;
+          continue;
+        }
+      }
+
       const mcqRegex = /(?:Câu\s*)?(\d+)\s*[\.\s:\-\|]*\s*([A-D])(?![a-zA-Z0-9À-ỹ])/gi;
       let mMatch;
       while ((mMatch = mcqRegex.exec(line)) !== null) {
@@ -420,9 +484,9 @@ export function extractAnswerKeysFromTable(fullText: string, forceTreatAsAnswerS
       }
     }
 
-    // 3. Quét đáp án Phần III Trả lời ngắn: "Câu 1: 15" hoặc "1 | -3,5" hoặc "1. 2025" hoặc "-12/5"
+    // 3. Quét đáp án Phần III Trả lời ngắn: "Câu 1: 15", "Câu 1. Đáp số: -3,5" hoặc "1 | -3,5" hoặc "1. 2025" hoặc "-12/5"
     if (currentPart === 'p3' || currentPart === 'unknown') {
-      const shortRegex = /(?:Câu\s*)?(\d+)\s*[\.\s:\-\|]+\s*([-+]?\d+(?:[\.,\/]\d+)?)(?=\s|$|\||,|;)/gi;
+      const shortRegex = /(?:Câu\s*)?(\d+)\s*[\.\s:\-\|]+(?:\s*(?:Đáp\s*(?:án|số)|KQ|ĐA)\s*[:\.\-\s]*)?\s*([-+]?\d+(?:[\.,\/]\d+)?)(?=\s|$|\||,|;)/gi;
       let sMatch;
       while ((sMatch = shortRegex.exec(line)) !== null) {
         const qNum = parseInt(sMatch[1], 10);
@@ -436,6 +500,8 @@ export function extractAnswerKeysFromTable(fullText: string, forceTreatAsAnswerS
       }
     }
   }
+
+  flushActiveTf();
 
   return {
     mcqAnswers,

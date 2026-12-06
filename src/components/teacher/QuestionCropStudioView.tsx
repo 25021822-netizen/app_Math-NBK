@@ -8,6 +8,14 @@ import { cleanPdfNoiseAndOcr } from '../../lib/ocrNoiseCleaner';
 import { autoCropPdfDocument, autoCropImagePages, AutoCropMode } from '../../lib/pdfAutoCrop';
 import { convertQuestionPart, getExamPartShortLabel } from '../../lib/questionConvert';
 import {
+  RecognizedAnswerEntry,
+  parseAnswerKeysLocally,
+  extractAnswerKeysWithAi,
+  extractAnswerKeysFromLoadedDocument,
+  extractAnswerKeysFromUploadedFile,
+  applyAnswerKeysToQuestions,
+} from '../../lib/answerKeyExtractor';
+import {
   Scissors,
   Crop,
   Sparkles,
@@ -34,6 +42,10 @@ import {
   UploadCloud,
   X,
   Target,
+  KeyRound,
+  ClipboardPaste,
+  ScanSearch,
+  AlertCircle,
 } from 'lucide-react';
 
 export interface CropDocumentData {
@@ -138,6 +150,18 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
   const imageElementRef = useRef<HTMLImageElement>(null);
   const pdfDocRef = useRef<any>(null);
   const directUploadInputRef = useRef<HTMLInputElement>(null);
+  const answerKeyFileInputRef = useRef<HTMLInputElement>(null);
+
+  // Trạng thái hệ thống Nhận Đáp Án của đề thi
+  const [isAnswerKeyModalOpen, setIsAnswerKeyModalOpen] = useState<boolean>(false);
+  const [answerKeySourceTab, setAnswerKeySourceTab] = useState<'paste' | 'document' | 'crop_box' | 'upload_file'>('paste');
+  const [answerKeyRawText, setAnswerKeyRawText] = useState<string>('');
+  const [answerKeyCropPreviewUrl, setAnswerKeyCropPreviewUrl] = useState<string | null>(null);
+  const [isScanningAnswerKeys, setIsScanningAnswerKeys] = useState<boolean>(false);
+  const [answerKeyProgressMsg, setAnswerKeyProgressMsg] = useState<string | null>(null);
+  const [answerKeyError, setAnswerKeyError] = useState<string | null>(null);
+  const [recognizedEntries, setRecognizedEntries] = useState<RecognizedAnswerEntry[]>([]);
+  const [answerKeyNote, setAnswerKeyNote] = useState<string | null>(null);
 
   const updateZoom = (updater: number | ((prev: number) => number)) => {
     setZoomLevel((prev) => {
@@ -1014,6 +1038,181 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
 
   const activeQuestion = questions.find((q) => q.id === activeQuestionId);
 
+  // Mở hộp thoại Nhận Đáp Án (có thể tự động quét từ vùng đang khoanh trên bàn cắt)
+  const handleOpenAnswerKeyModal = (preferredTab?: 'paste' | 'document' | 'crop_box' | 'upload_file', autoRunCrop = false) => {
+    const cropped = getCroppedDataUrl();
+    if (cropped) {
+      setAnswerKeyCropPreviewUrl(cropped);
+    }
+    const nextTab = preferredTab || (cropped ? 'crop_box' : documentData ? 'document' : 'paste');
+    setAnswerKeySourceTab(nextTab);
+    setAnswerKeyError(null);
+    setAnswerKeyProgressMsg(null);
+    setIsAnswerKeyModalOpen(true);
+
+    if (autoRunCrop && cropped) {
+      void handleRunAiExtractFromCrop(cropped);
+    }
+  };
+
+  const handleParseAnswerTextQuick = () => {
+    setAnswerKeyError(null);
+    setAnswerKeyNote(null);
+    const trimmed = answerKeyRawText.trim();
+    if (!trimmed) {
+      setAnswerKeyError('Vui lòng dán bảng đáp án hoặc chuỗi đáp án vào ô văn bản.');
+      return;
+    }
+    const parsed = parseAnswerKeysLocally(trimmed, true);
+    if (parsed.entries.length === 0) {
+      setAnswerKeyError('Không nhận diện được định dạng chuẩn bằng tách nhanh. Thầy/Cô hãy bấm "AI Đọc Thông Minh" để AI tự phân tích.');
+      return;
+    }
+    setRecognizedEntries(parsed.entries);
+    setAnswerKeyNote(`Đã tách nhanh ${parsed.entries.length} đáp án từ văn bản dán.`);
+  };
+
+  const handleParseAnswerTextWithAi = async () => {
+    setAnswerKeyError(null);
+    setAnswerKeyNote(null);
+    const trimmed = answerKeyRawText.trim();
+    if (!trimmed) {
+      setAnswerKeyError('Vui lòng dán bảng đáp án hoặc lời giải vào ô văn bản.');
+      return;
+    }
+    setIsScanningAnswerKeys(true);
+    setAnswerKeyProgressMsg('AI đang phân tích văn bản đáp án...');
+    try {
+      const res = await extractAnswerKeysWithAi({
+        rawText: trimmed,
+        questions,
+      });
+      if (res.entries.length === 0) {
+        setAnswerKeyError('AI không tìm thấy đáp án nào trong đoạn văn bản đã nhập.');
+        return;
+      }
+      setRecognizedEntries(res.entries);
+      setAnswerKeyNote(res.detectedFormatNote || `AI đã nhận diện ${res.entries.length} đáp án từ văn bản.`);
+    } catch (err: any) {
+      setAnswerKeyError(err?.message || 'Lỗi khi AI đọc văn bản đáp án.');
+    } finally {
+      setIsScanningAnswerKeys(false);
+      setAnswerKeyProgressMsg(null);
+    }
+  };
+
+  const handleScanAnswerKeysFromCurrentDocument = async () => {
+    if (!documentData) {
+      setAnswerKeyError('Chưa có tệp đề thi đang mở để quét bảng đáp án.');
+      return;
+    }
+    setAnswerKeyError(null);
+    setAnswerKeyNote(null);
+    setIsScanningAnswerKeys(true);
+    setAnswerKeyProgressMsg('Đang quét bảng đáp án từ tài liệu đang mở...');
+    try {
+      const res = await extractAnswerKeysFromLoadedDocument(documentData, questions, (msg) => {
+        setAnswerKeyProgressMsg(msg);
+      });
+      if (res.entries.length === 0) {
+        setAnswerKeyError('Không tìm thấy bảng đáp án trong tài liệu đang mở. Nếu bảng đáp án nằm ở file khác, Thầy/Cô hãy tải ở mục "Tải File Đáp Án Riêng".');
+        return;
+      }
+      setRecognizedEntries(res.entries);
+      setAnswerKeyNote(res.detectedFormatNote || `Đã nhận diện ${res.entries.length} đáp án từ tệp đang mở.`);
+    } catch (err: any) {
+      setAnswerKeyError(err?.message || 'Lỗi khi quét bảng đáp án từ tệp đang mở.');
+    } finally {
+      setIsScanningAnswerKeys(false);
+      setAnswerKeyProgressMsg(null);
+    }
+  };
+
+  const handleRunAiExtractFromCrop = async (overrideImageUrl?: string) => {
+    const targetImg = overrideImageUrl || answerKeyCropPreviewUrl || getCroppedDataUrl();
+    if (!targetImg) {
+      setAnswerKeyError('Chưa có vùng bảng đáp án được khoanh trên bàn cắt. Hãy khoanh chọn vùng bảng đáp án trên trang tài liệu trước.');
+      return;
+    }
+    setAnswerKeyCropPreviewUrl(targetImg);
+    setAnswerKeyError(null);
+    setAnswerKeyNote(null);
+    setIsScanningAnswerKeys(true);
+    setAnswerKeyProgressMsg('AI Vision đang đọc bảng đáp án từ vùng vừa khoanh...');
+    try {
+      const res = await extractAnswerKeysWithAi({
+        imagesBase64: [targetImg],
+        questions,
+      });
+      if (res.entries.length === 0) {
+        setAnswerKeyError('AI không đọc được đáp án từ ảnh vùng khoanh. Thầy/Cô hãy phóng to (Zoom) và khoanh rõ nét bảng đáp án hơn.');
+        return;
+      }
+      setRecognizedEntries(res.entries);
+      setAnswerKeyNote(res.detectedFormatNote || `AI Vision đã đọc ${res.entries.length} đáp án từ vùng khoanh.`);
+    } catch (err: any) {
+      setAnswerKeyError(err?.message || 'Lỗi khi AI Vision đọc vùng khoanh.');
+    } finally {
+      setIsScanningAnswerKeys(false);
+      setAnswerKeyProgressMsg(null);
+    }
+  };
+
+  const handleUploadAnswerKeyFile = async (file: File) => {
+    setAnswerKeyError(null);
+    setAnswerKeyNote(null);
+    setIsScanningAnswerKeys(true);
+    setAnswerKeyProgressMsg(`Đang xử lý tệp đáp án "${file.name}"...`);
+    try {
+      const res = await extractAnswerKeysFromUploadedFile(file, questions, (msg) => {
+        setAnswerKeyProgressMsg(msg);
+      });
+      if (res.entries.length === 0) {
+        setAnswerKeyError(`Không tìm thấy bảng đáp án trong tệp "${file.name}".`);
+        return;
+      }
+      setRecognizedEntries(res.entries);
+      setAnswerKeyNote(res.detectedFormatNote || `Đã nhận diện ${res.entries.length} đáp án từ tệp "${file.name}".`);
+    } catch (err: any) {
+      setAnswerKeyError(err?.message || 'Không thể đọc tệp đáp án vừa tải lên.');
+    } finally {
+      setIsScanningAnswerKeys(false);
+      setAnswerKeyProgressMsg(null);
+    }
+  };
+
+  const handleUpdateRecognizedEntry = (index: number, patch: Partial<RecognizedAnswerEntry>) => {
+    setRecognizedEntries((prev) => prev.map((entry, i) => (i === index ? { ...entry, ...patch } : entry)));
+  };
+
+  const handleRemoveRecognizedEntry = (index: number) => {
+    setRecognizedEntries((prev) => prev.filter((_, i) => i !== index));
+  };
+
+  const handleApplyRecognizedAnswerKeys = () => {
+    if (recognizedEntries.length === 0) return;
+    if (questions.length === 0) {
+      setAnswerKeyError('Đề thi hiện chưa có câu hỏi nào. Hãy cắt hoặc trích xuất câu hỏi trước rồi áp dụng đáp án.');
+      return;
+    }
+
+    const summary = applyAnswerKeysToQuestions(questions, recognizedEntries);
+    if (summary.matchedCount === 0) {
+      setAnswerKeyError('Chưa khớp được câu hỏi nào (hãy kiểm tra lại loại câu hỏi Phần I / Phần II / Phần III ở cột bên phải đã đúng chưa).');
+      return;
+    }
+
+    setQuestions(summary.updatedQuestions);
+    setCropBox(null);
+    setIsAnswerKeyModalOpen(false);
+    setCropError(null);
+    setStatusMessage(
+      `Đã nhận và áp dụng đáp án cho ${summary.matchedCount}/${questions.length} câu (Phần I: ${summary.matchedByPart.part1}, Phần II: ${summary.matchedByPart.part2}, Phần III: ${summary.matchedByPart.part3}).`
+    );
+  };
+
+  const answerPreviewMatchStats = applyAnswerKeysToQuestions(questions, recognizedEntries);
+
   // Xuất bản đề thi trực tiếp (chờ đồng bộ toàn bộ ảnh cắt lên đám mây)
   const handlePublishDirectly = async () => {
     setCropError(null);
@@ -1153,6 +1352,16 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
                 <span>{isAiCroppingAll && activeAiCropMode === 'extract_text' ? 'Đang Trích Xuất...' : 'AI Cắt Trích Xuất'}</span>
               </button>
             </div>
+
+            <button
+              type="button"
+              onClick={() => handleOpenAnswerKeyModal()}
+              title="Nhận diện đáp án hàng loạt từ bảng đáp án, vùng khoanh, file đáp án riêng hoặc văn bản"
+              className="px-3.5 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
+            >
+              <KeyRound size={14} className="text-emerald-600" />
+              <span>AI Nhận Đáp Án</span>
+            </button>
 
             <button
               type="button"
@@ -1653,10 +1862,19 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
                 </div>
 
                 {cropBox && cropBox.w > 20 && (
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 flex-wrap">
                     <span className="text-[11px] font-bold text-emerald-700 bg-emerald-100 px-2.5 py-1 rounded-full">
                       Đã khoanh: {Math.round(cropBox.w)} × {Math.round(cropBox.h)} px
                     </span>
+                    <button
+                      type="button"
+                      onClick={() => handleOpenAnswerKeyModal('crop_box', true)}
+                      className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold flex items-center gap-1 transition-colors cursor-pointer shadow-2xs"
+                      title="Dùng AI đọc trực tiếp bảng đáp án trong vùng vừa khoanh"
+                    >
+                      <KeyRound size={12} />
+                      <span>Nhận Đáp Án Vùng Khoanh</span>
+                    </button>
                     <button
                       type="button"
                       onClick={() => setCropBox(null)}
@@ -1894,11 +2112,20 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
                 <h3 className="font-extrabold text-sm text-slate-900">Danh Sách Câu Hỏi Trong Đề</h3>
               </div>
 
-              <div className="flex items-center gap-2 text-xs font-bold">
+              <div className="flex items-center gap-2 text-xs font-bold flex-wrap">
                 <span className="text-slate-500">Tổng điểm:</span>
                 <span className="text-emerald-700 bg-emerald-50 px-2.5 py-0.5 rounded-full border border-emerald-200 font-mono">
                   {totalPoints.toFixed(2)} điểm
                 </span>
+                <button
+                  type="button"
+                  onClick={() => handleOpenAnswerKeyModal()}
+                  className="px-2.5 py-1 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-xs font-bold flex items-center gap-1 transition-colors cursor-pointer"
+                  title="Nhận đáp án tự động cho toàn bộ câu hỏi trong đề"
+                >
+                  <KeyRound size={13} />
+                  <span>Nhận Đáp Án</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => handleCropNewQuestion(selectedPartType)}
@@ -2381,11 +2608,11 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
                       {/* ===================================== */}
                       {q.part === 'part_3_short_answer' && (
                         <div className="mt-3 pt-2 border-t border-slate-100 flex items-center justify-between gap-3 text-xs" onClick={(e) => e.stopPropagation()}>
-                          <label className="font-bold text-slate-700">Đáp án điền số (Tối đa 4 ký tự):</label>
+                          <label className="font-bold text-slate-700">Đáp án điền số:</label>
                           <input
                             type="text"
                             value={q.correctAnswer || ''}
-                            onChange={(e) => handleUpdateQuestion(q.id, { correctAnswer: e.target.value.slice(0, 4) })}
+                            onChange={(e) => handleUpdateQuestion(q.id, { correctAnswer: e.target.value.slice(0, 10) })}
                             className="w-32 h-8 px-2.5 rounded-lg border border-slate-300 font-mono font-bold text-indigo-700 text-center focus:border-indigo-600 focus:outline-none"
                             placeholder="VD: 15 hoặc -3.5"
                           />
@@ -2399,6 +2626,433 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
           </div>
         </div>
       </div>
+
+      {/* ========================================================= */}
+      {/* MODAL: NHẬN ĐÁP ÁN ĐỀ THI THÔNG MINH (4 NGUỒN ĐẦU VÀO) */}
+      {/* ========================================================= */}
+      {isAnswerKeyModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6">
+          <div className="bg-white rounded-3xl border border-slate-200 shadow-2xl w-full max-w-5xl max-h-[92vh] flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+            {/* Modal Header */}
+            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-3 bg-slate-50/70">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-2xl bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
+                  <KeyRound size={20} />
+                </div>
+                <div>
+                  <h2 className="text-lg font-black text-slate-900">Nhận Đáp Án Đề Thi Thông Minh</h2>
+                  <p className="text-xs text-slate-500 font-medium">
+                    Tự động nhận diện đáp án Phần I (A/B/C/D), Phần II (Đúng/Sai a,b,c,d) và Phần III (Trả lời ngắn) rồi ghép vào {questions.length} câu hỏi trong đề.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsAnswerKeyModalOpen(false)}
+                className="p-2 rounded-xl text-slate-500 hover:bg-slate-200/70 hover:text-slate-900 transition-colors cursor-pointer"
+                title="Đóng"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {/* Modal Body */}
+            <div className="flex-1 overflow-y-auto p-5 sm:p-6 grid grid-cols-1 lg:grid-cols-12 gap-5">
+              {/* Cột trái: Nguồn đọc đáp án */}
+              <div className="lg:col-span-6 space-y-4">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 bg-slate-100 p-1.5 rounded-2xl text-[11px] font-bold">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAnswerKeySourceTab('paste');
+                      setAnswerKeyError(null);
+                    }}
+                    className={`px-2.5 py-2 rounded-xl transition-all flex flex-col items-center gap-1 cursor-pointer ${
+                      answerKeySourceTab === 'paste' ? 'bg-white text-emerald-800 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <ClipboardPaste size={15} />
+                    <span>Dán Chữ / Bảng</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAnswerKeySourceTab('document');
+                      setAnswerKeyError(null);
+                    }}
+                    className={`px-2.5 py-2 rounded-xl transition-all flex flex-col items-center gap-1 cursor-pointer ${
+                      answerKeySourceTab === 'document' ? 'bg-white text-emerald-800 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <FileText size={15} />
+                    <span>File Đang Mở</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAnswerKeySourceTab('crop_box');
+                      setAnswerKeyError(null);
+                      const fresh = getCroppedDataUrl();
+                      if (fresh) setAnswerKeyCropPreviewUrl(fresh);
+                    }}
+                    className={`px-2.5 py-2 rounded-xl transition-all flex flex-col items-center gap-1 cursor-pointer ${
+                      answerKeySourceTab === 'crop_box' ? 'bg-white text-emerald-800 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <ScanSearch size={15} />
+                    <span>Vùng Đang Khoanh</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAnswerKeySourceTab('upload_file');
+                      setAnswerKeyError(null);
+                    }}
+                    className={`px-2.5 py-2 rounded-xl transition-all flex flex-col items-center gap-1 cursor-pointer ${
+                      answerKeySourceTab === 'upload_file' ? 'bg-white text-emerald-800 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <UploadCloud size={15} />
+                    <span>File Đáp Án Riêng</span>
+                  </button>
+                </div>
+
+                {/* Tab 1: Dán văn bản / bảng đáp án */}
+                {answerKeySourceTab === 'paste' && (
+                  <div className="space-y-3">
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-bold text-slate-700 block">
+                        Dán bảng đáp án hoặc đoạn lời giải (hỗ trợ mọi định dạng):
+                      </label>
+                      <textarea
+                        rows={10}
+                        value={answerKeyRawText}
+                        onChange={(e) => setAnswerKeyRawText(e.target.value)}
+                        placeholder={`Ví dụ:\nPhần I:\n1.A 2.B 3.C 4.D 5.A 6.B...\n\nPhần II:\nCâu 1: a-Đ, b-S, c-Đ, d-S\nCâu 2: Đ S Đ Đ\n\nPhần III:\nCâu 1: 12.5\nCâu 2: -4`}
+                        className="w-full p-3.5 rounded-2xl border border-slate-300 text-xs font-mono leading-relaxed focus:border-emerald-600 focus:outline-none bg-slate-50/40"
+                      />
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={isScanningAnswerKeys || !answerKeyRawText.trim()}
+                        onClick={handleParseAnswerTextQuick}
+                        className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-900 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <CheckCircle2 size={14} />
+                        <span>Tách Nhanh Từ Bảng</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={isScanningAnswerKeys || !answerKeyRawText.trim()}
+                        onClick={handleParseAnswerTextWithAi}
+                        className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer shadow-sm"
+                      >
+                        {isScanningAnswerKeys ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}
+                        <span>AI Đọc Thông Minh</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Tab 2: Quét từ tài liệu đang mở */}
+                {answerKeySourceTab === 'document' && (
+                  <div className="p-5 rounded-2xl border border-slate-200 bg-slate-50 space-y-4">
+                    <div className="space-y-1">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 block">
+                        Tài liệu đang mở trên bàn cắt
+                      </span>
+                      <p className="text-sm font-extrabold text-slate-900">
+                        {documentData ? documentData.fileName : 'Chưa có tệp đề thi nào được nạp'}
+                      </p>
+                      <p className="text-xs text-slate-600">
+                        Hệ thống sẽ tự tìm các trang chứa "Bảng đáp án", "Hướng dẫn chấm", "Lời giải" ở cuối file PDF/Word/Ảnh để đọc đáp án cho cả 3 phần.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={isScanningAnswerKeys || !documentData}
+                      onClick={handleScanAnswerKeysFromCurrentDocument}
+                      className="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-sm"
+                    >
+                      {isScanningAnswerKeys ? <Loader2 size={15} className="animate-spin" /> : <Sparkles size={15} />}
+                      <span>{isScanningAnswerKeys ? 'Đang Quét Bảng Đáp Án...' : 'Quét Bảng Đáp Án Từ Tài Liệu Này'}</span>
+                    </button>
+                  </div>
+                )}
+
+                {/* Tab 3: Vùng đang khoanh trên bàn cắt */}
+                {answerKeySourceTab === 'crop_box' && (
+                  <div className="p-4 rounded-2xl border border-slate-200 bg-slate-50 space-y-3">
+                    {answerKeyCropPreviewUrl ? (
+                      <>
+                        <div className="rounded-xl border border-slate-300 bg-white p-2 max-h-60 overflow-auto flex items-center justify-center">
+                          <img
+                            src={answerKeyCropPreviewUrl}
+                            alt="Vùng bảng đáp án vừa khoanh"
+                            className="max-w-full max-h-52 object-contain mx-auto"
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          disabled={isScanningAnswerKeys}
+                          onClick={() => handleRunAiExtractFromCrop()}
+                          className="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-sm"
+                        >
+                          {isScanningAnswerKeys ? <Loader2 size={15} className="animate-spin" /> : <Sparkles size={15} />}
+                          <span>{isScanningAnswerKeys ? 'AI Đang Đọc Bảng Đáp Án...' : 'AI Đọc Đáp Án Từ Vùng Khoanh Này'}</span>
+                        </button>
+                      </>
+                    ) : (
+                      <div className="py-8 text-center space-y-2">
+                        <Crop size={28} className="mx-auto text-slate-400" />
+                        <p className="text-xs font-bold text-slate-700">Chưa có vùng bảng đáp án được khoanh</p>
+                        <p className="text-[11px] text-slate-500 max-w-xs mx-auto">
+                          Thầy/Cô hãy đóng hộp thoại này, kéo chuột khoanh vùng chứa bảng đáp án trên trang tài liệu rồi bấm nút "Nhận Đáp Án Vùng Khoanh".
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Tab 4: Tải lên file đáp án riêng */}
+                {answerKeySourceTab === 'upload_file' && (
+                  <div className="p-5 rounded-2xl border-2 border-dashed border-emerald-300 bg-emerald-50/40 text-center space-y-3">
+                    <input
+                      ref={answerKeyFileInputRef}
+                      type="file"
+                      accept=".pdf,.docx,.doc,.txt,.tex,image/*,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/msword"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) {
+                          void handleUploadAnswerKeyFile(f);
+                          e.target.value = '';
+                        }
+                      }}
+                    />
+                    <div className="w-12 h-12 rounded-2xl bg-emerald-100 text-emerald-700 flex items-center justify-center mx-auto">
+                      {isScanningAnswerKeys ? <Loader2 size={24} className="animate-spin" /> : <UploadCloud size={24} />}
+                    </div>
+                    <div className="space-y-1">
+                      <p className="text-xs font-extrabold text-slate-800">
+                        Tải lên file Đáp án / Lời giải riêng (không giới hạn dung lượng)
+                      </p>
+                      <p className="text-[11px] text-slate-500">
+                        Hỗ trợ ảnh chụp bảng đáp án (.png, .jpg), file PDF, Word (.docx, .doc), hoặc file chữ (.txt, .tex).
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={isScanningAnswerKeys}
+                      onClick={() => answerKeyFileInputRef.current?.click()}
+                      className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer shadow-sm"
+                    >
+                      <UploadCloud size={14} />
+                      <span>{isScanningAnswerKeys ? 'Đang Đọc File Đáp Án...' : 'Chọn File Đáp Án'}</span>
+                    </button>
+                  </div>
+                )}
+
+                {/* Thông báo tiến trình / lỗi */}
+                {answerKeyProgressMsg && (
+                  <div className="p-3 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-800 text-xs font-bold flex items-center gap-2">
+                    <Loader2 size={14} className="animate-spin shrink-0" />
+                    <span>{answerKeyProgressMsg}</span>
+                  </div>
+                )}
+
+                {answerKeyError && (
+                  <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-bold flex items-start gap-2">
+                    <AlertCircle size={15} className="shrink-0 mt-0.5 text-rose-600" />
+                    <span>{answerKeyError}</span>
+                  </div>
+                )}
+
+                {answerKeyNote && !answerKeyError && (
+                  <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold flex items-start gap-2">
+                    <CheckCircle2 size={15} className="shrink-0 mt-0.5 text-emerald-600" />
+                    <span>{answerKeyNote}</span>
+                  </div>
+                )}
+              </div>
+
+              {/* Cột phải: Xem trước & Chỉnh sửa nhanh các đáp án đã nhận diện */}
+              <div className="lg:col-span-6 flex flex-col border border-slate-200 rounded-2xl overflow-hidden bg-slate-50/40 min-h-[340px]">
+                <div className="px-4 py-3 border-b border-slate-200 bg-white flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-black text-slate-900">
+                      Đáp Án Đã Nhận ({recognizedEntries.length})
+                    </span>
+                    {questions.length > 0 && recognizedEntries.length > 0 && (
+                      <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+                        Khớp {answerPreviewMatchStats.matchedCount}/{questions.length} câu
+                      </span>
+                    )}
+                  </div>
+                  {recognizedEntries.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRecognizedEntries([]);
+                        setAnswerKeyNote(null);
+                      }}
+                      className="text-[11px] font-bold text-rose-600 hover:text-rose-700 cursor-pointer"
+                    >
+                      Xóa tất cả
+                    </button>
+                  )}
+                </div>
+
+                {recognizedEntries.length === 0 ? (
+                  <div className="flex-1 flex flex-col items-center justify-center p-6 text-center space-y-2 text-slate-400">
+                    <KeyRound size={32} className="text-slate-300" />
+                    <p className="text-xs font-bold text-slate-500">Chưa có đáp án được nhận diện</p>
+                    <p className="text-[11px] text-slate-400 max-w-xs">
+                      Chọn một trong 4 cách ở bên trái (dán chữ, quét file đang mở, đọc vùng khoanh hoặc tải file đáp án riêng) để trích xuất đáp án.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="flex-1 overflow-y-auto p-3 space-y-2 max-h-[420px]">
+                    {recognizedEntries.map((entry, idx) => (
+                      <div
+                        key={`${entry.part}_${entry.questionNumber}_${idx}`}
+                        className="p-2.5 rounded-xl bg-white border border-slate-200 flex items-center justify-between gap-2 flex-wrap text-xs"
+                      >
+                        <div className="flex items-center gap-2">
+                          <span
+                            className={`px-2 py-0.5 rounded-lg text-[10px] font-black ${
+                              entry.part === 'part_1_mcq'
+                                ? 'bg-blue-100 text-blue-800'
+                                : entry.part === 'part_2_true_false'
+                                ? 'bg-indigo-100 text-indigo-800'
+                                : 'bg-purple-100 text-purple-800'
+                            }`}
+                          >
+                            {entry.part === 'part_1_mcq' ? 'Phần I' : entry.part === 'part_2_true_false' ? 'Phần II' : 'Phần III'}
+                          </span>
+                          <span className="font-extrabold text-slate-800">Câu {entry.questionNumber}</span>
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          {entry.part === 'part_1_mcq' && (
+                            <div className="flex items-center gap-1">
+                              {(['A', 'B', 'C', 'D'] as const).map((letter) => (
+                                <button
+                                  key={letter}
+                                  type="button"
+                                  onClick={() => handleUpdateRecognizedEntry(idx, { mcqAnswer: letter })}
+                                  className={`w-6 h-6 rounded-lg font-black text-[11px] transition-all cursor-pointer ${
+                                    entry.mcqAnswer === letter
+                                      ? 'bg-emerald-600 text-white shadow-2xs'
+                                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                                  }`}
+                                >
+                                  {letter}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+
+                          {entry.part === 'part_2_true_false' && (
+                            <div className="flex items-center gap-1">
+                              {(['a', 'b', 'c', 'd'] as const).map((sk, skIdx) => {
+                                const isT = Boolean(entry.tfAnswers?.[skIdx]);
+                                return (
+                                  <button
+                                    key={sk}
+                                    type="button"
+                                    onClick={() => {
+                                      const nextTf = [...(entry.tfAnswers || [false, false, false, false])];
+                                      nextTf[skIdx] = !isT;
+                                      handleUpdateRecognizedEntry(idx, { tfAnswers: nextTf });
+                                    }}
+                                    className={`px-1.5 py-0.5 rounded-md font-bold text-[10px] border transition-all cursor-pointer ${
+                                      isT
+                                        ? 'bg-emerald-600 text-white border-emerald-600'
+                                        : 'bg-rose-50 text-rose-700 border-rose-200'
+                                    }`}
+                                    title={`Bấm để đổi ý ${sk})`}
+                                  >
+                                    {sk}:{isT ? 'Đ' : 'S'}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+
+                          {entry.part === 'part_3_short_answer' && (
+                            <input
+                              type="text"
+                              value={entry.shortAnswer || ''}
+                              onChange={(e) =>
+                                handleUpdateRecognizedEntry(idx, {
+                                  shortAnswer: e.target.value.replace(/,/g, '.').slice(0, 12),
+                                })
+                              }
+                              className="w-24 h-7 px-2 rounded-lg border border-slate-300 font-mono font-bold text-indigo-700 text-center text-xs focus:border-emerald-600 focus:outline-none"
+                            />
+                          )}
+
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveRecognizedEntry(idx)}
+                            className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer"
+                            title="Xóa đáp án này"
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Modal Footer */}
+            <div className="px-6 py-4 border-t border-slate-200 bg-slate-50 flex flex-col sm:flex-row items-center justify-between gap-3">
+              <div className="text-xs text-slate-600 font-semibold">
+                {questions.length === 0 ? (
+                  <span className="text-amber-700">Lưu ý: Hiện đề chưa có câu hỏi nào. Hãy cắt câu hỏi vào đề trước khi áp dụng đáp án.</span>
+                ) : recognizedEntries.length > 0 ? (
+                  <span>
+                    Sẵn sàng cập nhật:{' '}
+                    <strong className="text-emerald-700">
+                      Phần I ({answerPreviewMatchStats.matchedByPart.part1}), Phần II ({answerPreviewMatchStats.matchedByPart.part2}), Phần III ({answerPreviewMatchStats.matchedByPart.part3})
+                    </strong>
+                  </span>
+                ) : (
+                  <span>Thầy/Cô có thể chỉnh sửa trực tiếp từng đáp án trước khi áp dụng.</span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
+                <button
+                  type="button"
+                  onClick={() => setIsAnswerKeyModalOpen(false)}
+                  className="px-4 py-2 rounded-xl bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 text-xs font-bold cursor-pointer"
+                >
+                  Đóng
+                </button>
+                <button
+                  type="button"
+                  disabled={recognizedEntries.length === 0 || questions.length === 0 || answerPreviewMatchStats.matchedCount === 0}
+                  onClick={handleApplyRecognizedAnswerKeys}
+                  className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-black shadow-md shadow-emerald-600/20 flex items-center gap-1.5 transition-all cursor-pointer"
+                >
+                  <CheckCircle2 size={15} />
+                  <span>Áp Dụng Vào Đề ({answerPreviewMatchStats.matchedCount} câu)</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
