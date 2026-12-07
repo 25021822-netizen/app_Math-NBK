@@ -147,7 +147,6 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
   const viewportRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const pageCanvasRef = useRef<HTMLCanvasElement>(null);
-  const imageElementRef = useRef<HTMLImageElement>(null);
   const pdfDocRef = useRef<any>(null);
   const directUploadInputRef = useRef<HTMLInputElement>(null);
   const answerKeyFileInputRef = useRef<HTMLInputElement>(null);
@@ -199,6 +198,10 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
     setCropError(null);
     setPdfRenderError(null);
     setCropBox(null);
+    setRotationAngle(0);
+    setRecognizedEntries([]);
+    setAnswerKeyError(null);
+    setAnswerKeyNote(null);
     setViewMode('canvas');
     setCurrentPage(1);
 
@@ -232,27 +235,42 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
     setCropBox(null);
   }, [documentData?.pageImages, documentData?.fileName]);
 
-  // Vẽ trang ảnh Word hiện tại lên Canvas để khoanh cắt trực tiếp
+  // Vẽ trang ảnh (Word phân trang hoặc ảnh đề thi đơn) lên Canvas kèm góc xoay thực tế để tọa độ cắt chuẩn 100%
   useEffect(() => {
-    if (!documentData?.pageImages || documentData.pageImages.length === 0) return;
     if (viewMode !== 'canvas') return;
-    const pageSrc = documentData.pageImages[currentPage - 1];
+    const hasPageImages = Boolean(documentData?.pageImages && documentData.pageImages.length > 0);
+    const singleImageSrc =
+      !hasPageImages && !documentData?.isPdf && !documentData?.isWord
+        ? documentData?.fileUrl || documentData?.fileBase64 || ''
+        : '';
+    const pageSrc = hasPageImages ? documentData?.pageImages?.[currentPage - 1] : singleImageSrc;
     if (!pageSrc) return;
 
     let isMounted = true;
     setIsRenderingPdf(true);
     const img = new Image();
+    if (!/^(?:data:|blob:)/i.test(pageSrc)) {
+      img.crossOrigin = 'anonymous';
+    }
     img.onload = () => {
       if (!isMounted) return;
       const canvas = pageCanvasRef.current;
       if (canvas) {
-        canvas.width = img.naturalWidth || 1588;
-        canvas.height = img.naturalHeight || 2245;
+        const natW = img.naturalWidth || 1588;
+        const natH = img.naturalHeight || 2245;
+        const normRot = ((rotationAngle % 360) + 360) % 360;
+        const swap = normRot === 90 || normRot === 270;
+        canvas.width = swap ? natH : natW;
+        canvas.height = swap ? natW : natH;
         const ctx = canvas.getContext('2d');
         if (ctx) {
           ctx.fillStyle = '#ffffff';
           ctx.fillRect(0, 0, canvas.width, canvas.height);
-          ctx.drawImage(img, 0, 0);
+          ctx.save();
+          ctx.translate(canvas.width / 2, canvas.height / 2);
+          ctx.rotate((normRot * Math.PI) / 180);
+          ctx.drawImage(img, -natW / 2, -natH / 2);
+          ctx.restore();
         }
       }
       setIsRenderingPdf(false);
@@ -265,7 +283,7 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
     return () => {
       isMounted = false;
     };
-  }, [documentData?.pageImages, currentPage, viewMode]);
+  }, [documentData?.pageImages, documentData?.fileUrl, documentData?.fileBase64, documentData?.isPdf, documentData?.isWord, currentPage, viewMode, rotationAngle]);
 
   // Khởi tạo tài liệu PDF qua PDF.js khi có documentData (hỗ trợ File lớn không giới hạn dung lượng, Blob URL hoặc Base64)
   useEffect(() => {
@@ -355,15 +373,17 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
         const canvas = pageCanvasRef.current;
         if (!canvas) return;
 
-        // Render ở độ nét cao (scale 2.5) để công thức toán siêu nét khi phóng to đến 350%
-        const viewport = page.getViewport({ scale: 2.5 });
+        // Render ở độ nét cao (scale 2.5) kèm góc xoay thực tế để công thức toán siêu nét và tọa độ cắt luôn khớp
+        const baseRotate = typeof page.rotate === 'number' ? page.rotate : 0;
+        const viewport = page.getViewport({ scale: 2.5, rotation: (baseRotate + rotationAngle) % 360 });
         canvas.width = viewport.width;
         canvas.height = viewport.height;
 
         const ctx = canvas.getContext('2d');
         if (!ctx) return;
 
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
         await page.render({ canvasContext: ctx, viewport }).promise;
       } catch (err: any) {
         console.warn('Lỗi vẽ trang PDF lên canvas:', err);
@@ -377,7 +397,7 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
     return () => {
       isMounted = false;
     };
-  }, [currentPage, totalPages, viewMode, documentData?.pageImages, pdfDocVersion]);
+  }, [currentPage, totalPages, viewMode, documentData?.pageImages, pdfDocVersion, rotationAngle]);
 
   // Tự động chọn câu đầu tiên khi danh sách câu hỏi thay đổi nếu chưa có câu nào active
   useEffect(() => {
@@ -446,17 +466,17 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
     }
   };
 
-  // Trích xuất ảnh cắt chất lượng cao từ canvas hoặc hình ảnh thực tế (nén nhẹ JPEG 0.88 để giữ độ nét nhưng không làm phình dung lượng đề thi)
+  // Trích xuất ảnh cắt chất lượng cao từ canvas (nén nhẹ JPEG 0.88 để giữ độ nét nhưng không làm phình dung lượng đề thi)
   const getCroppedDataUrl = (): string => {
-    const source = pageCanvasRef.current || imageElementRef.current;
+    const source = pageCanvasRef.current;
     const container = containerRef.current;
     if (!source || !cropBox || cropBox.w < 10 || cropBox.h < 10 || !container) {
       return '';
     }
 
     try {
-      const actualWidth = 'naturalWidth' in source ? (source as HTMLImageElement).naturalWidth : (source as HTMLCanvasElement).width;
-      const actualHeight = 'naturalHeight' in source ? (source as HTMLImageElement).naturalHeight : (source as HTMLCanvasElement).height;
+      const actualWidth = source.width;
+      const actualHeight = source.height;
 
       const scaleX = actualWidth / container.offsetWidth;
       const scaleY = actualHeight / container.offsetHeight;
@@ -883,6 +903,7 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
 
       // 4. DỰ PHÒNG CHO MÃ NGUỒN LATEX / VĂN BẢN THUẦN (KHÔNG CÓ TRANG ẢNH/PDF)
       let parsed: any = null;
+      let serverErrMsg = '';
       if (documentData?.fileBase64 || documentData?.extractedText) {
         try {
           const resp = await fetch('/api/gemini/parse-pdf', {
@@ -902,10 +923,16 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
             const data = await resp.json();
             if (data.success && data.parsedExam && Array.isArray(data.parsedExam.questions) && data.parsedExam.questions.length > 0) {
               parsed = data.parsedExam;
+            } else if (data?.error) {
+              serverErrMsg = String(data.error);
             }
+          } else {
+            const errData = await resp.json().catch(() => null);
+            serverErrMsg = errData?.error || `Máy chủ AI trả về lỗi (HTTP ${resp.status}).`;
           }
-        } catch (serverErr) {
+        } catch (serverErr: any) {
           console.warn('[QuestionCropStudio] Lỗi gọi Gemini parse-pdf:', serverErr);
+          serverErrMsg = serverErr?.message || '';
         }
       }
 
@@ -924,6 +951,9 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
         if (parsed.metadata?.grade) setExamGrade(parsed.metadata.grade);
         setActiveQuestionId(parsed.questions[0].id);
         setStatusMessage(`Đã tự động bóc tách thành công ${parsed.questions.length} câu hỏi vào đề thi!`);
+      } else if (serverErrMsg) {
+        setStatusMessage(null);
+        setCropError(serverErrMsg);
       } else {
         setStatusMessage(
           'Chưa nhận diện được cấu trúc câu hỏi tự động trên tệp này. Thầy/Cô vui lòng kéo chuột khoanh vùng cắt trực tiếp từng câu!'
@@ -1647,7 +1677,10 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setRotationAngle((r) => (r + 90) % 360)}
+                    onClick={() => {
+                      setRotationAngle((r) => (r + 90) % 360);
+                      setCropBox(null);
+                    }}
                     className="p-1.5 rounded-lg hover:bg-white transition-colors cursor-pointer"
                     title="Xoay 90 độ"
                   >
@@ -1713,23 +1746,15 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
                   onMouseLeave={handleMouseLeave}
                   style={{
                     width: `${Math.round(zoomLevel * 100)}%`,
-                    transform: rotationAngle !== 0 ? `rotate(${rotationAngle}deg)` : undefined,
-                    transformOrigin: 'center center',
-                    transition: isDrawingCrop ? 'none' : 'width 0.12s ease, transform 0.15s ease',
+                    transition: isDrawingCrop ? 'none' : 'width 0.12s ease',
                   }}
                   className="relative cursor-crosshair block mx-auto shadow-2xl rounded-lg overflow-hidden bg-white"
                 >
                   {(documentData?.isPdf && (documentData?.rawFile || documentData?.fileUrl || documentData?.fileBase64)) ||
-                  (documentData?.pageImages && documentData.pageImages.length > 0) ? (
+                  (documentData?.pageImages && documentData.pageImages.length > 0) ||
+                  ((documentData?.fileUrl || documentData?.fileBase64) && !documentData.isPdf && !documentData.isWord) ? (
                     <canvas
                       ref={pageCanvasRef}
-                      className="w-full h-auto block pointer-events-none"
-                    />
-                  ) : (documentData?.fileUrl || documentData?.fileBase64) && !documentData.isPdf && !documentData.isWord ? (
-                    <img
-                      ref={imageElementRef}
-                      src={documentData.fileUrl || documentData.fileBase64}
-                      alt="Tài liệu đề thi"
                       className="w-full h-auto block pointer-events-none"
                     />
                   ) : (

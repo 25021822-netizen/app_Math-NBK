@@ -3306,7 +3306,9 @@ export function startDbPolling(
       } catch {}
       dispatchUpdate();
     }
-  }, () => {});
+  }, (err) => {
+    console.warn('Lỗi Firestore meta/deleted_classes onSnapshot:', err);
+  });
 
   const unsubDeletedLessonsMeta = onSnapshot(doc(db, 'meta', 'deleted_lessons'), (docSnap) => {
     if (!docSnap.exists()) return;
@@ -3325,7 +3327,9 @@ export function startDbPolling(
       );
       dispatchUpdate();
     }
-  }, () => {});
+  }, (err) => {
+    console.warn('Lỗi Firestore meta/deleted_lessons onSnapshot:', err);
+  });
 
   const unsubClassrooms = onSnapshot(collection(db, 'classrooms'), (snapshot) => {
     // Bỏ qua snapshot cũ từ server khi máy vừa thực hiện lưu lớp học (< 6s)
@@ -3622,28 +3626,39 @@ export function startDbPolling(
     console.warn('Lỗi Firestore exams onSnapshot:', err);
   });
 
-  // 5c. Đọc dự phòng 1 lần từ published_exams cũ CHỈ khi cả Firestore exams & Server chưa có đề (không hồi sinh đề đã xóa)
-  dbFetchPublishedExams().then((legacyPublished) => {
-    if (legacyPublished.length === 0) return;
-    if (hasFirestoreExamsServerSnapshot || hasServerSyncCompleted) {
-      const liveIds = new Set([...firestoreExamIdSet, ...lastServerExamIdSet]);
-      const allowedLegacy = legacyPublished.filter((ex) => !deletedExamIdsSet.has(ex.id) && (liveIds.size === 0 || liveIds.has(ex.id)));
-      if (allowedLegacy.length === 0) return;
-      const merged = mergeNonDeletedExams(stateAccumulator.exams, allowedLegacy);
-      if (merged.length !== stateAccumulator.exams.length) {
-        stateAccumulator.exams = merged;
-        writeExamsCacheSafe(stateAccumulator.exams);
-        dispatchUpdate();
-      }
+  // 5c. Đọc dự phòng 1 lần từ published_exams cũ CHỈ khi cả Firestore exams & Server chưa có đề (tiết kiệm quota đọc Firestore lúc khởi động)
+  const legacyPublishedTimer = setTimeout(() => {
+    if (stateAccumulator.exams.length > 0 || firestoreExamIdSet.size > 0 || lastServerExamIdSet.size > 0) {
       return;
     }
-    const merged = mergeNonDeletedExams(stateAccumulator.exams, legacyPublished);
-    if (merged.length !== stateAccumulator.exams.length) {
-      stateAccumulator.exams = merged;
-      writeExamsCacheSafe(stateAccumulator.exams);
-      dispatchUpdate();
-    }
-  }).catch(() => {});
+    dbFetchPublishedExams()
+      .then((legacyPublished) => {
+        if (legacyPublished.length === 0) return;
+        if (hasFirestoreExamsServerSnapshot || hasServerSyncCompleted) {
+          const liveIds = new Set([...firestoreExamIdSet, ...lastServerExamIdSet]);
+          const allowedLegacy = legacyPublished.filter(
+            (ex) => !deletedExamIdsSet.has(ex.id) && (liveIds.size === 0 || liveIds.has(ex.id))
+          );
+          if (allowedLegacy.length === 0) return;
+          const merged = mergeNonDeletedExams(stateAccumulator.exams, allowedLegacy);
+          if (merged.length !== stateAccumulator.exams.length) {
+            stateAccumulator.exams = merged;
+            writeExamsCacheSafe(stateAccumulator.exams);
+            dispatchUpdate();
+          }
+          return;
+        }
+        const merged = mergeNonDeletedExams(stateAccumulator.exams, legacyPublished);
+        if (merged.length !== stateAccumulator.exams.length) {
+          stateAccumulator.exams = merged;
+          writeExamsCacheSafe(stateAccumulator.exams);
+          dispatchUpdate();
+        }
+      })
+      .catch((err) => {
+        console.warn('Lỗi đọc dự phòng published_exams:', err);
+      });
+  }, 2500);
 
   // 5d. Lắng nghe Ngân hàng câu hỏi & Đấu trường Live Quiz trên Firestore
   const unsubQuestionBank = onSnapshot(collection(db, 'question_bank'), (snapshot) => {
@@ -3654,7 +3669,9 @@ export function startDbPolling(
     });
     stateAccumulator.questionBank = items;
     dispatchUpdate();
-  }, () => {});
+  }, (err) => {
+    console.warn('Lỗi Firestore question_bank onSnapshot:', err);
+  });
 
   const unsubLiveQuizzes = onSnapshot(collection(db, 'live_quizzes'), (snapshot) => {
     const list: LiveQuizSession[] = [];
@@ -3665,7 +3682,9 @@ export function startDbPolling(
     list.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
     stateAccumulator.liveQuizzes = list;
     dispatchUpdate();
-  }, () => {});
+  }, (err) => {
+    console.warn('Lỗi Firestore live_quizzes onSnapshot:', err);
+  });
 
   // 6. Lắng nghe Tin nhắn chat nhóm lớp trên Firestore Real-time (Đồng bộ tức thời mọi máy)
   const unsubMessages = onSnapshot(collection(db, 'messages'), (snapshot) => {
@@ -4147,6 +4166,7 @@ export function startDbPolling(
     unsubLiveQuizzes();
     unsubMessages();
     unsubBroadcasts();
+    clearTimeout(legacyPublishedTimer);
     clearInterval(timer);
   };
 }

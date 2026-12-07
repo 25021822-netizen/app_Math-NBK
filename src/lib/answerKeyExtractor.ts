@@ -1,6 +1,5 @@
 import { ExamPartType, Question, QuestionPart1MCQ, QuestionPart2TrueFalse, QuestionPart3ShortAnswer } from '../types/math';
 import { ExtractedAnswerKeys, extractAnswerKeysFromTable } from './latexExamParser';
-import { extractWordTextFromDocx } from './wordExamUtils';
 import type { CropDocumentData } from '../components/teacher/QuestionCropStudioView';
 
 export interface RecognizedAnswerEntry {
@@ -212,6 +211,45 @@ function readFileAsDataUrl(file: File): Promise<string> {
   });
 }
 
+async function ensureImageDataUrl(src: string): Promise<string> {
+  const trimmed = (src || '').trim();
+  if (!trimmed) return '';
+  if (/^data:image\/(png|jpeg|jpg|webp|gif|bmp);base64,/i.test(trimmed)) {
+    return trimmed;
+  }
+
+  return new Promise((resolve) => {
+    const img = new Image();
+    if (!/^(?:data:|blob:)/i.test(trimmed)) {
+      img.crossOrigin = 'anonymous';
+    }
+    img.onload = () => {
+      try {
+        const natW = img.naturalWidth || 1200;
+        const natH = img.naturalHeight || 1600;
+        const maxDim = 2200;
+        const scale = Math.max(natW, natH) > maxDim ? maxDim / Math.max(natW, natH) : 1;
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(natW * scale));
+        canvas.height = Math.max(1, Math.round(natH * scale));
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve('');
+          return;
+        }
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        resolve(canvas.toDataURL('image/jpeg', 0.9));
+      } catch {
+        resolve('');
+      }
+    };
+    img.onerror = () => resolve('');
+    img.src = trimmed;
+  });
+}
+
 async function getPdfJsInstance(): Promise<any> {
   let pdfjs = (window as any).pdfjsLib;
   if (!pdfjs) {
@@ -364,13 +402,15 @@ export async function extractAnswerKeysFromLoadedDocument(
     if (!wordText && documentData.rawFile && /\.docx$/i.test(documentData.rawFile.name)) {
       onProgress?.('Đang trích xuất văn bản từ tệp Word...');
       const buf = await documentData.rawFile.arrayBuffer();
+      const { extractWordTextFromDocx } = await import('./wordExamUtils');
       wordText = await extractWordTextFromDocx(buf);
     }
 
-    const answerImgs =
+    const rawAnswerImgs =
       Array.isArray(documentData.pageImages) && documentData.pageImages.length > 0
         ? documentData.pageImages.slice(-4)
         : [];
+    const answerImgs = (await Promise.all(rawAnswerImgs.map(ensureImageDataUrl))).filter(Boolean);
 
     if (wordText || answerImgs.length > 0) {
       onProgress?.('AI đang nhận diện bảng đáp án từ tài liệu Word...');
@@ -396,14 +436,16 @@ export async function extractAnswerKeysFromLoadedDocument(
   }
 
   // Trường hợp trang ảnh đơn hoặc danh sách pageImages
-  const images: string[] = [];
+  const rawImages: string[] = [];
   if (documentData.pageImages && documentData.pageImages.length > 0) {
-    images.push(...documentData.pageImages.slice(-4));
+    rawImages.push(...documentData.pageImages.slice(-4));
   } else if (documentData.fileBase64 && documentData.fileBase64.startsWith('data:image/')) {
-    images.push(documentData.fileBase64);
+    rawImages.push(documentData.fileBase64);
   } else if (documentData.fileUrl && !documentData.isPdf) {
-    images.push(documentData.fileUrl);
+    rawImages.push(documentData.fileUrl);
   }
+
+  const images = (await Promise.all(rawImages.map(ensureImageDataUrl))).filter(Boolean);
 
   const rawText = (documentData.extractedText || '').trim();
   if (images.length === 0 && !rawText) {
@@ -462,6 +504,7 @@ export async function extractAnswerKeysFromUploadedFile(
   if (lowerName.endsWith('.docx')) {
     onProgress?.('Đang trích xuất nội dung từ tệp Word (.docx)...');
     const buf = await file.arrayBuffer();
+    const { extractWordTextFromDocx } = await import('./wordExamUtils');
     const text = await extractWordTextFromDocx(buf);
     if (!text.trim()) {
       throw new Error('Không đọc được văn bản trong file Word này (có thể file chỉ chứa ảnh scan).');

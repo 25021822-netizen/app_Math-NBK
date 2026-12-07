@@ -1246,7 +1246,9 @@ function finalizeQuestionsFromRaw(
 async function loadImageToCanvas(src: string): Promise<HTMLCanvasElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
-    img.crossOrigin = 'anonymous';
+    if (!/^(?:data:|blob:)/i.test(src)) {
+      img.crossOrigin = 'anonymous';
+    }
     img.onload = () => {
       const canvas = document.createElement('canvas');
       canvas.width = img.naturalWidth || 1200;
@@ -1898,7 +1900,7 @@ export async function autoCropPageCanvasesWithVision(
           ? detectPageVerticalGutter(canvas)
           : { hasTwoColumns: false, gutterX: Math.round(canvas.width * 0.5) };
 
-      let continuationBottomY = -1;
+      let continuationRect: { x0: number; x1: number; y1: number } | null = null;
 
       // Ghép phần nội dung bị tràn từ trang trước vào câu cuối cùng của trang trước
       if (res.hasTopContinuation && res.continuationBox && rawQuestions.length > 0) {
@@ -1913,7 +1915,7 @@ export async function autoCropPageCanvasesWithVision(
         const contSlice = cropCanvasWithTrim(canvas, x0, safeCont.y0, x1, safeCont.y1);
         if (contSlice) {
           const prevQ = rawQuestions[rawQuestions.length - 1];
-          continuationBottomY = safeCont.y1;
+          continuationRect = { x0, x1, y1: safeCont.y1 };
           if (!prevQ.fallbackCanvases) prevQ.fallbackCanvases = [];
           prevQ.fallbackCanvases.push(contSlice);
 
@@ -2054,12 +2056,17 @@ export async function autoCropPageCanvasesWithVision(
             colBucket,
           };
         })
-        // Loại bỏ box bị trùng continuationBox hoặc thực chất là khối tiêu đề / đề mục / quy chế
+        // Loại bỏ box bị trùng continuationBox (chỉ xét khi giao nhau theo chiều ngang để tránh mất câu cột phải) hoặc thực chất là khối tiêu đề / đề mục / quy chế
         .filter((b) => {
           if (b.y1 <= b.y0 + 16 || b.x1 <= b.x0 + 24) return false;
-          if (continuationBottomY > 0 && (b.y0 + b.y1) / 2 < continuationBottomY) return false;
-          if (continuationBottomY > 0 && b.y0 < continuationBottomY - 6 && b.y1 > continuationBottomY + 20) {
-            b.y0 = continuationBottomY + 2;
+          if (continuationRect) {
+            const overlapX = Math.min(b.x1, continuationRect.x1) - Math.max(b.x0, continuationRect.x0);
+            if (overlapX > 24) {
+              if ((b.y0 + b.y1) / 2 < continuationRect.y1) return false;
+              if (b.y0 < continuationRect.y1 - 6 && b.y1 > continuationRect.y1 + 20) {
+                b.y0 = continuationRect.y1 + 2;
+              }
+            }
           }
 
           const summaryStr = String(b.raw?.shortSummary || '').trim();

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Plus } from 'lucide-react';
+import { Plus, Trash2 } from 'lucide-react';
 import {
   InkElement,
   InkPoint,
@@ -57,6 +57,7 @@ export interface InkPageCanvasProps {
   onEraseElements: (pageIndex: number, erasedIds: Set<string>, pushHistoryOnce: boolean) => void;
   onUpdatePageTitle: (pageIndex: number, title: string) => void;
   onInsertPageBefore?: (pageIndex: number) => void;
+  onDeletePage?: (pageIndex: number) => void;
   onDismissPopovers: () => void;
 }
 
@@ -85,6 +86,7 @@ export const InkPageCanvas: React.FC<InkPageCanvasProps> = ({
   onEraseElements,
   onUpdatePageTitle,
   onInsertPageBefore,
+  onDeletePage,
   onDismissPopovers,
 }) => {
   const baseCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -93,6 +95,11 @@ export const InkPageCanvas: React.FC<InkPageCanvasProps> = ({
   const [imageLoadTick, setImageLoadTick] = useState<number>(0);
 
   const [editingTitleBox, setEditingTitleBox] = useState<boolean>(false);
+  const [confirmDelete, setConfirmDelete] = useState<boolean>(false);
+
+  useEffect(() => {
+    setConfirmDelete(false);
+  }, [page.id, totalPages]);
   const [pageTitleDraft, setPageTitleDraft] = useState<string>(page.pageTitle || '');
 
   useEffect(() => {
@@ -777,17 +784,20 @@ export const InkPageCanvas: React.FC<InkPageCanvasProps> = ({
   const scaledH = Math.round(pageHeight * zoom);
   const isDarkPaper = !page.backgroundDataUrl && (page.paperTheme === 'slate' || page.paperTheme === 'chalkboard');
 
+  const hasPageContent =
+    page.elements.length > 0 || Boolean(page.backgroundDataUrl) || Boolean(page.pageTitle?.trim());
+
   return (
     <div data-page-index={pageIndex} className="flex flex-col items-center shrink-0">
-      {/* Subtle Page Separator + Insert New Page Between Two Pages */}
-      {pageIndex > 0 && (
+      {/* Subtle Page Separator + Insert / Delete Page Actions */}
+      {(pageIndex > 0 || totalPages > 1) && (
         <div className="w-full flex items-center justify-center py-3 select-none">
-          <div className="flex items-center gap-2.5 text-[11px] font-semibold text-slate-400">
-            <span className="h-px w-12 sm:w-20 bg-slate-300/80" />
+          <div className="flex items-center gap-2 text-[11px] font-semibold text-slate-400 flex-wrap justify-center">
+            <span className="h-px w-10 sm:w-16 bg-slate-300/80" />
             <span className="tabular-nums">
               Trang {pageIndex + 1} / {totalPages}
             </span>
-            {onInsertPageBefore && (
+            {pageIndex > 0 && onInsertPageBefore && (
               <button
                 type="button"
                 onClick={() => onInsertPageBefore(pageIndex)}
@@ -798,7 +808,46 @@ export const InkPageCanvas: React.FC<InkPageCanvasProps> = ({
                 <span>Thêm trang</span>
               </button>
             )}
-            <span className="h-px w-12 sm:w-20 bg-slate-300/80" />
+            {totalPages > 1 && onDeletePage && (
+              !confirmDelete ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!hasPageContent) {
+                      onDeletePage(pageIndex);
+                    } else {
+                      setConfirmDelete(true);
+                    }
+                  }}
+                  title={`Xóa Trang ${pageIndex + 1}`}
+                  className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-rose-50 hover:border-rose-300 hover:text-rose-600 text-slate-500 text-[11px] font-semibold shadow-2xs flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Trash2 size={12} />
+                  <span>Xóa trang</span>
+                </button>
+              ) : (
+                <div className="flex items-center gap-1 bg-rose-50 border border-rose-200 rounded-lg px-2 py-0.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmDelete(false);
+                      onDeletePage(pageIndex);
+                    }}
+                    className="px-2 py-0.5 rounded bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold cursor-pointer"
+                  >
+                    Xác nhận xóa
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDelete(false)}
+                    className="px-2 py-0.5 rounded bg-white hover:bg-slate-100 text-slate-700 text-[11px] border border-slate-200 cursor-pointer"
+                  >
+                    Hủy
+                  </button>
+                </div>
+              )
+            )}
+            <span className="h-px w-10 sm:w-16 bg-slate-300/80" />
           </div>
         </div>
       )}

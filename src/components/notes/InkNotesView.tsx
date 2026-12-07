@@ -19,13 +19,11 @@ import {
   Pencil,
   Plus,
   Redo2,
-  Ruler,
   Search,
   SlidersHorizontal,
   Sparkles,
   Square,
   Trash2,
-  Type,
   Undo2,
   ZoomIn,
   ZoomOut,
@@ -580,7 +578,6 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const pdfInputRef = useRef<HTMLInputElement | null>(null);
-  const rulerBtnRef = useRef<HTMLButtonElement | null>(null);
   const activeShapeBtnRef = useRef<HTMLButtonElement | null>(null);
   const shapePopoverRef = useRef<HTMLDivElement | null>(null);
 
@@ -1030,7 +1027,6 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
       if (!target) return;
       if (
         shapePopoverRef.current?.contains(target) ||
-        rulerBtnRef.current?.contains(target) ||
         activeShapeBtnRef.current?.contains(target)
       ) {
         return;
@@ -1208,25 +1204,41 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
     showToast('Đã nhân bản trang hiện tại');
   };
 
+  const handleDeletePageAtIndex = useCallback(
+    (targetIndex: number) => {
+      if (!activeNotebook || activeNotebook.pages.length <= 1) return;
+      if (targetIndex < 0 || targetIndex >= activeNotebook.pages.length) return;
+      const removedPage = activeNotebook.pages[targetIndex];
+      const nextPages = activeNotebook.pages.filter((_, idx) => idx !== targetIndex);
+      const nextIndex =
+        targetIndex < activePageIndex
+          ? Math.max(0, activePageIndex - 1)
+          : Math.min(activePageIndex, nextPages.length - 1);
+      if (removedPage?.id) {
+        historyMapRef.current.delete(removedPage.id);
+      }
+      setSelectedIds([]);
+      setConfirmDeletePage(false);
+      setConfirmClearPage(false);
+      setNotebooks((prev) =>
+        prev.map((nb) =>
+          nb.id === activeNotebook.id
+            ? {
+                ...nb,
+                updatedAt: new Date().toISOString(),
+                pages: nextPages,
+                activePageIndex: nextIndex,
+              }
+            : nb
+        )
+      );
+      showToast(`Đã xóa Trang ${targetIndex + 1}`);
+    },
+    [activeNotebook, activePageIndex, showToast]
+  );
+
   const handleDeleteCurrentPage = () => {
-    if (!activeNotebook || activeNotebook.pages.length <= 1) return;
-    const nextPages = activeNotebook.pages.filter((_, idx) => idx !== activePageIndex);
-    const nextIndex = Math.min(activePageIndex, nextPages.length - 1);
-    setSelectedIds([]);
-    setConfirmDeletePage(false);
-    setNotebooks((prev) =>
-      prev.map((nb) =>
-        nb.id === activeNotebook.id
-          ? {
-              ...nb,
-              updatedAt: new Date().toISOString(),
-              pages: nextPages,
-              activePageIndex: nextIndex,
-            }
-          : nb
-      )
-    );
-    showToast('Đã xóa trang');
+    handleDeletePageAtIndex(activePageIndex);
   };
 
   const handleUpdatePaper = (style: PaperStyle, theme: PaperTheme) => {
@@ -1845,26 +1857,6 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
               </button>
 
               <button
-                ref={rulerBtnRef}
-                type="button"
-                onClick={() => {
-                  setShowShapeMenu((v) => !v);
-                  setShowSettingsMenu(false);
-                  setShowZoomMenu(false);
-                }}
-                title="Thước kẻ & Bảng hình học"
-                aria-expanded={showShapeMenu}
-                aria-haspopup="true"
-                className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
-                  showShapeMenu
-                    ? 'bg-slate-200 text-slate-900'
-                    : 'text-slate-700 hover:bg-slate-100'
-                }`}
-              >
-                <Ruler size={16} />
-              </button>
-
-              <button
                 ref={activeShapeBtnRef}
                 type="button"
                 onClick={() => {
@@ -1884,19 +1876,6 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
                 }`}
               >
                 <ShapeGlyph shape={lastShapeTool} size={17} />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setTool('text')}
-                title="Chèn chữ & ký hiệu Toán"
-                className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
-                  tool === 'text'
-                    ? 'bg-blue-700 text-white shadow-xs'
-                    : 'text-slate-700 hover:bg-slate-100'
-                }`}
-              >
-                <Type size={16} />
               </button>
 
               <button
@@ -2491,6 +2470,7 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
                     onEraseElements={handleEraseElementsForPage}
                     onUpdatePageTitle={handleUpdatePageTitle}
                     onInsertPageBefore={insertPageAtIndexAndScroll}
+                    onDeletePage={handleDeletePageAtIndex}
                     onDismissPopovers={() => {
                       setShowShapeMenu(false);
                       setShowSettingsMenu(false);
