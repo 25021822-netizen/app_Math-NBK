@@ -3448,25 +3448,25 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                   </div>
                 )}
 
-                {/* Header Mục Lục Chương Trình (Sạch sẽ, phân cấp rõ ràng) */}
-                <div className="pb-4 border-b border-slate-200/80 flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+                {/* Header Mục Lục Chương Trình (Phân tách màu sắc rõ ràng) */}
+                <div className="p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-blue-50 via-indigo-50/80 to-sky-50 border border-blue-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div className="space-y-1">
-                    <div className="flex items-center gap-2 text-xs font-semibold text-blue-600">
-                      <BookOpen size={14} />
+                    <div className="flex items-center gap-2 text-xs font-bold text-blue-700">
+                      <BookOpen size={14} className="text-blue-600" />
                       <span>Chương trình học tập</span>
                     </div>
-                    <h4 className="font-bold text-slate-900 text-base sm:text-lg tracking-tight">
+                    <h4 className="font-extrabold text-slate-900 text-base sm:text-lg tracking-tight">
                       Mục Lục Chương Trình & Chuyên Đề
                     </h4>
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 tabular-nums">
-                      <span>{Object.keys(groupedLessons).length} chương</span>
-                      <span aria-hidden="true">·</span>
-                      <span>{currentClassLessons.length} bài học</span>
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-600 tabular-nums">
+                      <span className="font-semibold text-blue-800">{Object.keys(groupedLessons).length} chương</span>
+                      <span aria-hidden="true" className="text-blue-300">·</span>
+                      <span className="font-semibold text-indigo-700">{currentClassLessons.length} bài học</span>
                       {userRole === 'teacher' && currentClassLessons.length > 0 && (
                         <>
-                          <span aria-hidden="true">·</span>
+                          <span aria-hidden="true" className="text-blue-300">·</span>
                           <span className="text-slate-600 inline-flex items-center gap-1">
-                            <GripVertical size={11} className="text-slate-400" />
+                            <GripVertical size={11} className="text-blue-500" />
                             <span>Kéo thả hoặc bấm ↑↓ để sắp xếp</span>
                           </span>
                         </>
@@ -3483,7 +3483,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                           const allExpanded = allTitles.every((t) => expandedChapters.includes(t));
                           setExpandedChapters(allExpanded ? [] : allTitles);
                         }}
-                        className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 text-slate-600 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
+                        className="px-2.5 py-1.5 rounded-lg bg-white/90 border border-blue-200 hover:bg-blue-100/70 text-blue-700 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
                       >
                         {sortedGroupedLessonEntries.every(([ch]) => expandedChapters.includes(ch))
                           ? 'Thu gọn tất cả'
@@ -3493,10 +3493,10 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                     <button
                       type="button"
                       onClick={handleManualRefreshLessons}
-                      className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 text-slate-600 text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                      className="px-2.5 py-1.5 rounded-lg bg-white/90 border border-blue-200 hover:bg-blue-100/70 text-slate-700 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
                       title="Tải lại danh sách bài học"
                     >
-                      <RefreshCw size={12} className={isRefreshingLessons ? 'animate-spin text-blue-600' : 'text-slate-400'} />
+                      <RefreshCw size={12} className={isRefreshingLessons ? 'animate-spin text-blue-600' : 'text-blue-500'} />
                       <span>{isRefreshingLessons ? 'Đang tải...' : 'Làm mới'}</span>
                     </button>
                   </div>
@@ -3532,8 +3532,49 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                     {sortedGroupedLessonEntries.map(([chapterTitle, lessons], chIdx) => {
                       const isExpanded = expandedChapters.includes(chapterTitle);
                       const completedCount = lessons.filter((l) => l.completedStudentIds?.includes(currentUserId)).length;
+                      const isChapterCompleted = userRole === 'student' && lessons.length > 0 && completedCount === lessons.length;
                       const canReorderChapters = userRole === 'teacher' && sortedGroupedLessonEntries.length > 1;
                       const isChapterDragOver = dragOverChapter === chapterTitle && draggingChapter !== chapterTitle;
+
+                      const chapterThemes = [
+                        {
+                          card: 'border-blue-200/90 hover:border-blue-300',
+                          headerExpanded: 'bg-gradient-to-r from-blue-50 via-sky-50/70 to-white',
+                          headerCollapsed: 'bg-blue-50/45 hover:bg-blue-50/80',
+                          badge: 'bg-blue-600 text-white',
+                          badgeCollapsed: 'bg-blue-100 text-blue-700 border border-blue-200',
+                          title: 'text-blue-950',
+                          addBtn: 'bg-blue-600 hover:bg-blue-700 text-white',
+                        },
+                        {
+                          card: 'border-indigo-200/90 hover:border-indigo-300',
+                          headerExpanded: 'bg-gradient-to-r from-indigo-50 via-violet-50/60 to-white',
+                          headerCollapsed: 'bg-indigo-50/45 hover:bg-indigo-50/80',
+                          badge: 'bg-indigo-600 text-white',
+                          badgeCollapsed: 'bg-indigo-100 text-indigo-700 border border-indigo-200',
+                          title: 'text-indigo-950',
+                          addBtn: 'bg-indigo-600 hover:bg-indigo-700 text-white',
+                        },
+                        {
+                          card: 'border-teal-200/90 hover:border-teal-300',
+                          headerExpanded: 'bg-gradient-to-r from-teal-50 via-emerald-50/60 to-white',
+                          headerCollapsed: 'bg-teal-50/45 hover:bg-teal-50/80',
+                          badge: 'bg-teal-600 text-white',
+                          badgeCollapsed: 'bg-teal-100 text-teal-700 border border-teal-200',
+                          title: 'text-teal-950',
+                          addBtn: 'bg-teal-600 hover:bg-teal-700 text-white',
+                        },
+                        {
+                          card: 'border-amber-200/90 hover:border-amber-300',
+                          headerExpanded: 'bg-gradient-to-r from-amber-50 via-orange-50/60 to-white',
+                          headerCollapsed: 'bg-amber-50/45 hover:bg-amber-50/80',
+                          badge: 'bg-amber-600 text-white',
+                          badgeCollapsed: 'bg-amber-100 text-amber-800 border border-amber-200',
+                          title: 'text-amber-950',
+                          addBtn: 'bg-amber-600 hover:bg-amber-700 text-white',
+                        },
+                      ];
+                      const theme = chapterThemes[chIdx % chapterThemes.length];
 
                       return (
                         <div
@@ -3568,24 +3609,30 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                             setDraggingChapter(null);
                             setDragOverChapter(null);
                           }}
-                          className={`rounded-2xl border bg-white overflow-hidden transition-all ${
+                          className={`rounded-2xl border bg-white overflow-hidden transition-all shadow-2xs ${
                             isChapterDragOver
                               ? 'border-blue-500 ring-2 ring-blue-400/40'
                               : draggingChapter === chapterTitle
                                 ? 'opacity-60 border-blue-300'
-                                : 'border-slate-200/90 hover:border-slate-300'
+                                : isChapterCompleted
+                                  ? 'border-emerald-300'
+                                  : theme.card
                           }`}
                         >
-                          {/* Tiêu đề chương học */}
+                          {/* Tiêu đề chương học (Có màu sắc rõ ràng theo chương) */}
                           <div
                             className={`w-full px-4 py-3.5 sm:px-5 flex items-center justify-between gap-3 transition-colors ${
-                              isExpanded ? 'bg-slate-50/90' : 'bg-white hover:bg-slate-50/60'
+                              isChapterCompleted
+                                ? 'bg-gradient-to-r from-emerald-50 via-teal-50/60 to-white'
+                                : isExpanded
+                                  ? theme.headerExpanded
+                                  : theme.headerCollapsed
                             }`}
                           >
                             <div className="flex items-center gap-2 min-w-0 flex-1">
                               {canReorderChapters && (
                                 <span
-                                  className="text-slate-300 hover:text-slate-600 cursor-grab active:cursor-grabbing shrink-0 p-0.5 rounded transition-colors"
+                                  className="text-slate-400 hover:text-slate-700 cursor-grab active:cursor-grabbing shrink-0 p-0.5 rounded transition-colors"
                                   title="Kéo thả để sắp xếp thứ tự chương học"
                                 >
                                   <GripVertical size={14} />
@@ -3598,31 +3645,33 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                               >
                                 <span
                                   className={`w-7 h-7 rounded-lg font-bold text-xs flex items-center justify-center shrink-0 tabular-nums transition-colors ${
-                                    isExpanded
-                                      ? 'bg-blue-600 text-white'
-                                      : 'bg-slate-100 text-slate-700'
+                                    isChapterCompleted
+                                      ? 'bg-emerald-600 text-white'
+                                      : isExpanded
+                                        ? theme.badge
+                                        : theme.badgeCollapsed
                                   }`}
                                 >
                                   {String(chIdx + 1).padStart(2, '0')}
                                 </span>
                                 <div className="min-w-0">
-                                  <h5 className="font-bold text-sm sm:text-[15px] text-slate-900 tracking-tight truncate">
+                                  <h5 className={`font-bold text-sm sm:text-[15px] tracking-tight truncate ${isChapterCompleted ? 'text-emerald-950' : theme.title}`}>
                                     {chapterTitle}
                                   </h5>
-                                  <div className="text-[11px] text-slate-500 flex items-center gap-1.5 flex-wrap mt-0.5 tabular-nums">
-                                    <span>{lessons.length} bài học</span>
+                                  <div className="text-[11px] text-slate-600 flex items-center gap-1.5 flex-wrap mt-0.5 tabular-nums">
+                                    <span className="font-medium">{lessons.length} bài học</span>
                                     {userRole === 'student' && (
                                       <>
                                         <span aria-hidden="true">·</span>
-                                        <span className={completedCount === lessons.length && lessons.length > 0 ? 'text-emerald-600 font-semibold' : ''}>
+                                        <span className={isChapterCompleted ? 'text-emerald-700 font-bold' : 'text-blue-700 font-semibold'}>
                                           Đã học {completedCount}/{lessons.length}
                                         </span>
                                       </>
                                     )}
-                                    {userRole === 'student' && completedCount === lessons.length && lessons.length > 0 && (
+                                    {isChapterCompleted && (
                                       <>
                                         <span aria-hidden="true">·</span>
-                                        <span className="inline-flex items-center gap-1 text-emerald-600 font-semibold">
+                                        <span className="inline-flex items-center gap-1 text-emerald-700 font-bold">
                                           <CheckCircle2 size={11} />
                                           <span>Hoàn thành chương</span>
                                         </span>
@@ -3640,7 +3689,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                                     type="button"
                                     disabled={chIdx === 0}
                                     onClick={() => handleMoveChapter(chIdx, chIdx - 1)}
-                                    className="w-5 h-5 rounded flex items-center justify-center text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 disabled:opacity-25 disabled:pointer-events-none transition-colors cursor-pointer"
+                                    className="w-5 h-5 rounded flex items-center justify-center text-slate-500 hover:bg-white/80 hover:text-slate-900 disabled:opacity-25 disabled:pointer-events-none transition-colors cursor-pointer"
                                     title="Đưa chương lên trên"
                                     aria-label="Đưa chương lên trên"
                                   >
@@ -3650,7 +3699,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                                     type="button"
                                     disabled={chIdx === sortedGroupedLessonEntries.length - 1}
                                     onClick={() => handleMoveChapter(chIdx, chIdx + 1)}
-                                    className="w-5 h-5 rounded flex items-center justify-center text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 disabled:opacity-25 disabled:pointer-events-none transition-colors cursor-pointer"
+                                    className="w-5 h-5 rounded flex items-center justify-center text-slate-500 hover:bg-white/80 hover:text-slate-900 disabled:opacity-25 disabled:pointer-events-none transition-colors cursor-pointer"
                                     title="Đưa chương xuống dưới"
                                     aria-label="Đưa chương xuống dưới"
                                   >
@@ -3662,7 +3711,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                                 <button
                                   type="button"
                                   onClick={() => openAddLessonModal(chapterTitle)}
-                                  className="px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
+                                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${theme.addBtn}`}
                                   title={`Thêm bài học mới vào "${chapterTitle}"`}
                                 >
                                   <Plus size={12} />
@@ -3672,7 +3721,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                               <button
                                 type="button"
                                 onClick={() => toggleChapter(chapterTitle)}
-                                className="w-6 h-6 rounded-md flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 transition-colors cursor-pointer"
+                                className="w-6 h-6 rounded-md flex items-center justify-center text-slate-500 hover:text-slate-900 hover:bg-white/70 transition-colors cursor-pointer"
                                 aria-label={isExpanded ? 'Thu gọn chương' : 'Mở rộng chương'}
                               >
                                 {isExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
@@ -3680,9 +3729,9 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                             </div>
                           </div>
 
-                          {/* Danh sách từng bài học trong chương (chia dòng bằng hairline divider sạch sẽ) */}
+                          {/* Danh sách từng bài học trong chương (Thẻ bài học có màu phân tách rõ ràng) */}
                           {isExpanded && (
-                            <div className="divide-y divide-slate-100 border-t border-slate-100 bg-white animate-in fade-in duration-150">
+                            <div className="border-t border-slate-200/80 bg-slate-50/75 p-2.5 sm:p-3 space-y-2 animate-in fade-in duration-150">
                               {lessons.map((lesson, lesIdx) => {
                                 const isCompleted = lesson.completedStudentIds?.includes(currentUserId);
                                 const hasLessonPdf = !!lesson.pdfAttachment || lesson.attachments?.some((a) => a.type === 'pdf');
@@ -3754,12 +3803,14 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                                       setDraggingLesson(null);
                                       setDragOverLessonId(null);
                                     }}
-                                    className={`px-4 py-3.5 sm:px-5 sm:py-4 transition-colors space-y-2.5 ${
+                                    className={`rounded-xl border px-3.5 py-3 sm:px-4 sm:py-3.5 transition-all space-y-2.5 ${
                                       isLessonDragOver
-                                        ? 'bg-blue-50/70 ring-1 ring-inset ring-blue-400'
+                                        ? 'bg-blue-50 border-blue-400 ring-2 ring-blue-300/60'
                                         : draggingLesson?.id === lesson.id
-                                          ? 'opacity-50 bg-slate-50'
-                                          : 'hover:bg-slate-50/60'
+                                          ? 'opacity-50 bg-slate-100 border-slate-300'
+                                          : isCompleted
+                                            ? 'bg-emerald-50/45 border-emerald-200 hover:border-emerald-300'
+                                            : 'bg-white border-slate-200/90 hover:border-blue-300 hover:bg-blue-50/20'
                                     }`}
                                   >
                                     <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
@@ -3772,7 +3823,13 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                                             <GripVertical size={13} />
                                           </span>
                                         )}
-                                        <span className="mt-0.5 text-xs font-bold text-slate-400 tabular-nums w-5 shrink-0 select-none">
+                                        <span
+                                          className={`mt-0.5 w-6 h-6 rounded-lg text-[11px] font-bold flex items-center justify-center shrink-0 tabular-nums select-none ${
+                                            isCompleted
+                                              ? 'bg-emerald-100 text-emerald-700 border border-emerald-200'
+                                              : 'bg-blue-50 text-blue-700 border border-blue-200'
+                                          }`}
+                                        >
                                           {String(lesIdx + 1).padStart(2, '0')}
                                         </span>
                                         <div className="space-y-1 min-w-0 flex-1">
@@ -3783,12 +3840,12 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                                                 setSelectedLessonDetail(lesson);
                                                 setLessonDetailTab('theory');
                                               }}
-                                              className="font-bold text-sm text-slate-900 hover:text-blue-600 text-left transition-colors cursor-pointer"
+                                              className="font-bold text-sm text-slate-900 hover:text-blue-700 text-left transition-colors cursor-pointer"
                                             >
                                               {lesson.title}
                                             </button>
                                             {isCompleted && (
-                                              <span className="inline-flex items-center gap-1 text-emerald-600 font-semibold text-[11px]">
+                                              <span className="inline-flex items-center gap-1 text-emerald-700 bg-emerald-100/80 px-1.5 py-0.5 rounded font-bold text-[11px]">
                                                 <CheckCircle size={11} />
                                                 <span>Đã học</span>
                                               </span>
@@ -3796,69 +3853,58 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                                           </div>
 
                                           {lesson.description && (
-                                            <p className="text-xs text-slate-500 line-clamp-2 leading-relaxed">
+                                            <p className="text-xs text-slate-600 line-clamp-2 leading-relaxed">
                                               {renderTextWithLinks(lesson.description)}
                                             </p>
                                           )}
 
-                                          {/* Siêu dữ liệu gọn sạch dạng text phân tách dấu chấm */}
-                                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-slate-500 pt-0.5 tabular-nums">
-                                            <span className="text-slate-600 font-medium">Lý thuyết</span>
+                                          {/* Nhãn màu sắc rõ ràng cho từng phần tài nguyên bài học */}
+                                          <div className="flex flex-wrap items-center gap-1.5 text-[11px] pt-0.5 tabular-nums">
+                                            <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 font-semibold">
+                                              Lý thuyết
+                                            </span>
                                             {hasLessonPdf && (
-                                              <>
-                                                <span aria-hidden="true">·</span>
-                                                <span className="text-blue-700 font-medium">PDF bài giảng</span>
-                                              </>
+                                              <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 font-semibold">
+                                                PDF bài giảng
+                                              </span>
                                             )}
-                                            <span aria-hidden="true">·</span>
-                                            <span>Luyện tập ({lesson.exercisesCount ?? 10} câu)</span>
+                                            <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 font-semibold">
+                                              Luyện tập ({lesson.exercisesCount ?? 10} câu)
+                                            </span>
                                             {hasPracticePdf && (
-                                              <>
-                                                <span aria-hidden="true">·</span>
-                                                <span className="text-amber-700 font-medium">PDF luyện tập</span>
-                                              </>
+                                              <span className="px-1.5 py-0.5 rounded bg-teal-50 text-teal-700 font-semibold">
+                                                PDF luyện tập
+                                              </span>
                                             )}
                                             {lessonAttachedExams.length > 0 && (
-                                              <>
-                                                <span aria-hidden="true">·</span>
-                                                <span className="text-violet-700 font-semibold">
-                                                  {lessonAttachedExams.length} đề thi đính kèm
-                                                </span>
-                                              </>
+                                              <span className="px-1.5 py-0.5 rounded bg-violet-50 text-violet-700 font-semibold">
+                                                {lessonAttachedExams.length} đề thi đính kèm
+                                              </span>
                                             )}
                                             {hasLink && (
-                                              <>
-                                                <span aria-hidden="true">·</span>
-                                                {safeHref ? (
-                                                  <a
-                                                    href={safeHref}
-                                                    target="_blank"
-                                                    rel="noopener noreferrer"
-                                                    onClick={(e) => e.stopPropagation()}
-                                                    className="inline-flex items-center gap-1 text-blue-600 hover:underline font-medium"
-                                                    title={`Mở liên kết: ${safeHref}`}
-                                                  >
-                                                    <ExternalLink size={10} />
-                                                    <span>Tài liệu ngoài</span>
-                                                  </a>
-                                                ) : (
-                                                  <span>Link trực tuyến</span>
-                                                )}
-                                              </>
+                                              safeHref ? (
+                                                <a
+                                                  href={safeHref}
+                                                  target="_blank"
+                                                  rel="noopener noreferrer"
+                                                  onClick={(e) => e.stopPropagation()}
+                                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 hover:bg-sky-100 font-semibold transition-colors"
+                                                  title={`Mở liên kết: ${safeHref}`}
+                                                >
+                                                  <ExternalLink size={10} />
+                                                  <span>Tài liệu ngoài</span>
+                                                </a>
+                                              ) : (
+                                                <span className="px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 font-medium">Link trực tuyến</span>
+                                              )
                                             )}
                                             {lesson.updatedAt && (
-                                              <>
-                                                <span aria-hidden="true">·</span>
-                                                <span className="text-slate-400">Sửa {lesson.updatedAt}</span>
-                                              </>
+                                              <span className="text-slate-400 pl-0.5">· Sửa {lesson.updatedAt}</span>
                                             )}
                                             {userRole === 'teacher' && (
-                                              <>
-                                                <span aria-hidden="true">·</span>
-                                                <span className="text-slate-600">
-                                                  Đã học {lesson.completedStudentIds?.length || 0}/{enrolledStudents.length} HS
-                                                </span>
-                                              </>
+                                              <span className="text-emerald-700 font-semibold pl-0.5">
+                                                · Đã học {lesson.completedStudentIds?.length || 0}/{enrolledStudents.length} HS
+                                              </span>
                                             )}
                                           </div>
                                         </div>
@@ -3895,10 +3941,10 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                                           <button
                                             type="button"
                                             onClick={() => handleToggleCompleteLesson(lesson.id)}
-                                            className={`px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                                            className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors flex items-center gap-1 cursor-pointer whitespace-nowrap ${
                                               isCompleted
-                                                ? 'text-slate-500 hover:bg-slate-100 hover:text-slate-700'
-                                                : 'text-emerald-700 bg-emerald-50 hover:bg-emerald-100'
+                                                ? 'text-emerald-700 bg-emerald-100/80 hover:bg-emerald-200/70'
+                                                : 'text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200/80'
                                             }`}
                                             title={isCompleted ? 'Hủy đánh dấu hoàn thành' : 'Đánh dấu đã hoàn thành bài học'}
                                           >
@@ -3913,7 +3959,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                                             setSelectedLessonDetail(lesson);
                                             setLessonDetailTab('theory');
                                           }}
-                                          className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                                          className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shadow-2xs"
                                         >
                                           <Eye size={12} />
                                           <span>{userRole === 'student' ? 'Vào Học' : 'Xem Bài'}</span>
@@ -3924,7 +3970,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                                             <button
                                               type="button"
                                               onClick={() => handleOpenEditLesson(lesson)}
-                                              className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-amber-50 text-slate-700 hover:text-amber-700 font-semibold text-xs flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
+                                              className="px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200/80 font-semibold text-xs flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
                                               title="Chỉnh sửa nội dung bài học, ô luyện tập và đề thi đính kèm"
                                             >
                                               <Pencil size={12} />
@@ -3934,7 +3980,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                                             <button
                                               type="button"
                                               onClick={() => setLessonToDelete(lesson)}
-                                              className="p-1.5 rounded-lg text-slate-400 hover:bg-rose-50 hover:text-rose-600 transition-colors cursor-pointer"
+                                              className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50 hover:text-rose-700 transition-colors cursor-pointer"
                                               title="Xóa bài học này và toàn bộ dữ liệu liên quan"
                                               aria-label="Xóa bài học"
                                             >
@@ -3947,22 +3993,22 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
 
                                     {/* Đề thi / Bài tập về nhà từ Kho Đề gắn trực tiếp vào bài học */}
                                     {lessonAttachedExams.length > 0 && (
-                                      <div className="ml-7 sm:ml-11 pt-1 space-y-1.5">
+                                      <div className="ml-8 sm:ml-10 pt-0.5 space-y-1.5">
                                         {lessonAttachedExams.map((attachedExam) => {
                                           const myProgress =
                                             userRole === 'student' ? getMyExamProgress(attachedExam.id) : undefined;
                                           return (
                                             <div
                                               key={attachedExam.id}
-                                              className="px-3 py-2 rounded-xl bg-slate-50 border border-slate-200/80 flex items-center justify-between gap-3 text-xs"
+                                              className="px-3 py-2 rounded-xl bg-violet-50/75 border border-violet-200/90 flex items-center justify-between gap-3 text-xs"
                                             >
                                               <div className="flex items-center gap-2 min-w-0">
                                                 <FileCheck size={14} className="text-violet-600 shrink-0" />
                                                 <div className="min-w-0">
-                                                  <span className="font-semibold text-slate-900 block truncate">
+                                                  <span className="font-bold text-violet-950 block truncate">
                                                     {attachedExam.title}
                                                   </span>
-                                                  <div className="flex items-center gap-1.5 text-[11px] text-slate-500 flex-wrap tabular-nums">
+                                                  <div className="flex items-center gap-1.5 text-[11px] text-violet-700/80 flex-wrap tabular-nums">
                                                     <span>Khối {attachedExam.grade}</span>
                                                     <span aria-hidden="true">·</span>
                                                     <span>{attachedExam.questions.length} câu</span>
@@ -3971,7 +4017,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                                                     {myProgress && (
                                                       <>
                                                         <span aria-hidden="true">·</span>
-                                                        <span className="text-emerald-600 font-semibold">
+                                                        <span className="text-emerald-700 font-bold">
                                                           Đã nộp ({myProgress.bestScore.toFixed(2)}đ)
                                                         </span>
                                                       </>
@@ -6163,24 +6209,24 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
         <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-slate-900/60 backdrop-blur-xs">
           <div className="bg-white rounded-2xl max-w-3xl w-full p-5 sm:p-7 space-y-5 shadow-2xl border border-slate-200 animate-in fade-in zoom-in-95 duration-150 max-h-[90vh] overflow-y-auto">
             {/* Header */}
-            <div className="flex items-start justify-between gap-4 pb-4 border-b border-slate-200/80">
+            <div className="p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-blue-50 via-indigo-50/70 to-sky-50/80 border border-blue-200/80 flex items-start justify-between gap-4">
               <div className="space-y-1.5 min-w-0">
-                <p className="text-xs font-semibold text-blue-600 truncate">
+                <p className="text-xs font-bold text-blue-700 truncate">
                   {selectedLessonDetail.chapter}
                 </p>
-                <h3 className="text-lg sm:text-xl font-bold text-slate-900 leading-snug text-balance">
+                <h3 className="text-lg sm:text-xl font-extrabold text-slate-900 leading-snug text-balance">
                   {selectedLessonDetail.title}
                 </h3>
-                <div className="flex items-center gap-2 text-xs text-slate-500 flex-wrap tabular-nums">
+                <div className="flex items-center gap-2 text-xs text-slate-600 flex-wrap tabular-nums">
                   <span>
-                    Giáo viên: <strong className="text-slate-700 font-semibold">{selectedLessonDetail.teacherName}</strong>
+                    Giáo viên: <strong className="text-blue-900 font-semibold">{selectedLessonDetail.teacherName}</strong>
                   </span>
-                  <span aria-hidden="true">·</span>
+                  <span aria-hidden="true" className="text-blue-300">·</span>
                   <span>Đăng ngày {selectedLessonDetail.createdAt}</span>
                   {selectedLessonDetail.updatedAt && (
                     <>
-                      <span aria-hidden="true">·</span>
-                      <span className="text-slate-600">Cập nhật {selectedLessonDetail.updatedAt}</span>
+                      <span aria-hidden="true" className="text-blue-300">·</span>
+                      <span className="text-indigo-700 font-medium">Cập nhật {selectedLessonDetail.updatedAt}</span>
                     </>
                   )}
                 </div>
@@ -6191,7 +6237,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                   <button
                     type="button"
                     onClick={() => handleOpenEditLesson(selectedLessonDetail)}
-                    className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-amber-50 text-slate-700 hover:text-amber-700 font-semibold text-xs flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                    className="px-3 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-semibold text-xs flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
                     title="Chỉnh sửa bài học này"
                   >
                     <Pencil size={13} />
@@ -6201,7 +6247,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setSelectedLessonDetail(null)}
-                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
+                  className="p-1.5 rounded-lg bg-white/80 text-slate-500 hover:text-slate-900 hover:bg-white border border-blue-200/60 transition-colors cursor-pointer"
                   aria-label="Đóng cửa sổ bài học"
                 >
                   <X size={18} />
@@ -6211,43 +6257,43 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
 
             {/* Mục tiêu bài học */}
             {selectedLessonDetail.description && (
-              <div className="px-4 py-3 rounded-xl bg-slate-50/90 text-xs text-slate-600 leading-relaxed">
-                <span className="font-semibold text-slate-800 mr-1.5">Mục tiêu:</span>
+              <div className="px-4 py-3 rounded-xl bg-sky-50/80 border border-sky-200/80 text-xs text-slate-700 leading-relaxed">
+                <span className="font-bold text-sky-900 mr-1.5">Mục tiêu:</span>
                 {renderTextWithLinks(selectedLessonDetail.description)}
               </div>
             )}
 
             {/* Tabs chuyển đổi: Bài Học (Lý Thuyết) vs Luyện Tập / BTVN */}
-            <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-100">
+            <div className="flex items-center gap-1.5 p-1 rounded-xl bg-slate-100 border border-slate-200/70">
               <button
                 type="button"
                 onClick={() => setLessonDetailTab('theory')}
-                className={`flex-1 py-2 px-3 rounded-lg font-semibold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
+                className={`flex-1 py-2 px-3 rounded-lg font-bold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
                   lessonDetailTab === 'theory'
-                    ? 'bg-white text-blue-700 shadow-2xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-blue-600 text-white shadow-2xs'
+                    : 'text-slate-600 hover:text-blue-700 hover:bg-white/60'
                 }`}
               >
                 <BookOpen size={14} />
                 <span>Bài Học & Lý Thuyết</span>
                 {selectedLessonDetail.pdfAttachment && (
-                  <span className="text-[11px] text-slate-400 font-medium">(PDF)</span>
+                  <span className={`text-[11px] font-medium ${lessonDetailTab === 'theory' ? 'text-blue-100' : 'text-indigo-600'}`}>(PDF)</span>
                 )}
               </button>
 
               <button
                 type="button"
                 onClick={() => setLessonDetailTab('practice')}
-                className={`flex-1 py-2 px-3 rounded-lg font-semibold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer whitespace-nowrap tabular-nums ${
+                className={`flex-1 py-2 px-3 rounded-lg font-bold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer whitespace-nowrap tabular-nums ${
                   lessonDetailTab === 'practice'
-                    ? 'bg-white text-amber-700 shadow-2xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-amber-600 text-white shadow-2xs'
+                    : 'text-slate-600 hover:text-amber-700 hover:bg-white/60'
                 }`}
               >
                 <ListChecks size={14} />
                 <span>Luyện Tập & BTVN ({selectedLessonDetail.exercisesCount ?? 10} câu)</span>
                 {resolveLessonAttachedExams(selectedLessonDetail).length > 0 && (
-                  <span className="text-[11px] text-violet-600 font-semibold">
+                  <span className={`text-[11px] font-semibold ${lessonDetailTab === 'practice' ? 'text-amber-100' : 'text-violet-600'}`}>
                     · {resolveLessonAttachedExams(selectedLessonDetail).length} đề
                   </span>
                 )}
@@ -6258,19 +6304,19 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
             {lessonDetailTab === 'theory' && (
               <div className="space-y-4 animate-in fade-in duration-150">
                 <div className="space-y-2">
-                  <h4 className="font-semibold text-xs text-slate-700 flex items-center gap-1.5">
+                  <h4 className="font-bold text-xs text-blue-800 flex items-center gap-1.5">
                     <BookOpen size={14} className="text-blue-600" />
                     <span>Nội dung trọng tâm & công thức bài học</span>
                   </h4>
-                  <div className="p-4 sm:p-5 rounded-xl bg-slate-50/50 border border-slate-200/90 space-y-3 text-sm leading-relaxed">
+                  <div className="p-4 sm:p-5 rounded-xl bg-blue-50/40 border border-blue-200/80 space-y-3 text-sm leading-relaxed">
                     {renderFormattedMathText(selectedLessonDetail.theoryContent || selectedLessonDetail.content || 'Nội dung lý thuyết chưa được cập nhật.')}
                   </div>
                 </div>
 
                 {/* File PDF Bài Học Gắn Kèm */}
                 <div className="space-y-2">
-                  <h4 className="font-semibold text-xs text-slate-700 flex items-center gap-1.5">
-                    <Paperclip size={14} className="text-blue-600" />
+                  <h4 className="font-bold text-xs text-indigo-800 flex items-center gap-1.5">
+                    <Paperclip size={14} className="text-indigo-600" />
                     <span>Tài liệu PDF bài giảng</span>
                   </h4>
 
@@ -6284,16 +6330,16 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                   )}
 
                   {selectedLessonDetail.pdfAttachment ? (
-                    <div className="p-3.5 rounded-xl bg-white border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                    <div className="p-3.5 rounded-xl bg-indigo-50/60 border border-indigo-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
                       <div className="flex items-center gap-3 min-w-0">
-                        <div className="w-9 h-9 rounded-lg bg-blue-600 text-white flex items-center justify-center font-bold text-[11px] shrink-0">
+                        <div className="w-9 h-9 rounded-lg bg-indigo-600 text-white flex items-center justify-center font-bold text-[11px] shrink-0">
                           PDF
                         </div>
                         <div className="min-w-0">
-                          <span className="font-semibold text-slate-900 block text-sm truncate">
+                          <span className="font-bold text-indigo-950 block text-sm truncate">
                             {selectedLessonDetail.pdfAttachment.fileName}
                           </span>
-                          <span className="text-[11px] text-slate-500 tabular-nums">
+                          <span className="text-[11px] text-indigo-700/80 tabular-nums">
                             Tài liệu bài học · {selectedLessonDetail.pdfAttachment.fileSize}
                           </span>
                         </div>
@@ -6309,7 +6355,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                               selectedLessonDetail.pdfAttachment!.fileUrl
                             )
                           }
-                          className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-xs flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
+                          className="px-3 py-1.5 rounded-lg bg-white hover:bg-indigo-100/70 border border-indigo-200 text-indigo-800 font-semibold text-xs flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
                           title="Xem trực tiếp trên trình duyệt"
                         >
                           <Eye size={13} />
@@ -6324,7 +6370,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                               selectedLessonDetail.pdfAttachment!.fileUrl
                             )
                           }
-                          className="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
+                          className="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-xs flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
                         >
                           <Download size={13} />
                           <span>Tải PDF</span>
@@ -6332,13 +6378,13 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                       </div>
                     </div>
                   ) : (
-                    <div className="p-4 rounded-xl border border-dashed border-slate-200 text-center text-slate-400 text-xs">
+                    <div className="p-4 rounded-xl border border-dashed border-indigo-200 bg-indigo-50/20 text-center text-slate-500 text-xs">
                       <p>Chưa có file PDF nào được gắn cho bài học này.</p>
                       {userRole === 'teacher' && (
                         <button
                           type="button"
                           onClick={() => handleOpenEditLesson(selectedLessonDetail)}
-                          className="mt-1.5 text-blue-600 font-semibold hover:underline inline-block cursor-pointer"
+                          className="mt-1.5 text-indigo-600 font-semibold hover:underline inline-block cursor-pointer"
                         >
                           + Gắn file PDF bài học
                         </button>
@@ -6358,12 +6404,12 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                   return (
                     <div className="space-y-2">
                       <div className="flex items-center justify-between gap-2">
-                        <h4 className="font-semibold text-xs text-slate-700 flex items-center gap-1.5">
+                        <h4 className="font-bold text-xs text-violet-800 flex items-center gap-1.5">
                           <FileCheck size={14} className="text-violet-600" />
                           <span>Đề thi & bài tập về nhà đính kèm</span>
                         </h4>
                         {detailAttachedExams.length > 0 && (
-                          <span className="text-xs text-slate-500 tabular-nums">
+                          <span className="text-xs font-semibold text-violet-700 tabular-nums">
                             {detailAttachedExams.length} đề thi
                           </span>
                         )}
@@ -6377,13 +6423,13 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                             return (
                               <div
                                 key={attachedExam.id}
-                                className="p-3.5 rounded-xl bg-slate-50/70 border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+                                className="p-3.5 rounded-xl bg-violet-50/70 border border-violet-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
                               >
                                 <div className="space-y-1 min-w-0">
-                                  <span className="font-bold text-slate-900 text-sm block truncate">
+                                  <span className="font-bold text-violet-950 text-sm block truncate">
                                     {attachedExam.title}
                                   </span>
-                                  <div className="text-[11px] text-slate-500 flex items-center gap-1.5 flex-wrap tabular-nums">
+                                  <div className="text-[11px] text-violet-800/80 flex items-center gap-1.5 flex-wrap tabular-nums">
                                     <span>Khối {attachedExam.grade}</span>
                                     <span aria-hidden="true">·</span>
                                     <span>{attachedExam.questions.length} câu hỏi</span>
@@ -6400,7 +6446,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                                     {myProgress && (
                                       <>
                                         <span aria-hidden="true">·</span>
-                                        <span className="text-emerald-600 font-semibold">
+                                        <span className="text-emerald-700 font-bold">
                                           Đã nộp {myProgress.attempts} lượt (Cao nhất {myProgress.bestScore.toFixed(2)}đ)
                                         </span>
                                       </>
@@ -6423,7 +6469,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                                       setSelectedLessonDetail(null);
                                       onSelectExamToTake(attachedExam.id, targetClassId);
                                     }}
-                                    className="px-3.5 py-2 rounded-lg bg-violet-600 hover:bg-violet-700 text-white font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap self-end sm:self-auto cursor-pointer"
+                                    className="px-3.5 py-2 rounded-lg bg-violet-600 hover:bg-violet-700 text-white font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap self-end sm:self-auto cursor-pointer shadow-2xs"
                                   >
                                     <FileCheck size={13} />
                                     <span>
@@ -6440,7 +6486,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                           })}
                         </div>
                       ) : (
-                        <div className="p-3.5 rounded-xl border border-dashed border-slate-200 text-center text-slate-400 text-xs">
+                        <div className="p-3.5 rounded-xl border border-dashed border-violet-200 bg-violet-50/20 text-center text-slate-500 text-xs">
                           <p>Chưa có đề thi từ Kho Đề gắn vào bài học này.</p>
                           {userRole === 'teacher' && (
                             <button
@@ -6459,16 +6505,16 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
 
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
-                    <h4 className="font-semibold text-xs text-slate-700 flex items-center gap-1.5">
+                    <h4 className="font-bold text-xs text-amber-800 flex items-center gap-1.5">
                       <ListChecks size={14} className="text-amber-600" />
                       <span>Hệ thống bài tập luyện tập</span>
                     </h4>
-                    <span className="text-xs text-slate-500 tabular-nums">
+                    <span className="text-xs font-semibold text-amber-700 tabular-nums">
                       {selectedLessonDetail.exercisesCount ?? 10} câu rèn luyện
                     </span>
                   </div>
 
-                  <div className="p-4 sm:p-5 rounded-xl bg-slate-50/50 border border-slate-200/90 space-y-3 text-sm leading-relaxed">
+                  <div className="p-4 sm:p-5 rounded-xl bg-amber-50/40 border border-amber-200/80 space-y-3 text-sm leading-relaxed">
                     {renderFormattedMathText(
                       selectedLessonDetail.practiceContent ||
                         selectedLessonDetail.exercisesContent ||
@@ -6479,22 +6525,22 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
 
                 {/* File PDF Luyện Tập Gắn Kèm */}
                 <div className="space-y-2">
-                  <h4 className="font-semibold text-xs text-slate-700 flex items-center gap-1.5">
-                    <Paperclip size={14} className="text-amber-600" />
+                  <h4 className="font-bold text-xs text-teal-800 flex items-center gap-1.5">
+                    <Paperclip size={14} className="text-teal-600" />
                     <span>Phiếu bài tập PDF luyện tập</span>
                   </h4>
 
                   {selectedLessonDetail.practicePdfAttachment ? (
-                    <div className="p-3.5 rounded-xl bg-white border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                    <div className="p-3.5 rounded-xl bg-teal-50/60 border border-teal-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
                       <div className="flex items-center gap-3 min-w-0">
-                        <div className="w-9 h-9 rounded-lg bg-amber-600 text-white flex items-center justify-center font-bold text-[11px] shrink-0">
+                        <div className="w-9 h-9 rounded-lg bg-teal-600 text-white flex items-center justify-center font-bold text-[11px] shrink-0">
                           PDF
                         </div>
                         <div className="min-w-0">
-                          <span className="font-semibold text-slate-900 block text-sm truncate">
+                          <span className="font-bold text-teal-950 block text-sm truncate">
                             {selectedLessonDetail.practicePdfAttachment.fileName}
                           </span>
-                          <span className="text-[11px] text-slate-500 tabular-nums">
+                          <span className="text-[11px] text-teal-700/80 tabular-nums">
                             Phiếu bài tập · {selectedLessonDetail.practicePdfAttachment.fileSize}
                           </span>
                         </div>
@@ -6510,7 +6556,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                               selectedLessonDetail.practicePdfAttachment!.fileUrl
                             )
                           }
-                          className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-xs flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
+                          className="px-3 py-1.5 rounded-lg bg-white hover:bg-teal-100/70 border border-teal-200 text-teal-800 font-semibold text-xs flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
                           title="Xem trực tiếp trên trình duyệt"
                         >
                           <Eye size={13} />
@@ -6525,7 +6571,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                               selectedLessonDetail.practicePdfAttachment!.fileUrl
                             )
                           }
-                          className="px-3.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold text-xs flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
+                          className="px-3.5 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-700 text-white font-semibold text-xs flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
                         >
                           <Download size={13} />
                           <span>Tải PDF</span>
@@ -6533,13 +6579,13 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                       </div>
                     </div>
                   ) : (
-                    <div className="p-4 rounded-xl border border-dashed border-slate-200 text-center text-slate-400 text-xs">
+                    <div className="p-4 rounded-xl border border-dashed border-teal-200 bg-teal-50/20 text-center text-slate-500 text-xs">
                       <p>Chưa có file PDF nào được gắn cho phần luyện tập này.</p>
                       {userRole === 'teacher' && (
                         <button
                           type="button"
                           onClick={() => handleOpenEditLesson(selectedLessonDetail)}
-                          className="mt-1.5 text-amber-600 font-semibold hover:underline inline-block cursor-pointer"
+                          className="mt-1.5 text-teal-600 font-semibold hover:underline inline-block cursor-pointer"
                         >
                           + Gắn file PDF luyện tập
                         </button>

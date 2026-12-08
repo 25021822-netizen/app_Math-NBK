@@ -14,6 +14,7 @@ import {
   arrayUnion,
   writeBatch,
   deleteField,
+  runTransaction,
 } from 'firebase/firestore';
 import { db, auth } from '../lib/firebase';
 import type { PushNotificationItem } from '../utils/notificationService';
@@ -103,6 +104,24 @@ const deletedLessonIdsSet: Set<string> = (() => {
   } catch {}
   return new Set<string>();
 })();
+const DELETED_LIVE_QUIZZES_STORAGE_KEY = 'math_liki_deleted_live_quiz_ids';
+const deletedLiveQuizIdsSet: Set<string> = (() => {
+  try {
+    const raw = typeof window !== 'undefined' ? localStorage.getItem(DELETED_LIVE_QUIZZES_STORAGE_KEY) : null;
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return new Set(parsed.filter((id) => typeof id === 'string'));
+    }
+  } catch {}
+  return new Set<string>();
+})();
+function persistDeletedLiveQuizIds() {
+  try {
+    if (typeof window !== 'undefined') {
+      localStorage.setItem(DELETED_LIVE_QUIZZES_STORAGE_KEY, JSON.stringify(Array.from(deletedLiveQuizIdsSet).slice(-300)));
+    }
+  } catch {}
+}
 function persistDeletedLessonIds() {
   try {
     if (typeof window !== 'undefined') {
@@ -3487,14 +3506,113 @@ export async function dbDeleteQuestionBankItem(itemId: string): Promise<boolean>
 /**
  * Đấu trường Live Quiz trong nhóm lớp
  */
+function safeLiveParticipantKey(studentId: string): string {
+  const cleaned = String(studentId || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, '_');
+  return cleaned || `student_${Date.now()}`;
+}
+
+function mergeLiveQuizParticipants(
+  a?: Record<string, LiveQuizSession['participants'][string]>,
+  b?: Record<string, LiveQuizSession['participants'][string]>
+): Record<string, LiveQuizSession['participants'][string]> {
+  const merged: Record<string, LiveQuizSession['participants'][string]> = {};
+  const ingest = (map?: Record<string, LiveQuizSession['participants'][string]>) => {
+    if (!map || typeof map !== 'object') return;
+    Object.entries(map).forEach(([rawKey, participant]) => {
+      if (!participant || typeof participant !== 'object') return;
+      const studentId = String(participant.studentId || rawKey || '').trim();
+      const safeKey = safeLiveParticipantKey(studentId);
+      const prev = merged[safeKey];
+      if (!prev) {
+        merged[safeKey] = {
+          ...participant,
+          studentId: studentId || safeKey,
+          score: Number(participant.score) || 0,
+          correctCount: Number(participant.correctCount) || 0,
+          answeredIndices: { ...(participant.answeredIndices || {}) },
+        };
+      } else {
+        merged[safeKey] = {
+          ...prev,
+          ...participant,
+          studentId: studentId || prev.studentId,
+          studentName: participant.studentName || prev.studentName,
+          score: Math.max(Number(prev.score) || 0, Number(participant.score) || 0),
+          correctCount: Math.max(Number(prev.correctCount) || 0, Number(participant.correctCount) || 0),
+          answeredIndices: {
+            ...(prev.answeredIndices || {}),
+            ...(participant.answeredIndices || {}),
+          },
+          lastAnsweredAt:
+            participant.lastAnsweredAt && prev.lastAnsweredAt
+              ? new Date(participant.lastAnsweredAt).getTime() >= new Date(prev.lastAnsweredAt).getTime()
+                ? participant.lastAnsweredAt
+                : prev.lastAnsweredAt
+              : participant.lastAnsweredAt || prev.lastAnsweredAt,
+        };
+      }
+    });
+  };
+  ingest(a);
+  ingest(b);
+  return merged;
+}
+
 export async function dbSaveLiveQuiz(quiz: LiveQuizSession): Promise<boolean> {
   if (!quiz || !quiz.id) return false;
-  const cleaned = cleanForFirestore({ ...quiz, updatedAt: new Date().toISOString() });
+  deletedLiveQuizIdsSet.delete(quiz.id);
+  persistDeletedLiveQuizIds();
+
+  // Nếu đề gốc có ảnh base64 inline -> chuyển sang fsimg:// trước khi lưu phòng Live để tránh vượt giới hạn 1 MiB của Firestore
+  let preparedQuestions = Array.isArray(quiz.questions) ? quiz.questions : [];
+  const hasInlineImage = preparedQuestions.some(
+    (q) =>
+      (q.imageAttachment && q.imageAttachment.startsWith('data:image/')) ||
+      (q.pdfAttachmentUrl && q.pdfAttachmentUrl.startsWith('data:image/')) ||
+      (q.optionsAttachmentUrl && q.optionsAttachmentUrl.startsWith('data:image/'))
+  );
+  if (hasInlineImage) {
+    try {
+      const migrated = await persistExamImagesEverywhere({
+        id: quiz.id,
+        title: quiz.title,
+        grade: 12,
+        year: new Date().getFullYear(),
+        durationMinutes: 15,
+        totalPoints: 10,
+        status: 'approved',
+        createdBy: quiz.teacherName || quiz.teacherId,
+        teacherId: quiz.teacherId,
+        questions: preparedQuestions,
+        createdAt: quiz.createdAt,
+      });
+      if (Array.isArray(migrated?.exam?.questions)) {
+        preparedQuestions = migrated.exam.questions;
+      }
+    } catch {}
+  }
+
+  const normalizedParticipants = mergeLiveQuizParticipants(quiz.participants, undefined);
+  const cleaned = cleanForFirestore({
+    ...quiz,
+    questions: preparedQuestions,
+    participants: normalizedParticipants,
+    updatedAt: new Date().toISOString(),
+  });
+
   if (activeAccumulatorRef) {
     const list = activeAccumulatorRef.liveQuizzes || [];
     const idx = list.findIndex((q) => q.id === cleaned.id);
+    const prevParticipants = idx >= 0 ? list[idx].participants : undefined;
+    const optimisticQuiz = {
+      ...cleaned,
+      participants: mergeLiveQuizParticipants(prevParticipants, cleaned.participants),
+    };
     activeAccumulatorRef.liveQuizzes =
-      idx >= 0 ? list.map((q) => (q.id === cleaned.id ? cleaned : q)) : [cleaned, ...list];
+      idx >= 0 ? list.map((q) => (q.id === cleaned.id ? optimisticQuiz : q)) : [optimisticQuiz, ...list];
     activeDispatchRef?.();
   }
 
@@ -3504,7 +3622,20 @@ export async function dbSaveLiveQuiz(quiz: LiveQuizSession): Promise<boolean> {
     body: JSON.stringify({ quiz: cleaned }),
   }).catch(() => null);
 
-  const firestorePromise = setDoc(doc(db, 'live_quizzes', cleaned.id), cleaned, { merge: true }).catch(() => null);
+  const firestorePromise = runTransaction(db, async (tx) => {
+    const ref = doc(db, 'live_quizzes', cleaned.id);
+    const snap = await tx.get(ref);
+    if (snap.exists()) {
+      const existing = snap.data() as LiveQuizSession;
+      const mergedParticipants = mergeLiveQuizParticipants(existing.participants, cleaned.participants);
+      tx.set(ref, { ...cleaned, participants: cleanForFirestore(mergedParticipants) }, { merge: true });
+    } else {
+      tx.set(ref, cleaned);
+    }
+  }).catch(async () => {
+    await setDoc(doc(db, 'live_quizzes', cleaned.id), cleaned, { merge: true }).catch(() => null);
+  });
+
   await Promise.allSettled([serverPromise, firestorePromise]);
   return true;
 }
@@ -3518,41 +3649,75 @@ export async function dbSubmitLiveQuizAnswer(payload: {
   isCorrect: boolean;
   scoreDelta: number;
 }): Promise<boolean> {
+  if (!payload.quizId || !payload.studentId) return false;
+  const safeKey = safeLiveParticipantKey(payload.studentId);
+  const normId = payload.studentId.trim().toLowerCase();
+  const qKey = String(payload.questionIndex);
+
+  // Optimistic local state update so UI reflects immediately
+  if (activeAccumulatorRef && Array.isArray(activeAccumulatorRef.liveQuizzes)) {
+    activeAccumulatorRef.liveQuizzes = activeAccumulatorRef.liveQuizzes.map((qz) => {
+      if (qz.id !== payload.quizId) return qz;
+      const nextParticipants = mergeLiveQuizParticipants(qz.participants, undefined);
+      const prev = nextParticipants[safeKey] || {
+        studentId: payload.studentId,
+        studentName: payload.studentName || payload.studentId,
+        score: 0,
+        correctCount: 0,
+        answeredIndices: {},
+      };
+      if (prev.answeredIndices?.[qKey] !== undefined) return qz;
+      nextParticipants[safeKey] = {
+        ...prev,
+        studentId: payload.studentId,
+        studentName: payload.studentName || prev.studentName,
+        score: (Number(prev.score) || 0) + (Number(payload.scoreDelta) || 0),
+        correctCount: (Number(prev.correctCount) || 0) + (payload.isCorrect ? 1 : 0),
+        answeredIndices: { ...(prev.answeredIndices || {}), [qKey]: String(payload.answer ?? '') },
+        lastAnsweredAt: new Date().toISOString(),
+      };
+      return { ...qz, participants: nextParticipants };
+    });
+    activeDispatchRef?.();
+  }
+
   const serverPromise = fetch('/api/db/live-quizzes/answer', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   }).catch(() => null);
 
-  const firestorePromise = (async () => {
-    try {
-      const ref = doc(db, 'live_quizzes', payload.quizId);
-      const snap = await getDoc(ref);
-      if (!snap.exists()) return;
-      const quiz = snap.data() as LiveQuizSession;
-      const qKey = String(payload.questionIndex);
-      const prev = quiz.participants?.[payload.studentId] || {
-        studentId: payload.studentId,
-        studentName: payload.studentName,
-        score: 0,
-        correctCount: 0,
-        answeredIndices: {},
-      };
-      if (prev.answeredIndices && prev.answeredIndices[qKey] !== undefined) return;
-      const updatedParticipant = {
-        ...prev,
-        studentName: payload.studentName || prev.studentName,
-        score: (prev.score || 0) + (Number(payload.scoreDelta) || 0),
-        correctCount: (prev.correctCount || 0) + (payload.isCorrect ? 1 : 0),
-        answeredIndices: { ...(prev.answeredIndices || {}), [qKey]: String(payload.answer ?? '') },
-        lastAnsweredAt: new Date().toISOString(),
-      };
-      await updateDoc(ref, {
-        [`participants.${payload.studentId}`]: cleanForFirestore(updatedParticipant),
-        updatedAt: new Date().toISOString(),
-      });
-    } catch {}
-  })();
+  const firestorePromise = runTransaction(db, async (tx) => {
+    const ref = doc(db, 'live_quizzes', payload.quizId);
+    const snap = await tx.get(ref);
+    if (!snap.exists()) return;
+    const quiz = snap.data() as LiveQuizSession;
+    const nextParticipants = mergeLiveQuizParticipants(quiz.participants, undefined);
+    const matchedEntry =
+      nextParticipants[safeKey] ||
+      Object.values(nextParticipants).find((p) => (p.studentId || '').trim().toLowerCase() === normId);
+    const prev = matchedEntry || {
+      studentId: payload.studentId,
+      studentName: payload.studentName,
+      score: 0,
+      correctCount: 0,
+      answeredIndices: {},
+    };
+    if (prev.answeredIndices && prev.answeredIndices[qKey] !== undefined) return;
+    nextParticipants[safeKey] = cleanForFirestore({
+      ...prev,
+      studentId: payload.studentId,
+      studentName: payload.studentName || prev.studentName,
+      score: (Number(prev.score) || 0) + (Number(payload.scoreDelta) || 0),
+      correctCount: (Number(prev.correctCount) || 0) + (payload.isCorrect ? 1 : 0),
+      answeredIndices: { ...(prev.answeredIndices || {}), [qKey]: String(payload.answer ?? '') },
+      lastAnsweredAt: new Date().toISOString(),
+    });
+    tx.update(ref, {
+      participants: cleanForFirestore(nextParticipants),
+      updatedAt: new Date().toISOString(),
+    });
+  }).catch(() => null);
 
   await Promise.allSettled([serverPromise, firestorePromise]);
   return true;
@@ -3560,6 +3725,8 @@ export async function dbSubmitLiveQuizAnswer(payload: {
 
 export async function dbDeleteLiveQuiz(quizId: string): Promise<boolean> {
   if (!quizId) return false;
+  deletedLiveQuizIdsSet.add(quizId);
+  persistDeletedLiveQuizIds();
   if (activeAccumulatorRef) {
     activeAccumulatorRef.liveQuizzes = (activeAccumulatorRef.liveQuizzes || []).filter((q) => q.id !== quizId);
     activeDispatchRef?.();
@@ -3572,6 +3739,54 @@ export async function dbDeleteLiveQuiz(quizId: string): Promise<boolean> {
   const firestorePromise = deleteDoc(doc(db, 'live_quizzes', quizId)).catch(() => null);
   await Promise.allSettled([serverPromise, firestorePromise]);
   return true;
+}
+
+export async function dbFetchLiveQuizzes(): Promise<LiveQuizSession[]> {
+  try {
+    const res = await fetch('/api/db/live-quizzes');
+    if (!res.ok) return activeAccumulatorRef?.liveQuizzes || [];
+    const json = await res.json();
+    if (!json?.success || !Array.isArray(json.data)) return activeAccumulatorRef?.liveQuizzes || [];
+
+    const remoteList = (json.data as LiveQuizSession[]).filter(
+      (q) => q && q.id && !deletedLiveQuizIdsSet.has(q.id) && (!q.classId || !deletedClassIdsSet.has(q.classId))
+    );
+    if (activeAccumulatorRef) {
+      const lqMap = new Map<string, LiveQuizSession>();
+      (activeAccumulatorRef.liveQuizzes || []).forEach((q) => {
+        if (q && q.id && !deletedLiveQuizIdsSet.has(q.id) && (!q.classId || !deletedClassIdsSet.has(q.classId))) {
+          lqMap.set(q.id, q);
+        }
+      });
+      remoteList.forEach((q) => {
+        const existing = lqMap.get(q.id);
+        if (!existing) {
+          lqMap.set(q.id, q);
+        } else {
+          const existingUpdated = new Date(existing.updatedAt || existing.createdAt || 0).getTime();
+          const serverUpdated = new Date(q.updatedAt || q.createdAt || 0).getTime();
+          const mergedParticipants = mergeLiveQuizParticipants(existing.participants, q.participants);
+          lqMap.set(
+            q.id,
+            serverUpdated >= existingUpdated
+              ? { ...q, participants: mergedParticipants }
+              : { ...existing, participants: mergedParticipants }
+          );
+        }
+      });
+      const merged = Array.from(lqMap.values())
+        .sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime())
+        .slice(0, 40);
+      if (JSON.stringify(merged) !== JSON.stringify(activeAccumulatorRef.liveQuizzes || [])) {
+        activeAccumulatorRef.liveQuizzes = merged;
+        activeDispatchRef?.();
+      }
+      return merged;
+    }
+    return remoteList;
+  } catch {
+    return activeAccumulatorRef?.liveQuizzes || [];
+  }
 }
 
 /**
@@ -4054,12 +4269,26 @@ export function startDbPolling(
   });
 
   const unsubLiveQuizzes = onSnapshot(collection(db, 'live_quizzes'), (snapshot) => {
-    const list: LiveQuizSession[] = [];
+    snapshot.docChanges().forEach((change) => {
+      if (change.type === 'removed') {
+        deletedLiveQuizIdsSet.add(change.doc.id);
+      }
+    });
+    persistDeletedLiveQuizIds();
+
+    const lqMap = new Map<string, LiveQuizSession>();
     snapshot.forEach((d) => {
       const q = d.data() as LiveQuizSession;
-      if (q && q.id) list.push(q);
+      if (q && q.id && !deletedLiveQuizIdsSet.has(q.id) && (!q.classId || !deletedClassIdsSet.has(q.classId))) {
+        lqMap.set(q.id, {
+          ...q,
+          participants: mergeLiveQuizParticipants(q.participants, undefined),
+        });
+      }
     });
-    list.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+    const list = Array.from(lqMap.values()).sort(
+      (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+    );
     stateAccumulator.liveQuizzes = list;
     dispatchUpdate();
   }, (err) => {
@@ -4489,19 +4718,19 @@ export function startDbPolling(
           if (Array.isArray(json.data.liveQuizzes)) {
             const lqMap = new Map<string, LiveQuizSession>();
             (stateAccumulator.liveQuizzes || []).forEach((q) => {
-              if (q && q.id && (!q.classId || !deletedClassIdsSet.has(q.classId))) {
+              if (q && q.id && !deletedLiveQuizIdsSet.has(q.id) && (!q.classId || !deletedClassIdsSet.has(q.classId))) {
                 lqMap.set(q.id, q);
               }
             });
             (json.data.liveQuizzes as LiveQuizSession[]).forEach((q) => {
-              if (q && q.id && (!q.classId || !deletedClassIdsSet.has(q.classId))) {
+              if (q && q.id && !deletedLiveQuizIdsSet.has(q.id) && (!q.classId || !deletedClassIdsSet.has(q.classId))) {
                 const existing = lqMap.get(q.id);
                 if (!existing) {
                   lqMap.set(q.id, q);
                 } else {
                   const existingUpdated = new Date(existing.updatedAt || existing.createdAt || 0).getTime();
                   const serverUpdated = new Date(q.updatedAt || q.createdAt || 0).getTime();
-                  const mergedParticipants = { ...(existing.participants || {}), ...(q.participants || {}) };
+                  const mergedParticipants = mergeLiveQuizParticipants(existing.participants, q.participants);
                   lqMap.set(
                     q.id,
                     serverUpdated >= existingUpdated
@@ -4511,7 +4740,9 @@ export function startDbPolling(
                 }
               }
             });
-            const mergedQuizzes = Array.from(lqMap.values()).slice(0, 40);
+            const mergedQuizzes = Array.from(lqMap.values())
+              .sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime())
+              .slice(0, 40);
             if (JSON.stringify(mergedQuizzes) !== JSON.stringify(stateAccumulator.liveQuizzes || [])) {
               stateAccumulator.liveQuizzes = mergedQuizzes;
               hasChanges = true;

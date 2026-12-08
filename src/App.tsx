@@ -2486,7 +2486,25 @@ export default function App() {
   const handleSaveLiveQuiz = async (quiz: LiveQuizSession): Promise<boolean> => {
     setLiveQuizzes((prev) => {
       const exists = prev.some((q) => q.id === quiz.id);
-      return exists ? prev.map((q) => (q.id === quiz.id ? quiz : q)) : [quiz, ...prev];
+      if (!exists) return [quiz, ...prev];
+      return prev.map((q) => {
+        if (q.id !== quiz.id) return q;
+        const mergedParticipants = { ...(q.participants || {}) };
+        Object.entries(quiz.participants || {}).forEach(([k, p]) => {
+          if (!p) return;
+          const prevP = mergedParticipants[k];
+          mergedParticipants[k] = prevP
+            ? {
+                ...prevP,
+                ...p,
+                score: Math.max(Number(prevP.score) || 0, Number(p.score) || 0),
+                correctCount: Math.max(Number(prevP.correctCount) || 0, Number(p.correctCount) || 0),
+                answeredIndices: { ...(prevP.answeredIndices || {}), ...(p.answeredIndices || {}) },
+              }
+            : p;
+        });
+        return { ...quiz, participants: mergedParticipants };
+      });
     });
     return dbSaveLiveQuiz(quiz);
   };
@@ -2505,11 +2523,16 @@ export default function App() {
         if (q.id !== payload.quizId) return q;
         const qKey = String(payload.questionIndex);
         const normSid = payload.studentId.trim().toLowerCase();
+        const safeKey = normSid.replace(/[^a-z0-9_-]/g, '_') || 'student';
         const existingParticipants = q.participants || {};
         const matchedKey =
-          existingParticipants[payload.studentId] !== undefined
-            ? payload.studentId
-            : Object.keys(existingParticipants).find((k) => k.trim().toLowerCase() === normSid) || payload.studentId;
+          existingParticipants[safeKey] !== undefined
+            ? safeKey
+            : Object.keys(existingParticipants).find(
+                (k) =>
+                  k.trim().toLowerCase() === normSid ||
+                  (existingParticipants[k]?.studentId || '').trim().toLowerCase() === normSid
+              ) || safeKey;
         const prevP = existingParticipants[matchedKey] || {
           studentId: payload.studentId,
           studentName: payload.studentName,
@@ -2524,6 +2547,7 @@ export default function App() {
             ...existingParticipants,
             [matchedKey]: {
               ...prevP,
+              studentId: payload.studentId,
               studentName: payload.studentName || prevP.studentName,
               score: (prevP.score || 0) + (payload.scoreDelta || 0),
               correctCount: (prevP.correctCount || 0) + (payload.isCorrect ? 1 : 0),

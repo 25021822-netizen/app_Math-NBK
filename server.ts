@@ -3831,6 +3831,47 @@ app.get('/api/db/live-quizzes', async (_req, res) => {
   res.json({ success: true, data: serverDb.liveQuizzes || [] });
 });
 
+const safeServerLiveParticipantKey = (studentId: string) =>
+  String(studentId || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, '_') || 'student';
+
+const mergeServerLiveParticipants = (a: Record<string, any> = {}, b: Record<string, any> = {}) => {
+  const out: Record<string, any> = {};
+  const ingest = (map: Record<string, any>) => {
+    if (!map || typeof map !== 'object') return;
+    for (const [k, p] of Object.entries(map)) {
+      if (!p || typeof p !== 'object') continue;
+      const sid = String(p.studentId || k || '').trim();
+      const sKey = safeServerLiveParticipantKey(sid);
+      const prev = out[sKey];
+      if (!prev) {
+        out[sKey] = {
+          ...p,
+          studentId: sid || sKey,
+          score: Number(p.score) || 0,
+          correctCount: Number(p.correctCount) || 0,
+          answeredIndices: { ...(p.answeredIndices || {}) },
+        };
+      } else {
+        out[sKey] = {
+          ...prev,
+          ...p,
+          studentId: sid || prev.studentId,
+          studentName: p.studentName || prev.studentName,
+          score: Math.max(Number(prev.score) || 0, Number(p.score) || 0),
+          correctCount: Math.max(Number(prev.correctCount) || 0, Number(p.correctCount) || 0),
+          answeredIndices: { ...(prev.answeredIndices || {}), ...(p.answeredIndices || {}) },
+        };
+      }
+    }
+  };
+  ingest(a);
+  ingest(b);
+  return out;
+};
+
 app.post('/api/db/live-quizzes/save', (req, res) => {
   const { quiz } = req.body || {};
   if (!quiz || !quiz.id) {
@@ -3840,12 +3881,14 @@ app.post('/api/db/live-quizzes/save', (req, res) => {
   const idx = list.findIndex((q: any) => q.id === quiz.id);
   const nextQuiz = { ...quiz, updatedAt: new Date().toISOString() };
   if (idx >= 0) {
-    // Bảo toàn câu trả lời đã gửi từ các học sinh nếu teacher chỉ đang chuyển câu hỏi
-    const prevParticipants = list[idx].participants || {};
-    const mergedParticipants = { ...prevParticipants, ...(nextQuiz.participants || {}) };
+    // Bảo toàn câu trả lời & thí sinh đã gửi nếu teacher chỉ đang chuyển câu hỏi
+    const mergedParticipants = mergeServerLiveParticipants(list[idx].participants || {}, nextQuiz.participants || {});
     list[idx] = { ...nextQuiz, participants: mergedParticipants };
   } else {
-    list.unshift(nextQuiz);
+    list.unshift({
+      ...nextQuiz,
+      participants: mergeServerLiveParticipants(nextQuiz.participants || {}, {}),
+    });
   }
   serverDb.liveQuizzes = list.slice(0, 40);
   serverDb.version = (serverDb.version || 1) + 1;
@@ -3865,8 +3908,13 @@ app.post('/api/db/live-quizzes/answer', (req, res) => {
   }
   const quiz = list[idx];
   const qKey = String(questionIndex);
-  const participants = { ...(quiz.participants || {}) };
-  const prev = participants[studentId] || {
+  const safeKey = safeServerLiveParticipantKey(String(studentId));
+  const normId = String(studentId).trim().toLowerCase();
+  const participants = mergeServerLiveParticipants(quiz.participants || {}, {});
+  const matched =
+    participants[safeKey] ||
+    Object.values(participants).find((p: any) => String(p?.studentId || '').trim().toLowerCase() === normId);
+  const prev = matched || {
     studentId,
     studentName: studentName || studentId,
     score: 0,
@@ -3874,17 +3922,18 @@ app.post('/api/db/live-quizzes/answer', (req, res) => {
     answeredIndices: {},
   };
   if (prev.answeredIndices && prev.answeredIndices[qKey] !== undefined) {
-    return res.json({ success: true, quiz, alreadyAnswered: true });
+    return res.json({ success: true, quiz: { ...quiz, participants }, alreadyAnswered: true });
   }
   const nextParticipant = {
     ...prev,
+    studentId,
     studentName: studentName || prev.studentName,
-    score: (prev.score || 0) + (Number(scoreDelta) || 0),
-    correctCount: (prev.correctCount || 0) + (isCorrect ? 1 : 0),
+    score: (Number(prev.score) || 0) + (Number(scoreDelta) || 0),
+    correctCount: (Number(prev.correctCount) || 0) + (isCorrect ? 1 : 0),
     answeredIndices: { ...(prev.answeredIndices || {}), [qKey]: String(answer ?? '') },
     lastAnsweredAt: new Date().toISOString(),
   };
-  participants[studentId] = nextParticipant;
+  participants[safeKey] = nextParticipant;
   list[idx] = { ...quiz, participants, updatedAt: new Date().toISOString() };
   serverDb.liveQuizzes = list;
   serverDb.version = (serverDb.version || 1) + 1;
