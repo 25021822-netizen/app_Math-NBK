@@ -10,11 +10,13 @@ import {
   onSnapshot,
   query,
   where,
+  limit,
   arrayUnion,
   writeBatch,
   deleteField,
 } from 'firebase/firestore';
 import { db, auth } from '../lib/firebase';
+import type { PushNotificationItem } from '../utils/notificationService';
 import {
   UserProfile,
   Classroom,
@@ -1617,6 +1619,11 @@ function sanitizeLessonForFirestore(lesson: ClassroomLesson): any {
       return att;
     });
   }
+  if (typeof cleaned.sortOrder === 'number' && Number.isFinite(cleaned.sortOrder)) {
+    cleaned.sortOrder = cleaned.sortOrder;
+  } else {
+    delete cleaned.sortOrder;
+  }
   if (Array.isArray(cleaned.attachedExamIds)) {
     cleaned.attachedExamIds = Array.from(
       new Set(
@@ -1838,7 +1845,22 @@ export async function dbDeleteLesson(lessonId: string): Promise<boolean> {
 export async function dbSaveLessons(lessons: ClassroomLesson[]): Promise<boolean> {
   const sanitizedList = lessons.map((les) => sanitizeLessonForFirestore(les));
   const cleanLessons = cleanForFirestore(sanitizedList);
-  if (!Array.isArray(cleanLessons)) return false;
+  if (!Array.isArray(cleanLessons) || cleanLessons.length === 0) return false;
+
+  if (activeAccumulatorRef) {
+    const lessonMap = new Map<string, ClassroomLesson>();
+    (activeAccumulatorRef.classroomLessons || []).forEach((l) => {
+      if (l && l.id && !deletedLessonIdsSet.has(l.id)) {
+        lessonMap.set(l.id, l);
+      }
+    });
+    cleanLessons.forEach((l: ClassroomLesson) => {
+      if (l && l.id) {
+        lessonMap.set(l.id, l);
+      }
+    });
+    activeAccumulatorRef.classroomLessons = Array.from(lessonMap.values());
+  }
 
   const serverPromise = fetch('/api/db/lessons', {
     method: 'POST',
@@ -1848,8 +1870,16 @@ export async function dbSaveLessons(lessons: ClassroomLesson[]): Promise<boolean
 
   const firestorePromise = (async () => {
     try {
-      for (const les of cleanLessons) {
-        await setDoc(doc(db, 'lessons', les.id), les, { merge: true });
+      const BATCH_LIMIT = 400;
+      for (let i = 0; i < cleanLessons.length; i += BATCH_LIMIT) {
+        const chunk = cleanLessons.slice(i, i + BATCH_LIMIT);
+        const batch = writeBatch(db);
+        for (const les of chunk) {
+          if (les?.id) {
+            batch.set(doc(db, 'lessons', les.id), les, { merge: true });
+          }
+        }
+        await batch.commit();
       }
     } catch (err) {
       console.warn('Lỗi dbSaveLessons Firestore:', err);
@@ -2974,6 +3004,347 @@ export async function dbDeleteAdminBroadcastGlobally(broadcastId: string): Promi
     console.warn('Lỗi dbDeleteAdminBroadcastGlobally Server API:', err);
     return null;
   });
+
+  await Promise.allSettled([firestorePromise, serverPromise]);
+  return true;
+}
+
+// =========================================================================
+// THÔNG BÁO CÁ NHÂN ĐỘC LẬP THEO TỪNG TÀI KHOẢN (PER-USER NOTIFICATIONS)
+// =========================================================================
+const USER_NOTIF_CACHE_PREFIX = 'math_nbk_notifications_';
+const USER_NOTIF_DELETED_PREFIX = 'math_nbk_deleted_notifs_';
+const MAX_USER_NOTIFICATIONS = 60;
+
+function normalizeNotifOwnerId(userId: string): string {
+  return (userId || '').trim().toLowerCase();
+}
+
+function buildUserNotifDocId(userId: string, notifId: string): string {
+  const safeUser = normalizeNotifOwnerId(userId).replace(/[^a-z0-9_-]/g, '_') || 'user';
+  const safeNotif = String(notifId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '_');
+  return `${safeUser}__${safeNotif}`.slice(0, 128);
+}
+
+function sortAndTrimUserNotifications(list: PushNotificationItem[]): PushNotificationItem[] {
+  const map = new Map<string, PushNotificationItem>();
+  list.forEach((item) => {
+    if (!item || !item.id) return;
+    const prev = map.get(item.id);
+    if (!prev) {
+      map.set(item.id, item);
+    } else {
+      map.set(item.id, {
+        ...prev,
+        ...item,
+        isRead: Boolean(prev.isRead || item.isRead),
+      });
+    }
+  });
+  return Array.from(map.values())
+    .sort((a, b) => new Date(b.timestamp || 0).getTime() - new Date(a.timestamp || 0).getTime())
+    .slice(0, MAX_USER_NOTIFICATIONS);
+}
+
+export function getDeletedUserNotificationIds(userId: string): Set<string> {
+  const uid = normalizeNotifOwnerId(userId);
+  if (!uid || typeof window === 'undefined') return new Set();
+  try {
+    const raw = localStorage.getItem(`${USER_NOTIF_DELETED_PREFIX}${uid}`);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return new Set(parsed.filter((id): id is string => typeof id === 'string'));
+    }
+  } catch {}
+  return new Set();
+}
+
+export function markUserNotificationsDeletedLocally(userId: string, notifIds: string[]): void {
+  const uid = normalizeNotifOwnerId(userId);
+  if (!uid || !Array.isArray(notifIds) || notifIds.length === 0 || typeof window === 'undefined') return;
+  try {
+    const current = getDeletedUserNotificationIds(uid);
+    notifIds.forEach((id) => {
+      if (id) current.add(id);
+    });
+    localStorage.setItem(`${USER_NOTIF_DELETED_PREFIX}${uid}`, JSON.stringify(Array.from(current).slice(-400)));
+  } catch {}
+}
+
+export function getLocalUserNotifications(userId: string): PushNotificationItem[] {
+  const uid = normalizeNotifOwnerId(userId);
+  if (!uid || typeof window === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(`${USER_NOTIF_CACHE_PREFIX}${uid}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const deleted = getDeletedUserNotificationIds(uid);
+    return sortAndTrimUserNotifications(
+      parsed.filter(
+        (n): n is PushNotificationItem =>
+          Boolean(n && n.id && !deleted.has(n.id) && (!n.userId || normalizeNotifOwnerId(n.userId) === uid))
+      )
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function saveLocalUserNotifications(userId: string, items: PushNotificationItem[]): void {
+  const uid = normalizeNotifOwnerId(userId);
+  if (!uid || typeof window === 'undefined') return;
+  try {
+    const deleted = getDeletedUserNotificationIds(uid);
+    const clean = sortAndTrimUserNotifications(
+      items
+        .filter((n) => n && n.id && !deleted.has(n.id) && (!n.userId || normalizeNotifOwnerId(n.userId) === uid))
+        .map((n) => ({ ...n, userId: uid }))
+    );
+    localStorage.setItem(`${USER_NOTIF_CACHE_PREFIX}${uid}`, JSON.stringify(clean));
+  } catch {}
+}
+
+export function subscribeUserNotifications(
+  userId: string,
+  onUpdate: (items: PushNotificationItem[]) => void
+): () => void {
+  const uid = normalizeNotifOwnerId(userId);
+  if (!uid) {
+    onUpdate([]);
+    return () => {};
+  }
+
+  let disposed = false;
+  let firestoreItems: PushNotificationItem[] = [];
+  let serverItems: PushNotificationItem[] = [];
+
+  const emitMerged = () => {
+    if (disposed) return;
+    const deleted = getDeletedUserNotificationIds(uid);
+    const localItems = getLocalUserNotifications(uid);
+    const combined = sortAndTrimUserNotifications(
+      [...localItems, ...firestoreItems, ...serverItems].filter(
+        (n) => n && n.id && !deleted.has(n.id) && (!n.userId || normalizeNotifOwnerId(n.userId) === uid)
+      )
+    ).map((n) => ({ ...n, userId: uid }));
+    saveLocalUserNotifications(uid, combined);
+    onUpdate(combined);
+  };
+
+  // Nạp từ Server API làm lớp dự phòng đa thiết bị
+  fetch(`/api/db/notifications?userId=${encodeURIComponent(uid)}`)
+    .then((r) => (r.ok ? r.json() : null))
+    .then((json) => {
+      if (disposed || !json?.success) return;
+      if (Array.isArray(json.deletedIds) && json.deletedIds.length > 0) {
+        markUserNotificationsDeletedLocally(uid, json.deletedIds);
+      }
+      if (Array.isArray(json.data)) {
+        serverItems = json.data;
+        emitMerged();
+      }
+    })
+    .catch(() => {});
+
+  const q = query(
+    collection(db, 'user_notifications'),
+    where('userId', '==', uid),
+    limit(MAX_USER_NOTIFICATIONS)
+  );
+
+  const unsub = onSnapshot(
+    q,
+    (snapshot) => {
+      const next: PushNotificationItem[] = [];
+      snapshot.forEach((docSnap) => {
+        const raw = docSnap.data() as PushNotificationItem;
+        if (raw && raw.id && normalizeNotifOwnerId(raw.userId || '') === uid) {
+          next.push(raw);
+        }
+      });
+      firestoreItems = next;
+      emitMerged();
+    },
+    (err) => {
+      try {
+        handleFirestoreError(err, OperationType.LIST, 'user_notifications');
+      } catch (wrapped) {
+        console.warn('Lỗi Firestore user_notifications onSnapshot:', wrapped);
+      }
+    }
+  );
+
+  return () => {
+    disposed = true;
+    unsub();
+  };
+}
+
+export async function dbSaveUserNotification(
+  userId: string,
+  notif: PushNotificationItem
+): Promise<boolean> {
+  const uid = normalizeNotifOwnerId(userId || notif.userId || '');
+  if (!uid || !notif?.id) return false;
+
+  const deleted = getDeletedUserNotificationIds(uid);
+  if (deleted.has(notif.id)) return true;
+
+  const docId = buildUserNotifDocId(uid, notif.id);
+  const payload = cleanForFirestore({
+    id: String(notif.id).slice(0, 128),
+    userId: uid.slice(0, 128),
+    title: String(notif.title || '').slice(0, 300),
+    message: String(notif.message || '').slice(0, 1500),
+    type: notif.type || 'system',
+    timestamp: notif.timestamp || new Date().toISOString(),
+    isRead: Boolean(notif.isRead),
+    targetTab: notif.targetTab,
+    targetClassId: notif.targetClassId,
+    lessonId: notif.lessonId,
+    examId: notif.examId,
+    actionLabel: notif.actionLabel,
+    score: typeof notif.score === 'number' && Number.isFinite(notif.score) ? notif.score : undefined,
+  });
+
+  const firestorePromise = setDoc(doc(db, 'user_notifications', docId), payload, { merge: true }).catch((err) => {
+    try {
+      handleFirestoreError(err, OperationType.WRITE, `user_notifications/${docId}`);
+    } catch (wrapped) {
+      console.warn('Lỗi dbSaveUserNotification Firestore:', wrapped);
+    }
+    return null;
+  });
+
+  const serverPromise = fetch('/api/db/notifications/save', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ userId: uid, notification: payload }),
+  }).catch(() => null);
+
+  await Promise.allSettled([firestorePromise, serverPromise]);
+  return true;
+}
+
+export async function dbMarkUserNotificationsRead(
+  userId: string,
+  notifIds: string[] | 'all',
+  currentList: PushNotificationItem[] = []
+): Promise<boolean> {
+  const uid = normalizeNotifOwnerId(userId);
+  if (!uid) return false;
+
+  const targetIds =
+    notifIds === 'all'
+      ? currentList.filter((n) => n && n.id && !n.isRead).map((n) => n.id)
+      : Array.from(new Set(notifIds.filter(Boolean)));
+
+  if (targetIds.length === 0) return true;
+
+  const firestorePromise = (async () => {
+    try {
+      const batch = writeBatch(db);
+      targetIds.forEach((nid) => {
+        const docId = buildUserNotifDocId(uid, nid);
+        const existing = currentList.find((n) => n.id === nid);
+        if (existing) {
+          batch.set(
+            doc(db, 'user_notifications', docId),
+            cleanForFirestore({
+              id: String(existing.id).slice(0, 128),
+              userId: uid.slice(0, 128),
+              title: String(existing.title || '').slice(0, 300),
+              message: String(existing.message || '').slice(0, 1500),
+              type: existing.type || 'system',
+              timestamp: existing.timestamp || new Date().toISOString(),
+              isRead: true,
+              targetTab: existing.targetTab,
+              targetClassId: existing.targetClassId,
+              lessonId: existing.lessonId,
+              examId: existing.examId,
+              actionLabel: existing.actionLabel,
+              score: typeof existing.score === 'number' && Number.isFinite(existing.score) ? existing.score : undefined,
+            }),
+            { merge: true }
+          );
+        } else {
+          batch.update(doc(db, 'user_notifications', docId), { isRead: true });
+        }
+      });
+      await batch.commit();
+    } catch (err) {
+      try {
+        handleFirestoreError(err, OperationType.UPDATE, `user_notifications/${uid}`);
+      } catch (wrapped) {
+        console.warn('Lỗi dbMarkUserNotificationsRead Firestore:', wrapped);
+      }
+    }
+  })();
+
+  const serverPromise = fetch('/api/db/notifications/mark-read', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ userId: uid, notificationIds: notifIds }),
+  }).catch(() => null);
+
+  await Promise.allSettled([firestorePromise, serverPromise]);
+  return true;
+}
+
+export async function dbDeleteUserNotifications(
+  userId: string,
+  notifIds: string[] | 'all',
+  currentList: PushNotificationItem[] = []
+): Promise<boolean> {
+  const uid = normalizeNotifOwnerId(userId);
+  if (!uid) return false;
+
+  const targetIds =
+    notifIds === 'all'
+      ? currentList.map((n) => n.id).filter(Boolean)
+      : Array.from(new Set(notifIds.filter(Boolean)));
+
+  markUserNotificationsDeletedLocally(uid, targetIds);
+
+  const remaining =
+    notifIds === 'all' ? [] : currentList.filter((n) => n && !targetIds.includes(n.id));
+  saveLocalUserNotifications(uid, remaining);
+
+  const firestorePromise = (async () => {
+    try {
+      const idsToDelete = new Set<string>(targetIds);
+      if (notifIds === 'all') {
+        const snap = await getDocs(
+          query(collection(db, 'user_notifications'), where('userId', '==', uid), limit(MAX_USER_NOTIFICATIONS))
+        );
+        snap.forEach((d) => {
+          const raw = d.data() as PushNotificationItem;
+          if (raw?.id) idsToDelete.add(raw.id);
+        });
+      }
+      if (idsToDelete.size === 0) return;
+      const batch = writeBatch(db);
+      Array.from(idsToDelete).forEach((nid) => {
+        const docId = buildUserNotifDocId(uid, nid);
+        batch.delete(doc(db, 'user_notifications', docId));
+      });
+      await batch.commit();
+    } catch (err) {
+      try {
+        handleFirestoreError(err, OperationType.DELETE, `user_notifications/${uid}`);
+      } catch (wrapped) {
+        console.warn('Lỗi dbDeleteUserNotifications Firestore:', wrapped);
+      }
+    }
+  })();
+
+  const serverPromise = fetch('/api/db/notifications/delete', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ userId: uid, notificationIds: notifIds }),
+  }).catch(() => null);
 
   await Promise.allSettled([firestorePromise, serverPromise]);
   return true;

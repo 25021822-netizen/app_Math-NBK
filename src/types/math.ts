@@ -321,6 +321,7 @@ export interface Classroom {
   rankingConfig?: ClassroomRankingConfig;
   bonusPointsByStudent?: Record<string, number>;
   bonusPointLogs?: ClassroomBonusPointLog[];
+  chapterOrder?: string[]; // Thứ tự sắp xếp các chương học thủ công do giáo viên thiết lập
   createdAt: string;
   description?: string;
 }
@@ -339,6 +340,7 @@ export interface ClassroomLesson {
   createdAt: string;
   publishedAt?: string; // Dấu thời gian ISO đầy đủ khi giáo viên đăng bài
   updatedAt?: string; // Thời gian cập nhật / chỉnh sửa gần nhất
+  sortOrder?: number; // Thứ tự sắp xếp bài học thủ công trong chương do giáo viên thiết lập
   externalLink?: string; // Gắn link tài liệu trực tuyến (Google Drive, Youtube...)
   pdfAttachment?: {
     // File PDF gắn cho ô bài học (lý thuyết & bài giảng)

@@ -1,10 +1,12 @@
 /**
  * Math&NBK - Push Notification & Sound Service
  * Quản lý thông báo đẩy (Web Push Notifications API) và âm thanh báo hiệu
+ * Đảm bảo hoàn toàn độc lập theo từng tài khoản người dùng (per-user isolation)
  */
 
 export interface PushNotificationItem {
   id: string;
+  userId?: string;
   title: string;
   message: string;
   type: 'exam_published' | 'lesson_published' | 'exam_graded' | 'chat_message' | 'system' | 'error';
@@ -19,42 +21,95 @@ export interface PushNotificationItem {
   isMuted?: boolean;
 }
 
-const NOTIFICATION_ENABLED_STORAGE_KEY = 'math_nbk_notifications_enabled';
-const NOTIFICATION_SOUND_ENABLED_STORAGE_KEY = 'math_nbk_notification_sound_enabled';
+const NOTIFICATION_ENABLED_PREFIX = 'math_nbk_notifications_enabled';
+const NOTIFICATION_SOUND_PREFIX = 'math_nbk_notification_sound_enabled';
 
-// Kiểm tra trạng thái cần gạt BẬT / TẮT thông báo (mặc định BẬT - true)
-export const isNotificationsEnabled = (): boolean => {
-  try {
-    const val = localStorage.getItem(NOTIFICATION_ENABLED_STORAGE_KEY);
-    return val === null ? true : val === 'true';
-  } catch {
-    return true;
-  }
+let activeNotificationUserId: string | null = null;
+
+export const normalizeNotificationUserId = (userId?: string | null): string =>
+  typeof userId === 'string' ? userId.trim().toLowerCase() : '';
+
+const resolveEffectiveUserId = (userId?: string | null): string =>
+  normalizeNotificationUserId(userId) || activeNotificationUserId || '';
+
+const getEnabledStorageKey = (userId?: string | null): string => {
+  const uid = resolveEffectiveUserId(userId);
+  return uid ? `${NOTIFICATION_ENABLED_PREFIX}_${uid}` : `${NOTIFICATION_ENABLED_PREFIX}_guest`;
 };
 
-// Thiết lập trạng thái cần gạt BẬT / TẮT thông báo
-export const setNotificationsEnabled = (enabled: boolean): void => {
+const getSoundStorageKey = (userId?: string | null): string => {
+  const uid = resolveEffectiveUserId(userId);
+  return uid ? `${NOTIFICATION_SOUND_PREFIX}_${uid}` : `${NOTIFICATION_SOUND_PREFIX}_guest`;
+};
+
+export const getNotificationActiveUser = (): string | null => activeNotificationUserId;
+
+export const setNotificationActiveUser = (userId?: string | null): void => {
+  const normalized = normalizeNotificationUserId(userId) || null;
+  if (activeNotificationUserId === normalized) return;
+  activeNotificationUserId = normalized;
   try {
-    localStorage.setItem(NOTIFICATION_ENABLED_STORAGE_KEY, String(enabled));
-    window.dispatchEvent(new CustomEvent('math_nbk_notifications_toggle', { detail: { enabled } }));
+    window.dispatchEvent(
+      new CustomEvent('math_nbk_notification_user_changed', {
+        detail: {
+          userId: normalized,
+          enabled: isNotificationsEnabled(normalized),
+          soundEnabled: isNotificationSoundEnabled(normalized),
+        },
+      })
+    );
+    window.dispatchEvent(
+      new CustomEvent('math_nbk_notifications_toggle', {
+        detail: { userId: normalized, enabled: isNotificationsEnabled(normalized) },
+      })
+    );
+    window.dispatchEvent(
+      new CustomEvent('math_nbk_sound_toggle', {
+        detail: { userId: normalized, enabled: isNotificationSoundEnabled(normalized) },
+      })
+    );
   } catch {}
 };
 
-// Kiểm tra trạng thái âm thanh chuông báo
-export const isNotificationSoundEnabled = (): boolean => {
+// Kiểm tra trạng thái cần gạt BẬT / TẮT thông báo theo từng tài khoản (mặc định BẬT - true)
+export const isNotificationsEnabled = (userId?: string | null): boolean => {
   try {
-    const val = localStorage.getItem(NOTIFICATION_SOUND_ENABLED_STORAGE_KEY);
+    const val = localStorage.getItem(getEnabledStorageKey(userId));
     return val === null ? true : val === 'true';
   } catch {
     return true;
   }
 };
 
-// Thiết lập trạng thái âm thanh chuông báo
-export const setNotificationSoundEnabled = (enabled: boolean): void => {
+// Thiết lập trạng thái cần gạt BẬT / TẮT thông báo cho riêng tài khoản hiện tại
+export const setNotificationsEnabled = (enabled: boolean, userId?: string | null): void => {
   try {
-    localStorage.setItem(NOTIFICATION_SOUND_ENABLED_STORAGE_KEY, String(enabled));
-    window.dispatchEvent(new CustomEvent('math_nbk_sound_toggle', { detail: { enabled } }));
+    const uid = resolveEffectiveUserId(userId);
+    localStorage.setItem(getEnabledStorageKey(uid), String(enabled));
+    window.dispatchEvent(
+      new CustomEvent('math_nbk_notifications_toggle', { detail: { enabled, userId: uid || null } })
+    );
+  } catch {}
+};
+
+// Kiểm tra trạng thái âm thanh chuông báo theo từng tài khoản
+export const isNotificationSoundEnabled = (userId?: string | null): boolean => {
+  try {
+    const val = localStorage.getItem(getSoundStorageKey(userId));
+    return val === null ? true : val === 'true';
+  } catch {
+    return true;
+  }
+};
+
+// Thiết lập trạng thái âm thanh chuông báo cho riêng tài khoản hiện tại
+export const setNotificationSoundEnabled = (enabled: boolean, userId?: string | null): void => {
+  try {
+    const uid = resolveEffectiveUserId(userId);
+    localStorage.setItem(getSoundStorageKey(uid), String(enabled));
+    window.dispatchEvent(
+      new CustomEvent('math_nbk_sound_toggle', { detail: { enabled, userId: uid || null } })
+    );
   } catch {}
 };
 
@@ -62,9 +117,10 @@ let sharedAudioCtx: AudioContext | null = null;
 
 // Phát âm thanh báo hiệu bằng Web Audio API (không cần tải file ngoài)
 export const playNotificationChime = (
-  type: 'published' | 'graded' | 'chat' | 'error' | 'general' = 'general'
+  type: 'published' | 'graded' | 'chat' | 'error' | 'general' = 'general',
+  userId?: string | null
 ) => {
-  if (!isNotificationsEnabled() || !isNotificationSoundEnabled()) {
+  if (!isNotificationsEnabled(userId) || !isNotificationSoundEnabled(userId)) {
     return;
   }
 
@@ -80,7 +136,6 @@ export const playNotificationChime = (
     }
 
     if (type === 'chat') {
-      // Âm thanh chuông báo tin nhắn chat & tag tên @mention (2 nốt trong trẻo E5 -> A5)
       const now = ctx.currentTime;
       [659.25, 880.0].forEach((freq, idx) => {
         const osc = ctx.createOscillator();
@@ -95,7 +150,6 @@ export const playNotificationChime = (
         osc.stop(now + idx * 0.1 + 0.26);
       });
     } else if (type === 'graded') {
-      // Âm thanh chúc mừng điểm số (3 nốt vui tươi C5 -> E5 -> G5)
       const now = ctx.currentTime;
       [523.25, 659.25, 783.99].forEach((freq, idx) => {
         const osc = ctx.createOscillator();
@@ -110,7 +164,6 @@ export const playNotificationChime = (
         osc.stop(now + idx * 0.12 + 0.35);
       });
     } else if (type === 'published') {
-      // Âm thanh thông báo bài thi mới / bài học mới (nốt cao vui F5 -> A5)
       const now = ctx.currentTime;
       [698.46, 880.0].forEach((freq, idx) => {
         const osc = ctx.createOscillator();
@@ -125,7 +178,6 @@ export const playNotificationChime = (
         osc.stop(now + idx * 0.1 + 0.3);
       });
     } else {
-      // Ting nhẹ
       const now = ctx.currentTime;
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
@@ -138,7 +190,7 @@ export const playNotificationChime = (
       osc.start(now);
       osc.stop(now + 0.3);
     }
-  } catch (err) {
+  } catch {
     // Ignore audio autoplay restrictions
   }
 };
@@ -158,10 +210,11 @@ export const requestNotificationPermission = async (): Promise<boolean> => {
   return false;
 };
 
-// Gửi thông báo đẩy hệ thống và trình duyệt
+// Gửi thông báo đẩy hệ thống và trình duyệt (chỉ gắn với đúng userId sở hữu)
 export const triggerPushNotification = async (
   title: string,
   options: {
+    userId?: string;
     message: string;
     type: 'exam_published' | 'lesson_published' | 'exam_graded' | 'chat_message' | 'system' | 'error';
     targetTab?: string;
@@ -172,10 +225,12 @@ export const triggerPushNotification = async (
     score?: number;
   }
 ): Promise<PushNotificationItem> => {
-  const enabled = isNotificationsEnabled();
+  const ownerUserId = resolveEffectiveUserId(options.userId);
+  const enabled = isNotificationsEnabled(ownerUserId);
 
   const newNotification: PushNotificationItem = {
     id: `notif_${Date.now()}_${Math.random().toString(36).substr(2, 4)}`,
+    userId: ownerUserId || undefined,
     title,
     message: options.message,
     type: options.type,
@@ -190,7 +245,11 @@ export const triggerPushNotification = async (
     isMuted: !enabled,
   };
 
-  // 1. Chỉ phát âm thanh chuông báo khi cần gạt thông báo đang BẬT (ON)
+  if (!ownerUserId) {
+    return newNotification;
+  }
+
+  // 1. Chỉ phát âm thanh chuông báo khi cần gạt thông báo của tài khoản này đang BẬT (ON)
   if (enabled) {
     playNotificationChime(
       options.type === 'chat_message'
@@ -201,7 +260,8 @@ export const triggerPushNotification = async (
         ? 'published'
         : options.type === 'error'
         ? 'error'
-        : 'general'
+        : 'general',
+      ownerUserId
     );
   }
 
@@ -213,19 +273,19 @@ export const triggerPushNotification = async (
           body: options.message,
           icon: '/icon.svg',
           badge: '/icon.svg',
-          tag: newNotification.id,
+          tag: `${ownerUserId}_${newNotification.id}`,
         });
       }
-    } catch (e) {
+    } catch {
       // Fallback in iframe or unsupported browsers
     }
   }
 
-  // 3. Dispatch Custom Event để các component UI (Toast, Bell) phản hồi
+  // 3. Dispatch Custom Event để chỉ đúng tài khoản đang đăng nhập phản hồi
   try {
     const event = new CustomEvent('math_nbk_push_notification', { detail: newNotification });
     window.dispatchEvent(event);
-  } catch (e) {
+  } catch {
     // ignore
   }
 

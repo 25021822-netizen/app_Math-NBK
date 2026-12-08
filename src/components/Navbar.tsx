@@ -42,11 +42,15 @@ interface NavbarProps {
   currentTab: string;
   onSelectTab: (tab: string) => void;
   userRole: UserRole;
+  userId?: string;
   xp?: number;
   userName?: string;
   userAvatar?: string;
   onLogout?: () => void;
   notifications?: PushNotificationItem[];
+  onNotificationClick?: (notif: PushNotificationItem) => void;
+  onMarkAllNotificationsRead?: () => void;
+  onDeleteNotification?: (notifId: string) => void;
   onClearNotifications?: () => void;
   onRequestPushPermission?: () => void;
   unreadClassroomMessagesCount?: number;
@@ -58,11 +62,15 @@ export const Navbar: React.FC<NavbarProps> = ({
   currentTab,
   onSelectTab,
   userRole,
+  userId,
   xp = 0,
   userName = 'Người Dùng',
   userAvatar,
   onLogout,
   notifications = [],
+  onNotificationClick,
+  onMarkAllNotificationsRead,
+  onDeleteNotification,
   onClearNotifications,
   onRequestPushPermission,
   unreadClassroomMessagesCount = 0,
@@ -73,8 +81,13 @@ export const Navbar: React.FC<NavbarProps> = ({
   const [showNotifDropdown, setShowNotifDropdown] = useState<boolean>(false);
   const [showMobileMenu, setShowMobileMenu] = useState<boolean>(false);
   const [showGuideModal, setShowGuideModal] = useState<boolean>(false);
-  const [notificationsEnabled, setNotificationsEnabledState] = useState<boolean>(() => isNotificationsEnabled());
-  const [soundEnabled, setSoundEnabledState] = useState<boolean>(() => isNotificationSoundEnabled());
+  const [notificationsEnabled, setNotificationsEnabledState] = useState<boolean>(() => isNotificationsEnabled(userId));
+  const [soundEnabled, setSoundEnabledState] = useState<boolean>(() => isNotificationSoundEnabled(userId));
+
+  useEffect(() => {
+    setNotificationsEnabledState(isNotificationsEnabled(userId));
+    setSoundEnabledState(isNotificationSoundEnabled(userId));
+  }, [userId]);
 
   useEffect(() => {
     const handleToggle = (e: Event) => {
@@ -89,29 +102,36 @@ export const Navbar: React.FC<NavbarProps> = ({
         setSoundEnabledState(detail.enabled);
       }
     };
+    const handleUserChanged = () => {
+      setNotificationsEnabledState(isNotificationsEnabled(userId));
+      setSoundEnabledState(isNotificationSoundEnabled(userId));
+      setShowNotifDropdown(false);
+    };
     window.addEventListener('math_nbk_notifications_toggle', handleToggle);
     window.addEventListener('math_nbk_sound_toggle', handleSoundToggle);
+    window.addEventListener('math_nbk_notification_user_changed', handleUserChanged);
     return () => {
       window.removeEventListener('math_nbk_notifications_toggle', handleToggle);
       window.removeEventListener('math_nbk_sound_toggle', handleSoundToggle);
+      window.removeEventListener('math_nbk_notification_user_changed', handleUserChanged);
     };
-  }, []);
+  }, [userId]);
 
   const handleToggleNotifications = () => {
     const next = !notificationsEnabled;
     setNotificationsEnabledState(next);
-    setNotificationsEnabled(next);
+    setNotificationsEnabled(next, userId);
     if (next) {
-      playNotificationChime('general');
+      playNotificationChime('general', userId);
     }
   };
 
   const handleToggleSound = () => {
     const next = !soundEnabled;
     setSoundEnabledState(next);
-    setNotificationSoundEnabled(next);
+    setNotificationSoundEnabled(next, userId);
     if (next) {
-      playNotificationChime('general');
+      playNotificationChime('general', userId);
     }
   };
 
@@ -480,17 +500,29 @@ export const Navbar: React.FC<NavbarProps> = ({
                         {notificationsEnabled ? <BellRing size={15} /> : <BellOff size={15} />}
                       </div>
                       <span className="font-extrabold text-xs text-slate-900">
-                        Thông Báo ({notifications.length})
+                        Thông Báo Cá Nhân ({notifications.length})
                       </span>
                     </div>
-                    {notifications.length > 0 && onClearNotifications && (
-                      <button
-                        onClick={onClearNotifications}
-                        className="text-[10px] text-slate-400 hover:text-rose-600 font-bold transition-colors cursor-pointer"
-                      >
-                        Xóa tất cả
-                      </button>
-                    )}
+                    <div className="flex items-center gap-2.5">
+                      {unreadCount > 0 && onMarkAllNotificationsRead && (
+                        <button
+                          type="button"
+                          onClick={onMarkAllNotificationsRead}
+                          className="text-[10px] text-blue-600 hover:text-blue-700 font-bold transition-colors cursor-pointer"
+                        >
+                          Đọc tất cả
+                        </button>
+                      )}
+                      {notifications.length > 0 && onClearNotifications && (
+                        <button
+                          type="button"
+                          onClick={onClearNotifications}
+                          className="text-[10px] text-slate-400 hover:text-rose-600 font-bold transition-colors cursor-pointer"
+                        >
+                          Xóa tất cả
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   {/* CẦN GẠT ON / OFF THÔNG BÁO (THEO YÊU CẦU NGƯỜI DÙNG) */}
@@ -603,10 +635,16 @@ export const Navbar: React.FC<NavbarProps> = ({
                         <div
                           key={n.id}
                           onClick={() => {
-                            if (n.targetTab) onSelectTab(n.targetTab);
+                            if (onNotificationClick) {
+                              onNotificationClick(n);
+                            } else if (n.targetTab) {
+                              onSelectTab(n.targetTab);
+                            }
                             setShowNotifDropdown(false);
                           }}
-                          className={`p-3 rounded-2xl border transition-all cursor-pointer ${
+                          className={`group p-3 rounded-2xl border transition-all cursor-pointer ${
+                            n.isRead ? 'opacity-75' : 'ring-1 ring-blue-500/15'
+                          } ${
                             n.type === 'exam_published'
                               ? 'bg-amber-50/60 border-amber-200 hover:bg-amber-50'
                               : n.type === 'exam_graded'
@@ -615,14 +653,32 @@ export const Navbar: React.FC<NavbarProps> = ({
                           }`}
                         >
                           <div className="flex items-start justify-between gap-2">
-                            <h5 className="font-bold text-xs text-slate-900 flex items-center gap-1.5">
+                            <h5 className="font-bold text-xs text-slate-900 flex items-center gap-1.5 min-w-0">
+                              {!n.isRead && (
+                                <span className="w-2 h-2 rounded-full bg-blue-600 shrink-0" aria-label="Chưa đọc" />
+                              )}
                               {n.type === 'exam_published' && <FileCheck size={14} className="text-amber-600 shrink-0" />}
                               {n.type === 'exam_graded' && <CheckCircle2 size={14} className="text-emerald-600 shrink-0" />}
-                              <span>{n.title}</span>
+                              <span className="truncate">{n.title}</span>
                             </h5>
-                            <span className="text-[9px] text-slate-400 font-mono shrink-0">
-                              {new Date(n.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                            </span>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <span className="text-[9px] text-slate-400 font-mono">
+                                {new Date(n.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                              </span>
+                              {onDeleteNotification && (
+                                <button
+                                  type="button"
+                                  title="Xóa thông báo này"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onDeleteNotification(n.id);
+                                  }}
+                                  className="p-0.5 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
+                                >
+                                  <X size={12} />
+                                </button>
+                              )}
+                            </div>
                           </div>
                           <p className="text-[11px] text-slate-600 mt-1 line-clamp-2">{n.message}</p>
                         </div>

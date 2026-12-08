@@ -42,7 +42,12 @@
         "visibility": { "type": "string", "enum": ["public", "private"] },
         "rankingConfig": { "type": "object", "description": "Scoring weights per exam and per lesson for classroom ranking" },
         "bonusPointsByStudent": { "type": "object", "description": "Map of normalized studentId to bonus points awarded by teacher in the classroom" },
-        "bonusPointLogs": { "type": "array", "description": "Recent teacher bonus point award logs for the classroom" }
+        "bonusPointLogs": { "type": "array", "description": "Recent teacher bonus point award logs for the classroom" },
+        "chapterOrder": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Manual chapter ordering configured by teacher"
+        }
       },
       "required": ["id", "name", "code", "teacherId"]
     },
@@ -88,6 +93,7 @@
         "teacherName": { "type": "string" },
         "createdAt": { "type": "string" },
         "publishedAt": { "type": "string" },
+        "sortOrder": { "type": "number", "description": "Manual sort order of lesson within chapter configured by teacher" },
         "attachedExamIds": {
           "type": "array",
           "items": { "type": "string" }
@@ -229,6 +235,30 @@
         "autoApproval": { "type": "object" },
         "updatedAt": { "type": "string" }
       }
+    },
+    "UserNotification": {
+      "title": "UserNotification",
+      "description": "Independent per-user notification item stored and synced strictly per recipient userId",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 300 },
+        "message": { "type": "string", "maxLength": 1500 },
+        "type": {
+          "type": "string",
+          "enum": ["exam_published", "lesson_published", "exam_graded", "chat_message", "system", "error"]
+        },
+        "timestamp": { "type": "string" },
+        "isRead": { "type": "boolean" },
+        "targetTab": { "type": "string" },
+        "targetClassId": { "type": "string" },
+        "lessonId": { "type": "string" },
+        "examId": { "type": "string" },
+        "actionLabel": { "type": "string" },
+        "score": { "type": "number" }
+      },
+      "required": ["id", "userId", "title", "message", "type", "timestamp", "isRead"]
     }
   },
   "firestore": {
@@ -283,6 +313,10 @@
     "/system_settings/{settingId}": {
       "schema": { "$ref": "#/entities/SystemSettings" },
       "description": "System-wide platform and approval settings"
+    },
+    "/user_notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/UserNotification" },
+      "description": "Independent per-user notifications isolated by userId"
     }
   }
 }

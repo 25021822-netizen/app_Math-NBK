@@ -43,6 +43,20 @@ service cloud.firestore {
     match /system_settings/{settingId} {
       allow read, write: if true;
     }
+    match /user_notifications/{notificationId} {
+      allow read, delete: if true;
+      allow create, update: if request.resource.data.userId is string
+        && request.resource.data.userId.size() > 0
+        && request.resource.data.userId.size() <= 128
+        && request.resource.data.id is string
+        && request.resource.data.id.size() > 0
+        && request.resource.data.id.size() <= 128
+        && request.resource.data.title is string
+        && request.resource.data.title.size() <= 300
+        && request.resource.data.message is string
+        && request.resource.data.message.size() <= 1500
+        && request.resource.data.isRead is bool;
+    }
     match /test/{docId} {
       allow read: if true;
     }

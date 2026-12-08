@@ -313,18 +313,20 @@ export function extractAnswerKeysFromTable(fullText: string, forceTreatAsAnswerS
     if (!line || !nextLine) return false;
 
     // Dạng bảng ngang 2 dòng:
-    // Dòng 1: "Câu | 1 | 2 | 3 | 4" hoặc "1  2  3  4  5"
+    // Dòng 1: "Câu | 1 | 2 | 3 | 4" hoặc "Câu 1 | Câu 2 | Câu 3" hoặc "1. 2. 3."
     // Dòng 2: "Đáp án | A | B | C | D" hoặc "A  B  C  D  A"
     const numTokens = line
       .replace(/^(?:Câu|Bài|STT)\s*[:\|]?\s*/i, '')
       .split(/[\s\|\t,;]+/)
+      .map((t) => t.replace(/^(?:Câu|Bài)\s*/i, '').replace(/[\.\:\)]+$/, '').trim())
       .filter((t) => /^\d{1,2}$/.test(t))
       .map((t) => parseInt(t, 10));
 
     if (numTokens.length >= 2) {
       const nextTokens = nextLine
-        .replace(/^(?:Đáp\s*án|ĐA|Chọn|Kết\s*quả|KQ)\s*[:\|]?\s*/i, '')
+        .replace(/^(?:Đáp\s*án|Đ\.?\s*án|ĐA|Chọn|Kết\s*quả|KQ)\s*[:\|]?\s*/i, '')
         .split(/[\s\|\t,;]+/)
+        .map((t) => t.trim())
         .filter(Boolean);
 
       if (nextTokens.length >= numTokens.length) {
@@ -395,7 +397,7 @@ export function extractAnswerKeysFromTable(fullText: string, forceTreatAsAnswerS
     }
 
     // 1. Quét đáp án Đúng/Sai dạng tường minh: "Câu 1: a-Đ, b-S, c-Đ, d-S" hoặc "1. aĐ bS cĐ dS"
-    const tfExplicitRegex = /(?:Câu\s*)?(\d+)\s*[:\.\|\-\s]+((?:[a-d]\s*[:\.\-–—\)]*\s*(?:Đúng|Sai|True|False|[ĐS])\s*[,;\|\s]*){2,4})/gi;
+    const tfExplicitRegex = /(?:Câu\s*)?(\d+)\s*[:\.\|\-\)\s]+((?:[a-d]\s*[:\.\-–—\)]*\s*(?:Đúng|Sai|True|False|[ĐS])\s*[,;\|\s]*){2,4})/gi;
     let tfMatch;
     let matchedTfOnLine = false;
     while ((tfMatch = tfExplicitRegex.exec(line)) !== null) {
@@ -419,7 +421,7 @@ export function extractAnswerKeysFromTable(fullText: string, forceTreatAsAnswerS
     }
 
     // Dạng gọn 4 ký tự Đ/S: "1 | Đ | S | Đ | S" hoặc "Câu 1: Đ - S - Đ - Đ" hoặc "1. ĐSĐS"
-    const tfCompactRegex = /(?:Câu\s*)?(\d+)\s*[:\.\|\-\s]+([ĐSTF])\s*[-–,\|\s]*([ĐSTF])\s*[-–,\|\s]*([ĐSTF])\s*[-–,\|\s]*([ĐSTF])(?![a-zA-ZÀ-ỹ])/gi;
+    const tfCompactRegex = /(?:Câu\s*)?(\d+)\s*[:\.\|\-\)\s]+([ĐSTF])\s*[-–,\|\s]*([ĐSTF])\s*[-–,\|\s]*([ĐSTF])\s*[-–,\|\s]*([ĐSTF])(?![a-zA-ZÀ-ỹ])/gi;
     let tfCompactMatch;
     while ((tfCompactMatch = tfCompactRegex.exec(line)) !== null) {
       if (currentPart === 'p2' || currentPart === 'unknown') {
@@ -444,7 +446,7 @@ export function extractAnswerKeysFromTable(fullText: string, forceTreatAsAnswerS
     // Dạng Đúng/Sai xuống dòng:
     // "Câu 1:" hoặc "Câu 1." rồi các dòng sau là "a) Đúng" / "b) Sai" / "c) Đ" ...
     if (currentPart === 'p2' || activeTfQuestionNum !== null) {
-      const tfHeaderOnly = line.match(/^(?:Câu|Bài)\s*(\d+)\s*[:\.\-\|]?\s*$/i);
+      const tfHeaderOnly = line.match(/^(?:Câu|Bài)\s*(\d+)\s*[:\.\-\|\)]?\s*$/i);
       if (tfHeaderOnly) {
         flushActiveTf();
         activeTfQuestionNum = parseInt(tfHeaderOnly[1], 10);
@@ -459,9 +461,9 @@ export function extractAnswerKeysFromTable(fullText: string, forceTreatAsAnswerS
       }
     }
 
-    // 2. Quét đáp án Phần I MCQ: dạng "1.A 2.B", "1-A", "1 | A", "Câu 1: A", "Câu 1. Chọn B" hoặc "1A 2B 3C"
+    // 2. Quét đáp án Phần I MCQ: dạng "1.A 2.B", "1-A", "1 | A", "1) A", "1,A", "Câu 1: Đáp án A", "1A 2B 3C"
     if (currentPart === 'p1' || currentPart === 'unknown') {
-      const explicitChoiceMatch = line.match(/^(?:Câu|Bài)\s*(\d+)\s*[\.\:\-\|]*\s*(?:Đáp\s*án|Chọn|ĐA)?\s*[:\.]?\s*([A-D])\s*$/i);
+      const explicitChoiceMatch = line.match(/^(?:Câu|Bài)?\s*(\d+)\s*[\.\:\-\|\),;]*\s*(?:Đáp\s*án|Chọn|ĐA)?\s*[:\.\-\|\(\[]*\s*([A-D])[\)\]]?\s*$/i);
       if (explicitChoiceMatch) {
         const qNum = parseInt(explicitChoiceMatch[1], 10);
         const ans = explicitChoiceMatch[2].toUpperCase() as 'A' | 'B' | 'C' | 'D';
@@ -472,7 +474,7 @@ export function extractAnswerKeysFromTable(fullText: string, forceTreatAsAnswerS
         }
       }
 
-      const mcqRegex = /(?:Câu\s*)?(\d+)\s*[\.\s:\-\|]*\s*([A-D])(?![a-zA-Z0-9À-ỹ])/gi;
+      const mcqRegex = /(?:Câu\s*)?(\d+)\s*[\.\s:\-\|\),;]*\s*(?:Đáp\s*án\s*[:\.]?\s*)?([A-D])(?![a-zA-Z0-9À-ỹ])/gi;
       let mMatch;
       while ((mMatch = mcqRegex.exec(line)) !== null) {
         const qNum = parseInt(mMatch[1], 10);
@@ -486,7 +488,7 @@ export function extractAnswerKeysFromTable(fullText: string, forceTreatAsAnswerS
 
     // 3. Quét đáp án Phần III Trả lời ngắn: "Câu 1: 15", "Câu 1. Đáp số: -3,5" hoặc "1 | -3,5" hoặc "1. 2025" hoặc "-12/5"
     if (currentPart === 'p3' || currentPart === 'unknown') {
-      const shortRegex = /(?:Câu\s*)?(\d+)\s*[\.\s:\-\|]+(?:\s*(?:Đáp\s*(?:án|số)|KQ|ĐA)\s*[:\.\-\s]*)?\s*([-+]?\d+(?:[\.,\/]\d+)?)(?=\s|$|\||,|;)/gi;
+      const shortRegex = /(?:Câu\s*)?(\d+)\s*[\.\s:\-\|\)]+(?:\s*(?:Đáp\s*(?:án|số)|KQ|ĐA)\s*[:\.\-\s]*)?\s*([-+]?\d+(?:[\.,\/]\d+)?)(?=\s|$|\||,|;)/gi;
       let sMatch;
       while ((sMatch = shortRegex.exec(line)) !== null) {
         const qNum = parseInt(sMatch[1], 10);

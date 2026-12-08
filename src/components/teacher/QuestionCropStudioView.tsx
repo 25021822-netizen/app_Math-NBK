@@ -2846,11 +2846,25 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
 
                 {/* Tab 4: Tải lên file đáp án riêng */}
                 {answerKeySourceTab === 'upload_file' && (
-                  <div className="p-5 rounded-2xl border-2 border-dashed border-emerald-300 bg-emerald-50/40 text-center space-y-3">
+                  <div
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      const droppedFile = e.dataTransfer.files?.[0];
+                      if (droppedFile && !isScanningAnswerKeys) {
+                        void handleUploadAnswerKeyFile(droppedFile);
+                      }
+                    }}
+                    className="p-5 rounded-2xl border-2 border-dashed border-emerald-300 hover:border-emerald-500 bg-emerald-50/40 text-center space-y-3 transition-colors"
+                  >
                     <input
                       ref={answerKeyFileInputRef}
                       type="file"
-                      accept=".pdf,.docx,.doc,.txt,.tex,image/*,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/msword"
+                      accept=".pdf,.docx,.doc,.xlsx,.xls,.ods,.csv,.tsv,.txt,.tex,.rtf,.md,image/*,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/msword,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv"
                       className="hidden"
                       onChange={(e) => {
                         const f = e.target.files?.[0];
@@ -2865,10 +2879,10 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
                     </div>
                     <div className="space-y-1">
                       <p className="text-xs font-extrabold text-slate-800">
-                        Tải lên file Đáp án / Lời giải riêng (không giới hạn dung lượng)
+                        Tải lên hoặc kéo thả file Đáp án / Lời giải riêng (không giới hạn dung lượng)
                       </p>
                       <p className="text-[11px] text-slate-500">
-                        Hỗ trợ ảnh chụp bảng đáp án (.png, .jpg), file PDF, Word (.docx, .doc), hoặc file chữ (.txt, .tex).
+                        Hỗ trợ ảnh chụp bảng đáp án (.png, .jpg), file PDF, Word (.docx, .doc), Excel (.xlsx, .xls, .csv), hoặc file chữ (.txt, .tex).
                       </p>
                     </div>
                     <button

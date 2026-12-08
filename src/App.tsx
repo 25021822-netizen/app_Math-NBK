@@ -87,6 +87,14 @@ import {
   markClassExamAssigned,
   isClassExamRecentlyRemoved,
   isClassExamRecentlyAssigned,
+  getLocalUserNotifications,
+  saveLocalUserNotifications,
+  getDeletedUserNotificationIds,
+  markUserNotificationsDeletedLocally,
+  subscribeUserNotifications,
+  dbSaveUserNotification,
+  dbMarkUserNotificationsRead,
+  dbDeleteUserNotifications,
 } from './services/dbSyncService';
 import { Navbar } from './components/Navbar';
 const ExamEngineView = lazy(() =>
@@ -132,6 +140,7 @@ const AuthLoginView = lazy(() =>
 import {
   triggerPushNotification,
   requestNotificationPermission,
+  setNotificationActiveUser,
   PushNotificationItem,
 } from './utils/notificationService';
 import {
@@ -408,19 +417,21 @@ export default function App() {
     }).catch(console.error);
   }, []);
 
-  // Quản lý thông báo đẩy (Push Notifications)
-  const [notifications, setNotifications] = useState<PushNotificationItem[]>([
-    {
-      id: 'notif_welcome',
-      title: 'Chào mừng bạn đến với Toán Học LIKI',
-      message: 'Nền tảng học tập và luyện thi Toán THPT trực tuyến.',
-      type: 'system',
-      timestamp: new Date().toISOString(),
-      isRead: false,
-      targetTab: 'classroom',
-    },
-  ]);
+  // Quản lý thông báo đẩy độc lập theo từng tài khoản (Per-user Notifications)
+  const [notifications, setNotifications] = useState<PushNotificationItem[]>(() => {
+    if (initialSession.isAuth && initialSession.user.id) {
+      setNotificationActiveUser(initialSession.user.id);
+      return getLocalUserNotifications(initialSession.user.id);
+    }
+    setNotificationActiveUser(null);
+    return [];
+  });
+  const notificationsRef = useRef(notifications);
+  useEffect(() => {
+    notificationsRef.current = notifications;
+  }, [notifications]);
   const [floatingToasts, setFloatingToasts] = useState<PushNotificationItem[]>([]);
+  const toastTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const [externalClassJump, setExternalClassJump] = useState<{
     classId: string;
     tab?: 'curriculum' | 'chat';
@@ -429,19 +440,80 @@ export default function App() {
   } | null>(null);
   const deletedExamIdsRef = useRef<Set<string>>(new Set());
 
-  // Theo dõi thời điểm đọc tin nhắn của từng nhóm lớp để tính số tin chưa đọc (Unread badge)
+  // Theo dõi thời điểm đọc tin nhắn của từng nhóm lớp độc lập theo từng tài khoản
   const [lastReadChatMap, setLastReadChatMap] = useState<Record<string, number>>(() => {
+    if (!initialSession.isAuth || !initialSession.user.id) return {};
     try {
-      const raw = localStorage.getItem('math_nbk_last_read_chat');
+      const uid = initialSession.user.id.trim().toLowerCase();
+      const raw = localStorage.getItem(`math_nbk_last_read_chat_${uid}`);
       return raw ? JSON.parse(raw) : {};
     } catch {
       return {};
     }
   });
 
-  // Khi người dùng đang ở tab classroom, tự động đánh dấu đã đọc tất cả tin nhắn lớp của mình
+  // Khi chuyển tài khoản hoặc đăng xuất: nạp đúng hộp thông báo & trạng thái đọc tin nhắn của riêng người đó
   useEffect(() => {
-    if (currentTab === 'classroom' && isAuthenticated) {
+    const activeUid =
+      isAuthenticated && userProfile.id ? userProfile.id.trim().toLowerCase() : null;
+    setNotificationActiveUser(activeUid);
+    toastTimersRef.current.forEach((timer) => clearTimeout(timer));
+    toastTimersRef.current.clear();
+    setFloatingToasts([]);
+
+    if (!activeUid) {
+      setNotifications([]);
+      setLastReadChatMap({});
+      return;
+    }
+
+    try {
+      const rawChat = localStorage.getItem(`math_nbk_last_read_chat_${activeUid}`);
+      setLastReadChatMap(rawChat ? JSON.parse(rawChat) : {});
+    } catch {
+      setLastReadChatMap({});
+    }
+
+    const cached = getLocalUserNotifications(activeUid);
+    const welcomeFlagKey = `math_nbk_welcome_shown_${activeUid}`;
+    let hasShownWelcome = false;
+    try {
+      hasShownWelcome = Boolean(localStorage.getItem(welcomeFlagKey));
+    } catch {}
+
+    if (cached.length === 0 && !hasShownWelcome) {
+      const welcomeItem: PushNotificationItem = {
+        id: `notif_welcome_${activeUid}`,
+        userId: activeUid,
+        title: 'Chào mừng bạn đến với Toán Học LIKI',
+        message: 'Nền tảng học tập và luyện thi Toán THPT trực tuyến.',
+        type: 'system',
+        timestamp: new Date().toISOString(),
+        isRead: false,
+        targetTab: userProfile.role === 'admin' ? 'admin_dashboard' : 'classroom',
+      };
+      try {
+        localStorage.setItem(welcomeFlagKey, '1');
+      } catch {}
+      saveLocalUserNotifications(activeUid, [welcomeItem]);
+      setNotifications([welcomeItem]);
+      dbSaveUserNotification(activeUid, welcomeItem).catch(() => {});
+    } else {
+      setNotifications(cached);
+    }
+
+    const unsubscribeNotifs = subscribeUserNotifications(activeUid, (syncedItems) => {
+      setNotifications(syncedItems);
+    });
+    return () => {
+      unsubscribeNotifs();
+    };
+  }, [isAuthenticated, userProfile.id, userProfile.role]);
+
+  // Khi người dùng đang ở tab classroom, tự động đánh dấu đã đọc tất cả tin nhắn lớp của riêng mình
+  useEffect(() => {
+    if (currentTab === 'classroom' && isAuthenticated && userProfile.id) {
+      const activeUid = userProfile.id.trim().toLowerCase();
       const now = Date.now();
       setLastReadChatMap((prev) => {
         const next = { ...prev };
@@ -450,12 +522,12 @@ export default function App() {
           if (c.code) next[c.code] = now;
         });
         try {
-          localStorage.setItem('math_nbk_last_read_chat', JSON.stringify(next));
+          localStorage.setItem(`math_nbk_last_read_chat_${activeUid}`, JSON.stringify(next));
         } catch {}
         return next;
       });
     }
-  }, [currentTab, classrooms, isAuthenticated]);
+  }, [currentTab, classrooms, isAuthenticated, userProfile.id]);
 
   // Kiểm tra thời hạn phiên đăng nhập 24 giờ liên tục (tự động đăng xuất khi đủ 24h, kể cả khi mở tab/ngủ máy)
   useEffect(() => {
@@ -759,8 +831,6 @@ export default function App() {
     submissionsRef.current = submissions;
   }, [submissions]);
 
-  const toastTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
-
   const dismissFloatingToast = (toastId: string) => {
     const existingTimer = toastTimersRef.current.get(toastId);
     if (existingTimer) {
@@ -770,26 +840,44 @@ export default function App() {
     setFloatingToasts((prev) => prev.filter((t) => t.id !== toastId));
   };
 
-  // Lắng nghe sự kiện thông báo đẩy trong hệ thống (hiển thị dạng stack tối đa 3 thông báo nổi an toàn cho mobile)
+  // Lắng nghe sự kiện thông báo đẩy trong hệ thống (chỉ nhận thông báo thuộc đúng tài khoản đang đăng nhập)
   useEffect(() => {
     const handler = (e: Event) => {
       const customEvent = e as CustomEvent<PushNotificationItem>;
       const detail = customEvent.detail;
-      if (!detail) return;
+      if (!detail || !detail.id) return;
 
-      setNotifications((prev) => [detail, ...prev]);
+      const curUser = userProfileRef.current;
+      if (!isAuthenticatedRef.current || !curUser?.id) return;
+      const activeUid = curUser.id.trim().toLowerCase();
+      const detailUid = (detail.userId || '').trim().toLowerCase();
+      if (detailUid && detailUid !== activeUid) return;
 
-      if (!detail.isMuted) {
-        setFloatingToasts((prev) => [detail, ...prev.filter((t) => t.id !== detail.id)].slice(0, 3));
-        const existingTimer = toastTimersRef.current.get(detail.id);
+      if (getDeletedUserNotificationIds(activeUid).has(detail.id)) return;
+
+      const stamped: PushNotificationItem = {
+        ...detail,
+        userId: activeUid,
+      };
+
+      setNotifications((prev) => {
+        const next = [stamped, ...prev.filter((n) => n.id !== stamped.id)].slice(0, 60);
+        saveLocalUserNotifications(activeUid, next);
+        return next;
+      });
+      dbSaveUserNotification(activeUid, stamped).catch(() => {});
+
+      if (!stamped.isMuted) {
+        setFloatingToasts((prev) => [stamped, ...prev.filter((t) => t.id !== stamped.id)].slice(0, 3));
+        const existingTimer = toastTimersRef.current.get(stamped.id);
         if (existingTimer) clearTimeout(existingTimer);
         const duration =
-          detail.type === 'lesson_published' || detail.type === 'exam_published' ? 12000 : 7000;
+          stamped.type === 'lesson_published' || stamped.type === 'exam_published' ? 12000 : 7000;
         const timer = setTimeout(() => {
-          toastTimersRef.current.delete(detail.id);
-          setFloatingToasts((curr) => curr.filter((t) => t.id !== detail.id));
+          toastTimersRef.current.delete(stamped.id);
+          setFloatingToasts((curr) => curr.filter((t) => t.id !== stamped.id));
         }, duration);
-        toastTimersRef.current.set(detail.id, timer);
+        toastTimersRef.current.set(stamped.id, timer);
       }
     };
     window.addEventListener('math_nbk_push_notification', handler);
@@ -804,6 +892,7 @@ export default function App() {
   useEffect(() => {
     const RECENT_WINDOW_MS = 3 * 60 * 1000;
 
+    let lastPollingUserKey = '';
     let knownPendingIds = new Set<string>();
     let hasLoadedUsersOnce = false;
     let knownLessonIds = new Set<string>();
@@ -962,14 +1051,34 @@ export default function App() {
     };
 
     const unsubscribe = startDbPolling((remoteData) => {
+      const pollingUser = userProfileRef.current;
+      const currentPollingUserKey =
+        isAuthenticatedRef.current && pollingUser?.id
+          ? `${pollingUser.role}:${pollingUser.id.trim().toLowerCase()}`
+          : '';
+      if (currentPollingUserKey !== lastPollingUserKey) {
+        lastPollingUserKey = currentPollingUserKey;
+        knownPendingIds = new Set<string>();
+        hasLoadedUsersOnce = false;
+        knownLessonIds = new Set<string>();
+        hasLoadedLessonsOnce = false;
+        knownClassExamPairs = new Set<string>();
+        hasLoadedAssignmentsOnce = false;
+        knownChatMessageIds = new Set<string>();
+        isInitialMessageLoad = true;
+        knownBroadcastIds = new Set<string>();
+        hasLoadedBroadcastsOnce = false;
+      }
+
       if (remoteData.users && Array.isArray(remoteData.users)) {
         const freshPending = remoteData.users.filter((u) => u.status === 'pending_approval');
         const curUser = userProfileRef.current;
-        if (hasLoadedUsersOnce && isAuthenticatedRef.current && curUser?.role === 'admin') {
+        if (hasLoadedUsersOnce && isAuthenticatedRef.current && curUser?.role === 'admin' && curUser?.id) {
           const newArrivals = freshPending.filter((u) => !knownPendingIds.has(u.id));
           if (newArrivals.length > 0) {
             newArrivals.forEach((u) => {
               triggerPushNotification('Yêu Cầu Cấp Tài Khoản Mới', {
+                userId: curUser.id,
                 message: `Người dùng ${u.name} (${u.role === 'teacher' ? 'Giáo viên' : 'Học sinh'} - ID: ${u.id}) vừa gửi yêu cầu đăng ký. Vui lòng vào duyệt.`,
                 type: 'system',
                 targetTab: 'admin_dashboard',
@@ -1277,16 +1386,20 @@ export default function App() {
 
                 if (mentionsUser || textMentionsUser) {
                   triggerPushNotification(`${m.senderName} đã nhắc đến bạn trong ${className}`, {
+                    userId: curUser.id,
                     message: `"${contentText.slice(0, 120)}${contentText.length > 120 ? '...' : ''}"`,
                     type: 'chat_message',
                     targetTab: 'classroom',
+                    targetClassId: m.classId,
                   });
                 } else if (m.senderRole === 'teacher' && curUser.role === 'student') {
                   // Thông báo tin nhắn quan trọng từ giáo viên tới học sinh trong lớp
                   triggerPushNotification(`Giáo viên ${m.senderName} gửi tin nhắn trong ${className}`, {
+                    userId: curUser.id,
                     message: `"${m.content.slice(0, 120)}${m.content.length > 120 ? '...' : ''}"`,
                     type: 'chat_message',
                     targetTab: 'classroom',
+                    targetClassId: m.classId,
                   });
                 }
               }
@@ -1686,6 +1799,14 @@ export default function App() {
   const handleUpdateLessons = (updated: ClassroomLesson[]) => {
     setClassroomLessons(updated);
     dbSaveLessons(updated).catch(console.error);
+  };
+
+  // Cập nhật thứ tự bài học (chỉ gửi các bài học bị thay đổi sortOrder lên Server & Firestore)
+  const handleReorderLessons = async (changedLessons: ClassroomLesson[]) => {
+    if (!Array.isArray(changedLessons) || changedLessons.length === 0) return;
+    const changedMap = new Map(changedLessons.map((l) => [l.id, l]));
+    setClassroomLessons((prev) => prev.map((l) => changedMap.get(l.id) || l));
+    await dbSaveLessons(changedLessons).catch(console.error);
   };
 
   // Lưu 1 bài học (Thêm mới hoặc Sửa) đồng bộ ngay lên Firestore
@@ -2532,6 +2653,7 @@ export default function App() {
             onToggleReaction={handleToggleReaction}
             classroomLessons={classroomLessons}
             onUpdateLessons={handleUpdateLessons}
+            onReorderLessons={handleReorderLessons}
             onSaveLesson={handleSaveLesson}
             onDeleteLesson={handleDeleteLesson}
             onDisbandClassroom={handleDisbandClassroom}
@@ -2687,6 +2809,7 @@ export default function App() {
             onToggleReaction={handleToggleReaction}
             classroomLessons={classroomLessons}
             onUpdateLessons={handleUpdateLessons}
+            onReorderLessons={handleReorderLessons}
             onSaveLesson={handleSaveLesson}
             onDeleteLesson={handleDeleteLesson}
             onDisbandClassroom={handleDisbandClassroom}
@@ -2778,6 +2901,7 @@ export default function App() {
             onToggleReaction={handleToggleReaction}
             classroomLessons={classroomLessons}
             onUpdateLessons={handleUpdateLessons}
+            onReorderLessons={handleReorderLessons}
             onSaveLesson={handleSaveLesson}
             onDeleteLesson={handleDeleteLesson}
             onDisbandClassroom={handleDisbandClassroom}
@@ -2823,6 +2947,79 @@ export default function App() {
 
   const isExamMode = currentTab === 'exam';
 
+  const handleMarkNotificationRead = (notifId: string) => {
+    const activeUid = isAuthenticated && userProfile.id ? userProfile.id.trim().toLowerCase() : '';
+    if (!activeUid || !notifId) return;
+    const currentList = notificationsRef.current;
+    const next = currentList.map((n) => (n.id === notifId ? { ...n, isRead: true } : n));
+    setNotifications(next);
+    saveLocalUserNotifications(activeUid, next);
+    dbMarkUserNotificationsRead(activeUid, [notifId], next).catch(() => {});
+  };
+
+  const handleMarkAllNotificationsRead = () => {
+    const activeUid = isAuthenticated && userProfile.id ? userProfile.id.trim().toLowerCase() : '';
+    if (!activeUid) return;
+    const currentList = notificationsRef.current;
+    const next = currentList.map((n) => ({ ...n, isRead: true }));
+    setNotifications(next);
+    saveLocalUserNotifications(activeUid, next);
+    dbMarkUserNotificationsRead(activeUid, 'all', next).catch(() => {});
+  };
+
+  const handleDeleteNotification = (notifId: string) => {
+    const activeUid = isAuthenticated && userProfile.id ? userProfile.id.trim().toLowerCase() : '';
+    if (!activeUid || !notifId) return;
+    const currentList = notificationsRef.current;
+    markUserNotificationsDeletedLocally(activeUid, [notifId]);
+    const next = currentList.filter((n) => n.id !== notifId);
+    setNotifications(next);
+    saveLocalUserNotifications(activeUid, next);
+    dismissFloatingToast(notifId);
+    dbDeleteUserNotifications(activeUid, [notifId], currentList).catch(() => {});
+  };
+
+  const handleClearNotifications = () => {
+    const activeUid = isAuthenticated && userProfile.id ? userProfile.id.trim().toLowerCase() : '';
+    const currentList = notificationsRef.current;
+    setNotifications([]);
+    setFloatingToasts([]);
+    if (!activeUid) return;
+    dbDeleteUserNotifications(activeUid, 'all', currentList).catch(() => {});
+  };
+
+  const handleOpenNotificationTarget = (notif: PushNotificationItem) => {
+    handleMarkNotificationRead(notif.id);
+    if (notif.type === 'lesson_published' && notif.targetClassId) {
+      setExternalClassJump({
+        classId: notif.targetClassId,
+        tab: 'curriculum',
+        lessonId: notif.lessonId,
+        nonce: Date.now(),
+      });
+      setCurrentTab('classroom');
+    } else if (notif.type === 'exam_published' && notif.examId) {
+      setActiveExamId(notif.examId);
+      setCurrentTab(notif.targetTab || 'exam');
+    } else {
+      if (notif.targetClassId) {
+        setExternalClassJump({
+          classId: notif.targetClassId,
+          tab: notif.type === 'chat_message' ? 'chat' : 'curriculum',
+          lessonId: notif.lessonId,
+          nonce: Date.now(),
+        });
+      }
+      if (notif.targetTab) {
+        setCurrentTab(notif.targetTab);
+      }
+      if (notif.examId) {
+        setActiveExamId(notif.examId);
+      }
+    }
+    dismissFloatingToast(notif.id);
+  };
+
   return (
     <div className="min-h-screen bg-slate-100 flex flex-col font-sans text-slate-900">
       {/* Top Bar (ẨN HOÀN TOÀN KHI VÀO LÀM BÀI ĐỂ CHỈ HIỂN THỊ NỘI DUNG ĐỀ THI) */}
@@ -2836,13 +3033,17 @@ export default function App() {
             setCurrentTab(tab);
           }}
           userRole={userRole}
+          userId={userProfile.id}
           xp={userProfile.xp}
           userName={userProfile.name}
           userAvatar={userProfile.avatar}
           userSubject={userProfile.subject}
           onLogout={handleLogout}
           notifications={notifications}
-          onClearNotifications={() => setNotifications([])}
+          onNotificationClick={handleOpenNotificationTarget}
+          onMarkAllNotificationsRead={handleMarkAllNotificationsRead}
+          onDeleteNotification={handleDeleteNotification}
+          onClearNotifications={handleClearNotifications}
           onRequestPushPermission={requestNotificationPermission}
           unreadClassroomMessagesCount={unreadClassroomMessagesCount}
           adminBroadcastsCount={adminBroadcasts.length}
@@ -2894,34 +3095,7 @@ export default function App() {
         >
           {floatingToasts.map((toast) => {
             const handleToastAction = () => {
-              if (toast.type === 'lesson_published' && toast.targetClassId) {
-                setExternalClassJump({
-                  classId: toast.targetClassId,
-                  tab: 'curriculum',
-                  lessonId: toast.lessonId,
-                  nonce: Date.now(),
-                });
-                setCurrentTab('classroom');
-              } else if (toast.type === 'exam_published' && toast.examId) {
-                setActiveExamId(toast.examId);
-                setCurrentTab(toast.targetTab || 'exam');
-              } else {
-                if (toast.targetClassId) {
-                  setExternalClassJump({
-                    classId: toast.targetClassId,
-                    tab: toast.type === 'chat_message' ? 'chat' : 'curriculum',
-                    lessonId: toast.lessonId,
-                    nonce: Date.now(),
-                  });
-                }
-                if (toast.targetTab) {
-                  setCurrentTab(toast.targetTab);
-                }
-                if (toast.examId) {
-                  setActiveExamId(toast.examId);
-                }
-              }
-              dismissFloatingToast(toast.id);
+              handleOpenNotificationTarget(toast);
             };
 
             const isLesson = toast.type === 'lesson_published';

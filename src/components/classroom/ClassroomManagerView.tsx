@@ -121,6 +121,9 @@ import {
   Megaphone,
   Pin,
   ArrowLeft,
+  ArrowUp,
+  ArrowDown,
+  GripVertical,
   Trophy,
 } from 'lucide-react';
 
@@ -147,6 +150,7 @@ interface ClassroomManagerViewProps {
   friendIds?: string[];
   classroomLessons?: ClassroomLesson[];
   onUpdateLessons?: (updated: ClassroomLesson[]) => void;
+  onReorderLessons?: (changedLessons: ClassroomLesson[]) => Promise<void> | void;
   onSaveLesson?: (lesson: ClassroomLesson) => void;
   onDeleteLesson?: (lessonId: string) => void;
   currentUserEmail?: string;
@@ -198,6 +202,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
   friendIds = [],
   classroomLessons = [],
   onUpdateLessons,
+  onReorderLessons,
   onSaveLesson,
   onDeleteLesson,
   currentUserEmail,
@@ -282,17 +287,13 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
   const [showAddLessonModal, setShowAddLessonModal] = useState<boolean>(false);
   const [selectedLessonDetail, setSelectedLessonDetail] = useState<ClassroomLesson | null>(null);
   const [lessonActionSuccess, setLessonActionSuccess] = useState<string | null>(null);
-  const [lessonSortMode, setLessonSortMode] = useState<NameSortMode>(() =>
-    loadPersistedSortMode(SORT_STORAGE_KEYS.LESSONS)
-  );
+  const [draggingChapter, setDraggingChapter] = useState<string | null>(null);
+  const [dragOverChapter, setDragOverChapter] = useState<string | null>(null);
+  const [draggingLesson, setDraggingLesson] = useState<{ id: string; chapter: string } | null>(null);
+  const [dragOverLessonId, setDragOverLessonId] = useState<string | null>(null);
   const [studentSortMode, setStudentSortMode] = useState<NameSortMode>(() =>
     loadPersistedSortMode(SORT_STORAGE_KEYS.STUDENTS)
   );
-
-  const handleChangeLessonSortMode = (nextMode: NameSortMode) => {
-    setLessonSortMode(nextMode);
-    savePersistedSortMode(SORT_STORAGE_KEYS.LESSONS, nextMode);
-  };
 
   const handleChangeStudentSortMode = (nextMode: NameSortMode) => {
     setStudentSortMode(nextMode);
@@ -584,6 +585,33 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
     );
   }, [currentClass, isCurrentClassMember, localLessons, classroomLessons]);
 
+  // Dấu thời gian tạo bài học để làm thứ tự dự phòng cho bài học cũ chưa có sortOrder
+  const getLessonChronoTime = (lesson: ClassroomLesson): number => {
+    const raw = lesson.publishedAt || lesson.createdAt || '';
+    const parsed = Date.parse(raw);
+    if (Number.isFinite(parsed)) return parsed;
+    const match = /^les_(\d+)/.exec(lesson.id || '');
+    return match ? Number(match[1]) : 0;
+  };
+
+  const sortLessonsByManualOrder = (lessons: ClassroomLesson[]): ClassroomLesson[] => {
+    const chronoSorted = [...lessons].sort((a, b) => {
+      const timeDiff = getLessonChronoTime(a) - getLessonChronoTime(b);
+      return timeDiff !== 0 ? timeDiff : (a.id || '').localeCompare(b.id || '');
+    });
+    return chronoSorted
+      .map((les, chronoIdx) => ({
+        les,
+        order:
+          typeof les.sortOrder === 'number' && Number.isFinite(les.sortOrder)
+            ? les.sortOrder
+            : chronoIdx,
+        chronoIdx,
+      }))
+      .sort((a, b) => (a.order !== b.order ? a.order - b.order : a.chronoIdx - b.chronoIdx))
+      .map((x) => x.les);
+  };
+
   // Nhóm các bài học theo Chương học (Mục lục chuyên đề)
   const groupedLessons = useMemo(() => {
     return currentClassLessons.reduce((acc, lesson) => {
@@ -594,25 +622,111 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
     }, {} as Record<string, ClassroomLesson[]>);
   }, [currentClassLessons]);
 
-  // Danh sách các chương đang có sẵn trong lớp hiện tại
-  const existingClassChapters = useMemo(() => {
-    return Object.keys(groupedLessons);
-  }, [groupedLessons]);
-
-  // Áp dụng sắp xếp chương học và bài học theo tên khi người dùng chọn
+  // Sắp xếp chương học và từng bài học theo thứ tự thủ công do giáo viên thiết lập (dự phòng: theo thời gian tạo tăng dần, KHÔNG theo alphabet)
   const sortedGroupedLessonEntries = useMemo(() => {
-    const entries = Object.entries(groupedLessons);
-    if (lessonSortMode === 'default') {
-      return entries;
-    }
-    const order = lessonSortMode === 'name_asc' ? 'asc' : 'desc';
-    return entries
-      .map(([chapterTitle, lessons]) => [
+    const savedOrder = Array.isArray(currentClass?.chapterOrder) ? currentClass.chapterOrder : [];
+    const orderIndexMap = new Map<string, number>();
+    savedOrder.forEach((ch, idx) => {
+      if (ch && !orderIndexMap.has(ch)) orderIndexMap.set(ch, idx);
+    });
+
+    const entriesWithMeta = Object.entries(groupedLessons).map(([chapterTitle, lessons]) => {
+      const orderedLessons = sortLessonsByManualOrder(lessons);
+      const earliestTime = lessons.reduce((minT, l) => {
+        const t = getLessonChronoTime(l);
+        return t > 0 && (minT === 0 || t < minT) ? t : minT;
+      }, 0);
+      return {
         chapterTitle,
-        [...lessons].sort((a, b) => compareTitlesNatural(a.title, b.title, order)),
-      ] as [string, ClassroomLesson[]])
-      .sort(([chapA], [chapB]) => compareTitlesNatural(chapA, chapB, order));
-  }, [groupedLessons, lessonSortMode]);
+        orderedLessons,
+        manualIdx: orderIndexMap.has(chapterTitle) ? (orderIndexMap.get(chapterTitle) as number) : Number.MAX_SAFE_INTEGER,
+        earliestTime,
+      };
+    });
+
+    entriesWithMeta.sort((a, b) => {
+      if (a.manualIdx !== b.manualIdx) return a.manualIdx - b.manualIdx;
+      if (a.earliestTime !== b.earliestTime) return a.earliestTime - b.earliestTime;
+      return 0;
+    });
+
+    return entriesWithMeta.map(
+      (item) => [item.chapterTitle, item.orderedLessons] as [string, ClassroomLesson[]]
+    );
+  }, [groupedLessons, currentClass?.chapterOrder]);
+
+  // Danh sách các chương đang có sẵn trong lớp hiện tại (theo đúng thứ tự thủ công)
+  const existingClassChapters = useMemo(() => {
+    return sortedGroupedLessonEntries.map(([chapterTitle]) => chapterTitle);
+  }, [sortedGroupedLessonEntries]);
+
+  // Giáo viên sắp xếp thủ công thứ tự các chương học (↑↓ hoặc kéo thả)
+  const handleMoveChapter = (fromIdx: number, toIdx: number) => {
+    if (userRole !== 'teacher' || !currentClass) return;
+    const currentOrder = sortedGroupedLessonEntries.map(([ch]) => ch);
+    if (
+      fromIdx < 0 ||
+      toIdx < 0 ||
+      fromIdx >= currentOrder.length ||
+      toIdx >= currentOrder.length ||
+      fromIdx === toIdx
+    ) {
+      return;
+    }
+    const nextOrder = [...currentOrder];
+    const [moved] = nextOrder.splice(fromIdx, 1);
+    nextOrder.splice(toIdx, 0, moved);
+
+    const updatedClasses = classrooms.map((c) =>
+      c.id === currentClass.id ? { ...c, chapterOrder: nextOrder } : c
+    );
+    onUpdateClassrooms(updatedClasses);
+    setLessonActionSuccess(`Đã cập nhật thứ tự chương "${moved}"`);
+    setTimeout(() => setLessonActionSuccess(null), 2500);
+  };
+
+  // Giáo viên sắp xếp thủ công thứ tự bài học trong một chương (↑↓ hoặc kéo thả)
+  const handleMoveLesson = async (chapterTitle: string, fromIdx: number, toIdx: number) => {
+    if (userRole !== 'teacher' || !currentClass) return;
+    const targetEntry = sortedGroupedLessonEntries.find(([ch]) => ch === chapterTitle);
+    if (!targetEntry) return;
+    const chapterLessons = [...targetEntry[1]];
+    if (
+      fromIdx < 0 ||
+      toIdx < 0 ||
+      fromIdx >= chapterLessons.length ||
+      toIdx >= chapterLessons.length ||
+      fromIdx === toIdx
+    ) {
+      return;
+    }
+
+    const [movedLesson] = chapterLessons.splice(fromIdx, 1);
+    chapterLessons.splice(toIdx, 0, movedLesson);
+
+    const reorderedWithSort = chapterLessons.map((les, idx) => ({
+      ...les,
+      sortOrder: idx,
+    }));
+    const reorderedMap = new Map(reorderedWithSort.map((l) => [l.id, l]));
+
+    setLocalLessons((prev) => prev.map((l) => reorderedMap.get(l.id) || l));
+    if (selectedLessonDetail && reorderedMap.has(selectedLessonDetail.id)) {
+      setSelectedLessonDetail(reorderedMap.get(selectedLessonDetail.id) || null);
+    }
+
+    if (onReorderLessons) {
+      await onReorderLessons(reorderedWithSort);
+    } else if (onUpdateLessons) {
+      const mergedFull = (classroomLessons.length > 0 ? classroomLessons : localLessons).map(
+        (l) => reorderedMap.get(l.id) || l
+      );
+      onUpdateLessons(mergedFull);
+    }
+
+    setLessonActionSuccess(`Đã cập nhật thứ tự bài học "${movedLesson.title}"`);
+    setTimeout(() => setLessonActionSuccess(null), 2500);
+  };
 
   const openAddLessonModal = (presetChapter?: string) => {
     if (presetChapter) {
@@ -1453,10 +1567,19 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
         });
       }
 
+      const targetChapter = newLessonChapter.trim();
+      const existingInTargetChapter = groupedLessons[targetChapter] || [];
+      const maxSortInChapter = existingInTargetChapter.reduce((maxVal, les, idx) => {
+        const val =
+          typeof les.sortOrder === 'number' && Number.isFinite(les.sortOrder) ? les.sortOrder : idx;
+        return Math.max(maxVal, val);
+      }, -1);
+      const nextSortOrder = Math.max(existingInTargetChapter.length, maxSortInChapter + 1);
+
       const newLessonObj: ClassroomLesson = {
         id: newLessonId,
         classId: currentClass.id,
-        chapter: newLessonChapter.trim(),
+        chapter: targetChapter,
         title: newLessonTitle.trim(),
         description: newLessonDesc.trim() || 'Tài liệu lý thuyết và bài tập luyện tập.',
         theoryContent:
@@ -1472,6 +1595,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
         teacherName: currentUserName || 'Giáo viên bộ môn',
         createdAt: new Date().toISOString().split('T')[0],
         publishedAt: new Date().toISOString(),
+        sortOrder: nextSortOrder,
         exercisesCount:
           newLessonExercisesCount.trim() === ''
             ? 10
@@ -1486,6 +1610,18 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
       };
 
       setLocalLessons((prev) => [newLessonObj, ...prev]);
+
+      if (
+        Array.isArray(currentClass.chapterOrder) &&
+        !currentClass.chapterOrder.includes(targetChapter)
+      ) {
+        const updatedClasses = classrooms.map((c) =>
+          c.id === currentClass.id
+            ? { ...c, chapterOrder: [...(c.chapterOrder || []), targetChapter] }
+            : c
+        );
+        onUpdateClassrooms(updatedClasses);
+      }
 
       if (onSaveLesson) {
         await onSaveLesson(newLessonObj);
@@ -1662,11 +1798,24 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
       }
 
       const existingLesson = localLessons.find((l) => l.id === editingLessonId);
+      const nextChapter = editLessonChapter.trim();
+      const chapterChanged = existingLesson && (existingLesson.chapter || '') !== nextChapter;
+      let resolvedSortOrder = existingLesson?.sortOrder;
+      if (chapterChanged) {
+        const destLessons = (groupedLessons[nextChapter] || []).filter((l) => l.id !== editingLessonId);
+        const maxSortInDest = destLessons.reduce((maxVal, les, idx) => {
+          const val =
+            typeof les.sortOrder === 'number' && Number.isFinite(les.sortOrder) ? les.sortOrder : idx;
+          return Math.max(maxVal, val);
+        }, -1);
+        resolvedSortOrder = Math.max(destLessons.length, maxSortInDest + 1);
+      }
+
       const updatedLesson: ClassroomLesson = {
         ...(existingLesson || ({} as any)),
         id: editingLessonId,
         classId: existingLesson?.classId || currentClass?.id || '',
-        chapter: editLessonChapter.trim(),
+        chapter: nextChapter,
         title: editLessonTitle.trim(),
         description: editLessonDesc.trim(),
         theoryContent: editLessonTheory.trim(),
@@ -1674,6 +1823,9 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
         exercisesContent: editLessonPractice.trim(),
         content: editLessonTheory.trim(),
         updatedAt: new Date().toISOString().split('T')[0],
+        ...(typeof resolvedSortOrder === 'number' && Number.isFinite(resolvedSortOrder)
+          ? { sortOrder: resolvedSortOrder }
+          : {}),
         exercisesCount:
           editLessonExercisesCount.trim() === ''
             ? 10
@@ -1689,6 +1841,19 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
       setLocalLessons((prev) => prev.map((l) => (l.id === editingLessonId ? updatedLesson : l)));
       if (selectedLessonDetail?.id === editingLessonId) {
         setSelectedLessonDetail(updatedLesson);
+      }
+
+      if (
+        currentClass &&
+        Array.isArray(currentClass.chapterOrder) &&
+        !currentClass.chapterOrder.includes(nextChapter)
+      ) {
+        const updatedClasses = classrooms.map((c) =>
+          c.id === currentClass.id
+            ? { ...c, chapterOrder: [...(c.chapterOrder || []), nextChapter] }
+            : c
+        );
+        onUpdateClassrooms(updatedClasses);
       }
 
       if (onSaveLesson) {
@@ -3290,15 +3455,15 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                       <BookOpen size={16} className="text-blue-600" />
                       <span>Mục Lục Chương Trình & Chuyên Đề Toán THPT</span>
                     </h4>
+                    {userRole === 'teacher' && currentClassLessons.length > 0 && (
+                      <p className="text-[11px] text-blue-700/80 font-medium mt-0.5 flex items-center gap-1">
+                        <GripVertical size={12} className="text-blue-500 shrink-0" />
+                        <span>Kéo thả hoặc bấm nút ↑↓ để sắp xếp thứ tự chương và bài học</span>
+                      </p>
+                    )}
                   </div>
 
                   <div className="flex items-center gap-2 shrink-0 flex-wrap">
-                    <CompactSortButton
-                      mode={lessonSortMode}
-                      onChange={handleChangeLessonSortMode}
-                      titlePrefix="Sắp xếp bài học theo tên"
-                      className="border-blue-200"
-                    />
                     <button
                       type="button"
                       onClick={handleManualRefreshLessons}
@@ -3340,11 +3505,49 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                     {sortedGroupedLessonEntries.map(([chapterTitle, lessons], chIdx) => {
                       const isExpanded = expandedChapters.includes(chapterTitle);
                       const completedCount = lessons.filter((l) => l.completedStudentIds?.includes(currentUserId)).length;
+                      const canReorderChapters = userRole === 'teacher' && sortedGroupedLessonEntries.length > 1;
+                      const isChapterDragOver = dragOverChapter === chapterTitle && draggingChapter !== chapterTitle;
 
                       return (
                         <div
                           key={chapterTitle}
-                          className="rounded-2xl border border-slate-200 bg-white overflow-hidden shadow-2xs transition-all hover:border-blue-200"
+                          draggable={canReorderChapters && !draggingLesson}
+                          onDragStart={(e) => {
+                            if (!canReorderChapters || draggingLesson) return;
+                            setDraggingChapter(chapterTitle);
+                            e.dataTransfer.effectAllowed = 'move';
+                            e.dataTransfer.setData('text/plain', `chapter:${chapterTitle}`);
+                          }}
+                          onDragOver={(e) => {
+                            if (!canReorderChapters || draggingLesson || !draggingChapter || draggingChapter === chapterTitle) return;
+                            e.preventDefault();
+                            e.dataTransfer.dropEffect = 'move';
+                            if (dragOverChapter !== chapterTitle) setDragOverChapter(chapterTitle);
+                          }}
+                          onDragLeave={() => {
+                            if (dragOverChapter === chapterTitle) setDragOverChapter(null);
+                          }}
+                          onDrop={(e) => {
+                            if (!canReorderChapters || draggingLesson || !draggingChapter) return;
+                            e.preventDefault();
+                            const fromIdx = sortedGroupedLessonEntries.findIndex(([ch]) => ch === draggingChapter);
+                            if (fromIdx >= 0 && fromIdx !== chIdx) {
+                              handleMoveChapter(fromIdx, chIdx);
+                            }
+                            setDraggingChapter(null);
+                            setDragOverChapter(null);
+                          }}
+                          onDragEnd={() => {
+                            setDraggingChapter(null);
+                            setDragOverChapter(null);
+                          }}
+                          className={`rounded-2xl border bg-white overflow-hidden shadow-2xs transition-all ${
+                            isChapterDragOver
+                              ? 'border-blue-500 ring-2 ring-blue-400/50'
+                              : draggingChapter === chapterTitle
+                                ? 'opacity-60 border-blue-300'
+                                : 'border-slate-200 hover:border-blue-200'
+                          }`}
                         >
                           {/* Tiêu đề chương học - Nhấp để mở rộng / thu gọn các bài học */}
                           <div
@@ -3352,30 +3555,64 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                               isExpanded ? 'bg-blue-50/70 border-b border-blue-100' : 'hover:bg-slate-50/80'
                             }`}
                           >
-                            <button
-                              type="button"
-                              onClick={() => toggleChapter(chapterTitle)}
-                              className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
-                            >
-                              <span className="w-8 h-8 rounded-xl bg-blue-600 text-white font-black text-xs flex items-center justify-center shrink-0 shadow-2xs">
-                                {chIdx + 1}
-                              </span>
-                              <div className="min-w-0">
-                                <h5 className="font-extrabold text-sm text-slate-900 tracking-tight flex flex-wrap items-center gap-2 truncate">
-                                  <span>{chapterTitle}</span>
-                                  {userRole === 'student' && completedCount === lessons.length && lessons.length > 0 && (
-                                    <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">
-                                      Hoàn thành chương
-                                    </span>
-                                  )}
-                                </h5>
-                                <span className="text-[11px] text-slate-500 font-medium block mt-0.5">
-                                  {lessons.length} bài học {userRole === 'student' ? `(Đã học ${completedCount}/${lessons.length})` : ''} · Nhấp để {isExpanded ? 'thu gọn' : 'xem từng bài học'}
+                            <div className="flex items-center gap-2 min-w-0 flex-1">
+                              {canReorderChapters && (
+                                <span
+                                  className="text-slate-400 hover:text-blue-600 cursor-grab active:cursor-grabbing shrink-0 p-1 rounded-lg hover:bg-white/80"
+                                  title="Kéo thả để sắp xếp thứ tự chương học"
+                                >
+                                  <GripVertical size={16} />
                                 </span>
-                              </div>
-                            </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => toggleChapter(chapterTitle)}
+                                className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
+                              >
+                                <span className="w-8 h-8 rounded-xl bg-blue-600 text-white font-black text-xs flex items-center justify-center shrink-0 shadow-2xs">
+                                  {chIdx + 1}
+                                </span>
+                                <div className="min-w-0">
+                                  <h5 className="font-extrabold text-sm text-slate-900 tracking-tight flex flex-wrap items-center gap-2 truncate">
+                                    <span>{chapterTitle}</span>
+                                    {userRole === 'student' && completedCount === lessons.length && lessons.length > 0 && (
+                                      <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+                                        Hoàn thành chương
+                                      </span>
+                                    )}
+                                  </h5>
+                                  <span className="text-[11px] text-slate-500 font-medium block mt-0.5">
+                                    {lessons.length} bài học {userRole === 'student' ? `(Đã học ${completedCount}/${lessons.length})` : ''} · Nhấp để {isExpanded ? 'thu gọn' : 'xem từng bài học'}
+                                  </span>
+                                </div>
+                              </button>
+                            </div>
 
-                            <div className="flex items-center gap-2 shrink-0">
+                            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0" onClick={(e) => e.stopPropagation()}>
+                              {canReorderChapters && (
+                                <div className="flex items-center gap-0.5 bg-white border border-slate-200 rounded-xl p-0.5 shadow-2xs">
+                                  <button
+                                    type="button"
+                                    disabled={chIdx === 0}
+                                    onClick={() => handleMoveChapter(chIdx, chIdx - 1)}
+                                    className="w-6 h-6 rounded-lg flex items-center justify-center text-slate-600 hover:bg-blue-50 hover:text-blue-700 disabled:opacity-30 disabled:pointer-events-none transition-colors cursor-pointer"
+                                    title="Đưa chương lên trên"
+                                    aria-label="Đưa chương lên trên"
+                                  >
+                                    <ArrowUp size={13} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={chIdx === sortedGroupedLessonEntries.length - 1}
+                                    onClick={() => handleMoveChapter(chIdx, chIdx + 1)}
+                                    className="w-6 h-6 rounded-lg flex items-center justify-center text-slate-600 hover:bg-blue-50 hover:text-blue-700 disabled:opacity-30 disabled:pointer-events-none transition-colors cursor-pointer"
+                                    title="Đưa chương xuống dưới"
+                                    aria-label="Đưa chương xuống dưới"
+                                  >
+                                    <ArrowDown size={13} />
+                                  </button>
+                                </div>
+                              )}
                               {userRole === 'teacher' && (
                                 <button
                                   type="button"
@@ -3404,41 +3641,140 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                           {/* Danh sách từng bài học trong chương (chỉ hiện khi nhấn vào chương) */}
                           {isExpanded && (
                             <div className="p-3 sm:p-4 space-y-3 bg-slate-50/40 animate-in fade-in duration-150">
-                              {lessons.map((lesson) => {
+                              {lessons.map((lesson, lesIdx) => {
                                 const isCompleted = lesson.completedStudentIds?.includes(currentUserId);
                                 const hasLessonPdf = !!lesson.pdfAttachment || lesson.attachments?.some((a) => a.type === 'pdf');
                                 const hasPracticePdf = !!lesson.practicePdfAttachment;
                                 const hasLink = !!lesson.externalLink || lesson.attachments?.some((a) => a.type === 'link');
                                 const lessonAttachedExams = resolveLessonAttachedExams(lesson);
+                                const canReorderLessonsInChapter = userRole === 'teacher' && lessons.length > 1;
+                                const isLessonDragOver =
+                                  dragOverLessonId === lesson.id &&
+                                  draggingLesson?.chapter === chapterTitle &&
+                                  draggingLesson?.id !== lesson.id;
 
                                 return (
                                   <div
                                     key={lesson.id}
-                                    className="p-4 rounded-2xl border border-slate-200 bg-white hover:border-blue-300 transition-all shadow-2xs space-y-3"
+                                    draggable={canReorderLessonsInChapter}
+                                    onDragStart={(e) => {
+                                      if (!canReorderLessonsInChapter) return;
+                                      e.stopPropagation();
+                                      setDraggingChapter(null);
+                                      setDragOverChapter(null);
+                                      setDraggingLesson({ id: lesson.id, chapter: chapterTitle });
+                                      e.dataTransfer.effectAllowed = 'move';
+                                      e.dataTransfer.setData('text/plain', `lesson:${lesson.id}`);
+                                    }}
+                                    onDragOver={(e) => {
+                                      if (
+                                        !canReorderLessonsInChapter ||
+                                        !draggingLesson ||
+                                        draggingLesson.chapter !== chapterTitle ||
+                                        draggingLesson.id === lesson.id
+                                      ) {
+                                        return;
+                                      }
+                                      e.preventDefault();
+                                      e.stopPropagation();
+                                      e.dataTransfer.dropEffect = 'move';
+                                      if (dragOverLessonId !== lesson.id) setDragOverLessonId(lesson.id);
+                                    }}
+                                    onDragLeave={(e) => {
+                                      e.stopPropagation();
+                                      if (dragOverLessonId === lesson.id) setDragOverLessonId(null);
+                                    }}
+                                    onDrop={(e) => {
+                                      if (
+                                        !canReorderLessonsInChapter ||
+                                        !draggingLesson ||
+                                        draggingLesson.chapter !== chapterTitle
+                                      ) {
+                                        return;
+                                      }
+                                      e.preventDefault();
+                                      e.stopPropagation();
+                                      const fromIdx = lessons.findIndex((l) => l.id === draggingLesson.id);
+                                      if (fromIdx >= 0 && fromIdx !== lesIdx) {
+                                        void handleMoveLesson(chapterTitle, fromIdx, lesIdx);
+                                      }
+                                      setDraggingLesson(null);
+                                      setDragOverLessonId(null);
+                                    }}
+                                    onDragEnd={(e) => {
+                                      e.stopPropagation();
+                                      setDraggingLesson(null);
+                                      setDragOverLessonId(null);
+                                    }}
+                                    className={`p-4 rounded-2xl border bg-white transition-all shadow-2xs space-y-3 ${
+                                      isLessonDragOver
+                                        ? 'border-blue-500 ring-2 ring-blue-400/50'
+                                        : draggingLesson?.id === lesson.id
+                                          ? 'opacity-60 border-blue-300'
+                                          : 'border-slate-200 hover:border-blue-300'
+                                    }`}
                                   >
                                     <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
-                                      <div className="space-y-1">
-                                        <div className="flex items-center gap-2 flex-wrap">
-                                          <h6 className="font-extrabold text-sm text-slate-900">{lesson.title}</h6>
-                                          {isCompleted && (
-                                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold text-[10px]">
-                                              <CheckCircle size={11} />
-                                              <span>Đã học</span>
-                                            </span>
-                                          )}
-                                          {lesson.updatedAt && (
-                                            <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-500 font-medium text-[10px]">
-                                              Đã sửa: {lesson.updatedAt}
-                                            </span>
-                                          )}
+                                      <div className="flex items-start gap-2.5 min-w-0">
+                                        {canReorderLessonsInChapter && (
+                                          <span
+                                            className="mt-0.5 text-slate-400 hover:text-blue-600 cursor-grab active:cursor-grabbing shrink-0 p-1 rounded-lg hover:bg-slate-100"
+                                            title="Kéo thả để thay đổi thứ tự bài học"
+                                          >
+                                            <GripVertical size={15} />
+                                          </span>
+                                        )}
+                                        <span className="mt-0.5 w-6 h-6 rounded-lg bg-slate-100 border border-slate-200 text-slate-700 font-extrabold text-[11px] flex items-center justify-center shrink-0">
+                                          {lesIdx + 1}
+                                        </span>
+                                        <div className="space-y-1 min-w-0">
+                                          <div className="flex items-center gap-2 flex-wrap">
+                                            <h6 className="font-extrabold text-sm text-slate-900">{lesson.title}</h6>
+                                            {isCompleted && (
+                                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold text-[10px]">
+                                                <CheckCircle size={11} />
+                                                <span>Đã học</span>
+                                              </span>
+                                            )}
+                                            {lesson.updatedAt && (
+                                              <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-500 font-medium text-[10px]">
+                                                Đã sửa: {lesson.updatedAt}
+                                              </span>
+                                            )}
+                                          </div>
+                                          <p className="text-xs text-slate-600 line-clamp-2 leading-relaxed">
+                                            {renderTextWithLinks(lesson.description)}
+                                          </p>
                                         </div>
-                                        <p className="text-xs text-slate-600 line-clamp-2 leading-relaxed">
-                                          {renderTextWithLinks(lesson.description)}
-                                        </p>
                                       </div>
 
-                                      {/* Nút Xem bài, Sửa & Xóa bài học */}
-                                      <div className="flex items-center gap-1.5 shrink-0 self-end sm:self-auto">
+                                      {/* Nút Sắp xếp, Xem bài, Sửa & Xóa bài học */}
+                                      <div className="flex items-center gap-1.5 shrink-0 self-end sm:self-auto flex-wrap justify-end">
+                                        {canReorderLessonsInChapter && (
+                                          <div className="flex items-center gap-0.5 bg-slate-50 border border-slate-200 rounded-xl p-0.5">
+                                            <button
+                                              type="button"
+                                              disabled={lesIdx === 0}
+                                              onClick={() => void handleMoveLesson(chapterTitle, lesIdx, lesIdx - 1)}
+                                              className="w-6 h-6 rounded-lg flex items-center justify-center text-slate-600 hover:bg-white hover:text-blue-700 disabled:opacity-30 disabled:pointer-events-none transition-colors cursor-pointer"
+                                              title="Đưa bài học lên trên"
+                                              aria-label="Đưa bài học lên trên"
+                                            >
+                                              <ArrowUp size={13} />
+                                            </button>
+                                            <button
+                                              type="button"
+                                              disabled={lesIdx === lessons.length - 1}
+                                              onClick={() => void handleMoveLesson(chapterTitle, lesIdx, lesIdx + 1)}
+                                              className="w-6 h-6 rounded-lg flex items-center justify-center text-slate-600 hover:bg-white hover:text-blue-700 disabled:opacity-30 disabled:pointer-events-none transition-colors cursor-pointer"
+                                              title="Đưa bài học xuống dưới"
+                                              aria-label="Đưa bài học xuống dưới"
+                                            >
+                                              <ArrowDown size={13} />
+                                            </button>
+                                          </div>
+                                        )}
+
                                         <button
                                           type="button"
                                           onClick={() => {

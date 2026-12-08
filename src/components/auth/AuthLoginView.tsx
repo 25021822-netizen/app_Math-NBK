@@ -211,25 +211,7 @@ export const AuthLoginView: React.FC<AuthLoginViewProps> = ({
       // 2. Cập nhật vào state React ứng dụng sau khi hợp lệ (tuyệt đối không lưu plaintext password)
       onRegisterUser(registeredUser);
 
-      // 3. Kích hoạt thông báo đẩy tới Admin
-      try {
-        const event = new CustomEvent('math_nbk_push_notification', {
-          detail: {
-            id: `notif_${Date.now()}`,
-            title: isAutoApproved ? 'Tài Khoản Mới Đã Tự Động Kích Hoạt' : 'Yêu Cầu Cấp Tài Khoản Mới',
-            message: isAutoApproved
-              ? `Tài khoản ${registeredUser.name} (${regRole === 'teacher' ? 'Giáo viên' : 'Học sinh'} - ${registeredUser.email}) đã được hệ thống tự động phê duyệt và kích hoạt thành công.`
-              : `Người dùng ${registeredUser.name} (${regRole === 'teacher' ? 'Giáo viên' : 'Học sinh'} - ${registeredUser.email}) vừa gửi yêu cầu đăng ký. Vui lòng vào Trung tâm quản trị để duyệt.`,
-            type: 'system',
-            timestamp: new Date().toISOString(),
-            isRead: false,
-            targetTab: 'admin_dashboard',
-          },
-        });
-        window.dispatchEvent(event);
-      } catch {
-        // ignore
-      }
+      // Không phát sự kiện thông báo cục bộ khi chưa đăng nhập để tránh rò rỉ thông báo Admin sang phiên người dùng mới
 
       setPendingModalUser(registeredUser);
       setRegCustomId('');

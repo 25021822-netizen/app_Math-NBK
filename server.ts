@@ -156,11 +156,25 @@ async function callWithTransientRetry<T>(fn: () => Promise<T>, maxRetries = 1): 
 function buildInlinePartFromDataUrl(dataUrl: string) {
   if (!dataUrl || typeof dataUrl !== 'string') return null;
   let mimeType = 'image/jpeg';
-  const match = dataUrl.match(/^data:([^;]+);base64,/);
+  const match = dataUrl.match(/^data:([^;]+);base64,/i);
   if (match && match[1]) {
-    mimeType = match[1];
+    mimeType = match[1].trim().toLowerCase();
   }
-  const cleanBase64 = dataUrl.replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, '');
+  if (mimeType === 'image/jpg') {
+    mimeType = 'image/jpeg';
+  }
+  const allowedMimes = new Set([
+    'image/jpeg',
+    'image/png',
+    'image/webp',
+    'image/heic',
+    'image/heif',
+    'application/pdf',
+  ]);
+  if (!allowedMimes.has(mimeType)) {
+    return null;
+  }
+  const cleanBase64 = dataUrl.replace(/^data:[^;]+;base64,/i, '').replace(/\s+/g, '');
   if (!cleanBase64) return null;
   return {
     inlineData: {
@@ -1282,13 +1296,46 @@ app.post('/api/gemini/extract-answer-keys', async (req, res) => {
     try {
       const cleanWordB64 = wordBase64.replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, '');
       const wordBuffer = Buffer.from(cleanWordB64, 'base64');
-      const wordMod: any = await import('word-extractor');
-      const WordExtractorCtor = wordMod?.default || wordMod;
-      const extractor = new WordExtractorCtor();
-      const doc = await extractor.extract(wordBuffer);
-      const bodyText = (doc.getBody?.() || '').trim();
-      if (bodyText) {
-        combinedText = bodyText;
+      const prefix = wordBuffer.subarray(0, 512).toString('utf8').trimStart();
+
+      if (wordBuffer.length >= 2 && wordBuffer[0] === 0x50 && wordBuffer[1] === 0x4b) {
+        const mammothMod: any = await import('mammoth');
+        const resDocx = await (mammothMod.extractRawText || mammothMod.default?.extractRawText)({
+          buffer: wordBuffer,
+        });
+        if (resDocx?.value?.trim()) {
+          combinedText = resDocx.value.trim();
+        }
+      } else if (/^\{\\rtf/i.test(prefix)) {
+        const rawRtf = wordBuffer.toString('utf8');
+        combinedText = rawRtf
+          .replace(/\{\\(?:fonttbl|colortbl|stylesheet|info|pict|object|\*\\[^}]+)[\s\S]*?\}/gi, ' ')
+          .replace(/\\(?:par|line|row)\b\s?/gi, '\n')
+          .replace(/\\(?:tab|cell)\b\s?/gi, ' | ')
+          .replace(/\\[a-z]+-?\d*\s?/gi, '')
+          .replace(/[{}]/g, '')
+          .replace(/[ \t]+/g, ' ')
+          .trim();
+      } else if (/^(?:<!doctype|<html|<table|mime-version:)/i.test(prefix)) {
+        combinedText = wordBuffer
+          .toString('utf8')
+          .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+          .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+          .replace(/<\/(?:tr|p|div|li|h[1-6])>/gi, '\n')
+          .replace(/<\/(?:td|th)>/gi, ' | ')
+          .replace(/<[^>]+>/g, ' ')
+          .replace(/&nbsp;/gi, ' ')
+          .replace(/[ \t]+/g, ' ')
+          .trim();
+      } else {
+        const wordMod: any = await import('word-extractor');
+        const WordExtractorCtor = wordMod?.default || wordMod;
+        const extractor = new WordExtractorCtor();
+        const doc = await extractor.extract(wordBuffer);
+        const bodyText = (doc.getBody?.() || '').trim();
+        if (bodyText) {
+          combinedText = bodyText;
+        }
       }
     } catch (err: any) {
       console.warn('[AnswerKeys WordExtractor] Lỗi đọc text Word:', err?.message);
@@ -1434,7 +1481,13 @@ ${combinedText ? `\nVĂN BẢN ĐẦU VÀO:\n${combinedText.slice(0, 60000)}` : 
         }
 
         if (part === 'part_2_true_false') {
-          const tfArr = Array.isArray(entry?.tfAnswers) ? entry.tfAnswers.slice(0, 4).map(Boolean) : [];
+          const tfArr = Array.isArray(entry?.tfAnswers)
+            ? entry.tfAnswers.slice(0, 4).map((val: any) => {
+                if (typeof val === 'boolean') return val;
+                const s = String(val ?? '').trim().toLowerCase();
+                return s === 'true' || s === '1' || s === 'đ' || s === 'đúng' || s === 't';
+              })
+            : [];
           if (tfArr.length < 2) return null;
           while (tfArr.length < 4) tfArr.push(false);
           return {
@@ -1504,6 +1557,8 @@ interface ServerDatabase {
   deletedCheatLogIds?: string[];
   adminBroadcasts?: any[];
   deletedBroadcastIds?: string[];
+  userNotifications?: Record<string, any[]>;
+  deletedUserNotificationIds?: Record<string, string[]>;
   adminSettings?: {
     autoApproval?: {
       enabled: boolean;
@@ -1648,6 +1703,8 @@ function getCleanInitialDb(): ServerDatabase {
     deletedCheatLogIds: [],
     adminBroadcasts: [],
     deletedBroadcastIds: [],
+    userNotifications: {},
+    deletedUserNotificationIds: {},
     adminSettings: {
       autoApproval: {
         enabled: true,
@@ -1715,6 +1772,16 @@ function loadDatabase(): ServerDatabase {
     );
     parsed.adminBroadcasts = Array.isArray(parsed.adminBroadcasts) ? parsed.adminBroadcasts : [];
     parsed.deletedBroadcastIds = Array.isArray(parsed.deletedBroadcastIds) ? parsed.deletedBroadcastIds : [];
+    parsed.userNotifications =
+      parsed.userNotifications && typeof parsed.userNotifications === 'object' && !Array.isArray(parsed.userNotifications)
+        ? parsed.userNotifications
+        : {};
+    parsed.deletedUserNotificationIds =
+      parsed.deletedUserNotificationIds &&
+      typeof parsed.deletedUserNotificationIds === 'object' &&
+      !Array.isArray(parsed.deletedUserNotificationIds)
+        ? parsed.deletedUserNotificationIds
+        : {};
     // Cấu hình duyệt tự động mặc định nếu chưa có
     if (!parsed.adminSettings || !parsed.adminSettings.autoApproval) {
       parsed.adminSettings = {
@@ -3616,6 +3683,111 @@ app.post('/api/db/broadcasts/delete', (req, res) => {
   serverDb.version = (serverDb.version || 1) + 1;
   saveDatabase(serverDb);
   res.json({ success: true, version: serverDb.version });
+});
+
+// 11d-2. Hệ thống thông báo cá nhân độc lập theo từng userId
+const normalizeServerNotifUserId = (raw: unknown): string =>
+  typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+
+app.get('/api/db/notifications', async (req, res) => {
+  await withTimeout(bootHydrationPromise, 2500, undefined);
+  const uid = normalizeServerNotifUserId(req.query?.userId);
+  if (!uid) {
+    return res.status(400).json({ success: false, error: 'Thiếu userId!' });
+  }
+  const map = serverDb.userNotifications || {};
+  const deletedMap = serverDb.deletedUserNotificationIds || {};
+  const deletedSet = new Set(Array.isArray(deletedMap[uid]) ? deletedMap[uid] : []);
+  const items = (Array.isArray(map[uid]) ? map[uid] : [])
+    .filter((n: any) => n && n.id && !deletedSet.has(n.id))
+    .sort((a: any, b: any) => new Date(b.timestamp || 0).getTime() - new Date(a.timestamp || 0).getTime())
+    .slice(0, 60);
+  res.json({ success: true, data: items, deletedIds: Array.from(deletedSet) });
+});
+
+app.post('/api/db/notifications/save', (req, res) => {
+  const { userId, notification } = req.body || {};
+  const uid = normalizeServerNotifUserId(userId || notification?.userId);
+  if (!uid || !notification || !notification.id) {
+    return res.status(400).json({ success: false, error: 'Thiếu thông tin thông báo cá nhân!' });
+  }
+  if (!serverDb.userNotifications || typeof serverDb.userNotifications !== 'object') {
+    serverDb.userNotifications = {};
+  }
+  if (!serverDb.deletedUserNotificationIds || typeof serverDb.deletedUserNotificationIds !== 'object') {
+    serverDb.deletedUserNotificationIds = {};
+  }
+  const deletedList = Array.isArray(serverDb.deletedUserNotificationIds[uid])
+    ? serverDb.deletedUserNotificationIds[uid]
+    : [];
+  if (deletedList.includes(notification.id)) {
+    return res.json({ success: true, skippedDeleted: true });
+  }
+  const current = Array.isArray(serverDb.userNotifications[uid]) ? serverDb.userNotifications[uid] : [];
+  const sanitized = {
+    ...notification,
+    userId: uid,
+    title: String(notification.title || '').slice(0, 300),
+    message: String(notification.message || '').slice(0, 1500),
+    isRead: Boolean(notification.isRead),
+    timestamp: notification.timestamp || new Date().toISOString(),
+  };
+  const next = [sanitized, ...current.filter((item: any) => item && item.id !== sanitized.id)]
+    .sort((a: any, b: any) => new Date(b.timestamp || 0).getTime() - new Date(a.timestamp || 0).getTime())
+    .slice(0, 60);
+  serverDb.userNotifications[uid] = next;
+  saveDatabase(serverDb);
+  res.json({ success: true, data: sanitized });
+});
+
+app.post('/api/db/notifications/mark-read', (req, res) => {
+  const { userId, notificationIds } = req.body || {};
+  const uid = normalizeServerNotifUserId(userId);
+  if (!uid) {
+    return res.status(400).json({ success: false, error: 'Thiếu userId!' });
+  }
+  if (!serverDb.userNotifications || !Array.isArray(serverDb.userNotifications[uid])) {
+    return res.json({ success: true });
+  }
+  const markAll = notificationIds === 'all';
+  const idSet = new Set(Array.isArray(notificationIds) ? notificationIds : []);
+  serverDb.userNotifications[uid] = serverDb.userNotifications[uid].map((item: any) =>
+    item && (markAll || idSet.has(item.id)) ? { ...item, isRead: true } : item
+  );
+  saveDatabase(serverDb);
+  res.json({ success: true });
+});
+
+app.post('/api/db/notifications/delete', (req, res) => {
+  const { userId, notificationIds } = req.body || {};
+  const uid = normalizeServerNotifUserId(userId);
+  if (!uid) {
+    return res.status(400).json({ success: false, error: 'Thiếu userId!' });
+  }
+  if (!serverDb.userNotifications || typeof serverDb.userNotifications !== 'object') {
+    serverDb.userNotifications = {};
+  }
+  if (!serverDb.deletedUserNotificationIds || typeof serverDb.deletedUserNotificationIds !== 'object') {
+    serverDb.deletedUserNotificationIds = {};
+  }
+  const current = Array.isArray(serverDb.userNotifications[uid]) ? serverDb.userNotifications[uid] : [];
+  const deleteAll = notificationIds === 'all';
+  const targetIds = deleteAll
+    ? current.map((n: any) => n?.id).filter((id: unknown): id is string => typeof id === 'string')
+    : Array.isArray(notificationIds)
+    ? notificationIds.filter((id: unknown): id is string => typeof id === 'string')
+    : [];
+  const idSet = new Set(targetIds);
+  const deletedSet = new Set<string>(
+    Array.isArray(serverDb.deletedUserNotificationIds[uid]) ? serverDb.deletedUserNotificationIds[uid] : []
+  );
+  targetIds.forEach((id: string) => deletedSet.add(id));
+  serverDb.deletedUserNotificationIds[uid] = Array.from(deletedSet).slice(-400);
+  serverDb.userNotifications[uid] = deleteAll
+    ? []
+    : current.filter((item: any) => item && !idSet.has(item.id));
+  saveDatabase(serverDb);
+  res.json({ success: true });
 });
 
 // 11e. Ngân hàng câu hỏi tái sử dụng (Question Bank)

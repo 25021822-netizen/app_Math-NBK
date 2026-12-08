@@ -1,3 +1,5 @@
+import JSZip from 'jszip';
+import * as XLSX from 'xlsx';
 import { ExamPartType, Question, QuestionPart1MCQ, QuestionPart2TrueFalse, QuestionPart3ShortAnswer } from '../types/math';
 import { ExtractedAnswerKeys, extractAnswerKeysFromTable } from './latexExamParser';
 import type { CropDocumentData } from '../components/teacher/QuestionCropStudioView';
@@ -214,7 +216,7 @@ function readFileAsDataUrl(file: File): Promise<string> {
 async function ensureImageDataUrl(src: string): Promise<string> {
   const trimmed = (src || '').trim();
   if (!trimmed) return '';
-  if (/^data:image\/(png|jpeg|jpg|webp|gif|bmp);base64,/i.test(trimmed)) {
+  if (/^data:image\/(png|jpeg|webp);base64,/i.test(trimmed) && trimmed.length < 3_500_000) {
     return trimmed;
   }
 
@@ -245,9 +247,146 @@ async function ensureImageDataUrl(src: string): Promise<string> {
         resolve('');
       }
     };
-    img.onerror = () => resolve('');
+    img.onerror = () => {
+      if (/^data:image\/(png|jpeg|jpg|webp|heic|heif);base64,/i.test(trimmed)) {
+        resolve(trimmed.replace(/^data:image\/jpg;/i, 'data:image/jpeg;'));
+      } else {
+        resolve('');
+      }
+    };
     img.src = trimmed;
   });
+}
+
+async function normalizeImageFileToDataUrl(fileOrBlob: Blob): Promise<string> {
+  const objectUrl = URL.createObjectURL(fileOrBlob);
+  try {
+    const converted = await ensureImageDataUrl(objectUrl);
+    if (converted) return converted;
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+  if (fileOrBlob instanceof File) {
+    const raw = await readFileAsDataUrl(fileOrBlob);
+    return (await ensureImageDataUrl(raw)) || raw;
+  }
+  return '';
+}
+
+function decodeBufferTextSmart(buf: ArrayBuffer): string {
+  const bytes = new Uint8Array(buf);
+  if (bytes.length >= 2) {
+    if (bytes[0] === 0xff && bytes[1] === 0xfe) {
+      return new TextDecoder('utf-16le').decode(bytes.subarray(2)).replace(/^\uFEFF/, '');
+    }
+    if (bytes[0] === 0xfe && bytes[1] === 0xff) {
+      return new TextDecoder('utf-16be').decode(bytes.subarray(2)).replace(/^\uFEFF/, '');
+    }
+    if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+      return new TextDecoder('utf-8').decode(bytes.subarray(3));
+    }
+  }
+  // Heuristic UTF-16LE without BOM
+  let zeroOdds = 0;
+  const sampleLen = Math.min(bytes.length, 200);
+  for (let i = 1; i < sampleLen; i += 2) {
+    if (bytes[i] === 0) zeroOdds++;
+  }
+  if (sampleLen >= 10 && zeroOdds > sampleLen / 4) {
+    return new TextDecoder('utf-16le').decode(bytes).replace(/\u0000/g, '').replace(/^\uFEFF/, '');
+  }
+  return new TextDecoder('utf-8').decode(bytes).replace(/^\uFEFF/, '');
+}
+
+function stripHtmlToAnswerTableText(html: string): string {
+  if (!html) return '';
+  try {
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    const lines: string[] = [];
+    const tables = Array.from(doc.querySelectorAll('table'));
+    if (tables.length > 0) {
+      tables.forEach((tbl) => {
+        Array.from(tbl.querySelectorAll('tr')).forEach((tr) => {
+          const cells = Array.from(tr.querySelectorAll('th, td'))
+            .map((td) => (td.textContent || '').replace(/\s+/g, ' ').trim())
+            .filter(Boolean);
+          if (cells.length > 0) lines.push(cells.join(' | '));
+        });
+      });
+    }
+    const bodyText = (doc.body?.innerText || doc.body?.textContent || '').trim();
+    return [...lines, bodyText].filter(Boolean).join('\n').trim();
+  } catch {
+    return html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+  }
+}
+
+function stripRtfToPlainText(rtf: string): string {
+  if (!rtf) return '';
+  return rtf
+    .replace(/\{\\(?:fonttbl|colortbl|stylesheet|info|pict|object|\*\\[^}]+)[\s\S]*?\}/gi, ' ')
+    .replace(/\\'([0-9a-f]{2})/gi, (_, hex) => {
+      try {
+        return String.fromCharCode(parseInt(hex, 16));
+      } catch {
+        return ' ';
+      }
+    })
+    .replace(/\\u(-?\d+)\??/g, (_, code) => {
+      const n = parseInt(code, 10);
+      return String.fromCharCode(n < 0 ? n + 65536 : n);
+    })
+    .replace(/\\(?:par|line|row)\b\s?/gi, '\n')
+    .replace(/\\(?:tab|cell)\b\s?/gi, ' | ')
+    .replace(/\\[a-z]+-?\d*\s?/gi, '')
+    .replace(/[{}]/g, '')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+function extractSpreadsheetText(buf: ArrayBuffer): string {
+  const workbook = XLSX.read(buf, { type: 'array' });
+  const sheetBlocks: string[] = [];
+  for (const sheetName of workbook.SheetNames) {
+    const sheet = workbook.Sheets[sheetName];
+    if (!sheet) continue;
+    const rows = XLSX.utils.sheet_to_json<any[]>(sheet, { header: 1, defval: '' });
+    const rowLines = rows
+      .map((row) =>
+        (Array.isArray(row) ? row : [])
+          .map((cell) => String(cell ?? '').replace(/\s+/g, ' ').trim())
+          .filter((cell) => cell.length > 0)
+          .join(' | ')
+      )
+      .filter(Boolean);
+    if (rowLines.length > 0) {
+      sheetBlocks.push(
+        workbook.SheetNames.length > 1 ? `[Sheet: ${sheetName}]\n${rowLines.join('\n')}` : rowLines.join('\n')
+      );
+    }
+  }
+  return sheetBlocks.join('\n\n').trim();
+}
+
+async function extractImagesFromDocxZip(buf: ArrayBuffer, maxImages: number = 6): Promise<string[]> {
+  try {
+    const zip = await JSZip.loadAsync(buf);
+    const mediaEntries = Object.keys(zip.files)
+      .filter((name) => /^word\/media\/.+\.(png|jpe?g|webp|gif|bmp)$/i.test(name))
+      .sort();
+    const out: string[] = [];
+    for (const entryName of mediaEntries.slice(0, maxImages)) {
+      const fileObj = zip.file(entryName);
+      if (!fileObj) continue;
+      const blob = await fileObj.async('blob');
+      const dataUrl = await normalizeImageFileToDataUrl(blob);
+      if (dataUrl) out.push(dataUrl);
+    }
+    return out;
+  } catch {
+    return [];
+  }
 }
 
 async function getPdfJsInstance(): Promise<any> {
@@ -265,7 +404,8 @@ async function getPdfJsInstance(): Promise<any> {
 
 async function extractPdfAnswerPagesAndText(
   pdfInput: { rawFile?: File; fileUrl?: string; fileBase64?: string },
-  onProgress?: (msg: string) => void
+  onProgress?: (msg: string) => void,
+  mode: 'exam_document' | 'standalone_answer_file' = 'exam_document'
 ): Promise<{ candidateText: string; fullText: string; candidateImages: string[] }> {
   const pdfjs = await getPdfJsInstance();
   if (!pdfjs) {
@@ -326,18 +466,28 @@ async function extractPdfAnswerPagesAndText(
     for (let p = firstAnswerHeadingIdx + 1; p <= numPages; p++) {
       candidatePageNums.push(p);
     }
+    // Với file đáp án riêng, bảng đáp án nằm ngay từ trang chứa tiêu đề (slice đầu 6 trang từ tiêu đề)
+    if (candidatePageNums.length > 6) {
+      candidatePageNums =
+        mode === 'standalone_answer_file'
+          ? candidatePageNums.slice(0, 6)
+          : candidatePageNums.slice(-6);
+    }
+  } else if (numPages <= 6) {
+    for (let p = 1; p <= numPages; p++) {
+      candidatePageNums.push(p);
+    }
+  } else if (mode === 'standalone_answer_file') {
+    // Với file đáp án riêng dài > 6 trang không bắt được tiêu đề, lấy cả 3 trang đầu lẫn 3 trang cuối
+    candidatePageNums = [1, 2, 3, numPages - 2, numPages - 1, numPages];
   } else {
-    // Nếu không tìm thấy tiêu đề rõ ràng (do scan hoặc font lỗi), ưu tiên quét các trang cuối (hoặc tất cả nếu <= 6 trang)
-    const startPage = numPages <= 6 ? 1 : Math.max(1, numPages - 3);
+    const startPage = Math.max(1, numPages - 3);
     for (let p = startPage; p <= numPages; p++) {
       candidatePageNums.push(p);
     }
   }
 
-  // Giới hạn tối đa 6 trang cuối chứa đáp án để gửi AI Vision nhanh và chuẩn
-  if (candidatePageNums.length > 6) {
-    candidatePageNums = candidatePageNums.slice(-6);
-  }
+  candidatePageNums = Array.from(new Set(candidatePageNums.filter((p) => p >= 1 && p <= numPages)));
 
   const candidateImages: string[] = [];
   for (const pNum of candidatePageNums) {
@@ -360,6 +510,46 @@ async function extractPdfAnswerPagesAndText(
   return { candidateText, fullText, candidateImages };
 }
 
+async function runAiWithLocalFallback(
+  aiPayload: {
+    rawText?: string;
+    imagesBase64?: string[];
+    pdfBase64?: string;
+    wordBase64?: string;
+    questions?: Question[];
+  },
+  localFallbackText: string,
+  forceTreatAsAnswerSection: boolean
+): Promise<AnswerKeyExtractionResult> {
+  try {
+    const aiRes = await extractAnswerKeysWithAi(aiPayload);
+    if (aiRes.entries.length > 0) {
+      return aiRes;
+    }
+    if (localFallbackText.trim()) {
+      const localRes = parseAnswerKeysLocally(localFallbackText, forceTreatAsAnswerSection);
+      if (localRes.entries.length > 0) {
+        return {
+          ...localRes,
+          detectedFormatNote: 'Đã đọc bằng bộ phân tích bảng đáp án nội bộ.',
+        };
+      }
+    }
+    return aiRes;
+  } catch (aiErr: any) {
+    if (localFallbackText.trim()) {
+      const localRes = parseAnswerKeysLocally(localFallbackText, forceTreatAsAnswerSection);
+      if (localRes.entries.length > 0) {
+        return {
+          ...localRes,
+          detectedFormatNote: `Đã đọc bằng bộ phân tích nội bộ (${aiErr?.message || 'AI tạm bận'}).`,
+        };
+      }
+    }
+    throw aiErr;
+  }
+}
+
 /**
  * Quét bảng đáp án từ chính tài liệu đang mở trên Bàn Cắt.
  */
@@ -369,31 +559,37 @@ export async function extractAnswerKeysFromLoadedDocument(
   onProgress?: (msg: string) => void
 ): Promise<AnswerKeyExtractionResult> {
   if (documentData.isPdf && (documentData.rawFile || documentData.fileUrl || documentData.fileBase64)) {
-    const { candidateText, fullText, candidateImages } = await extractPdfAnswerPagesAndText(
-      {
-        rawFile: documentData.rawFile,
-        fileUrl: documentData.fileUrl,
-        fileBase64: documentData.fileBase64,
-      },
-      onProgress
-    );
-
-    onProgress?.('AI đang đọc bảng đáp án từ các trang vừa quét...');
     try {
-      return await extractAnswerKeysWithAi({
-        rawText: candidateText || fullText,
-        imagesBase64: candidateImages,
-        questions,
-      });
-    } catch (aiErr: any) {
-      const localFallback = parseAnswerKeysLocally(fullText, false);
-      if (localFallback.entries.length > 0) {
-        return {
-          ...localFallback,
-          detectedFormatNote: `Đã đọc bằng bộ phân tích văn bản nội bộ (${aiErr?.message || 'AI tạm bận'}).`,
-        };
+      const { candidateText, fullText, candidateImages } = await extractPdfAnswerPagesAndText(
+        {
+          rawFile: documentData.rawFile,
+          fileUrl: documentData.fileUrl,
+          fileBase64: documentData.fileBase64,
+        },
+        onProgress,
+        'exam_document'
+      );
+
+      onProgress?.('AI đang đọc bảng đáp án từ các trang vừa quét...');
+      return await runAiWithLocalFallback(
+        {
+          rawText: candidateText || fullText,
+          imagesBase64: candidateImages,
+          questions,
+        },
+        fullText,
+        false
+      );
+    } catch (pdfErr) {
+      if (documentData.fileBase64) {
+        onProgress?.('Đang gửi tệp PDF lên máy chủ để đọc bảng đáp án...');
+        return await extractAnswerKeysWithAi({
+          pdfBase64: documentData.fileBase64,
+          rawText: documentData.extractedText || '',
+          questions,
+        });
       }
-      throw aiErr;
+      throw pdfErr;
     }
   }
 
@@ -414,24 +610,15 @@ export async function extractAnswerKeysFromLoadedDocument(
 
     if (wordText || answerImgs.length > 0) {
       onProgress?.('AI đang nhận diện bảng đáp án từ tài liệu Word...');
-      try {
-        return await extractAnswerKeysWithAi({
+      return await runAiWithLocalFallback(
+        {
           rawText: wordText,
           imagesBase64: answerImgs,
           questions,
-        });
-      } catch (aiErr: any) {
-        if (wordText) {
-          const localFallback = parseAnswerKeysLocally(wordText, false);
-          if (localFallback.entries.length > 0) {
-            return {
-              ...localFallback,
-              detectedFormatNote: `Đã đọc bằng bộ phân tích nội bộ (${aiErr?.message || 'AI tạm bận'}).`,
-            };
-          }
-        }
-        throw aiErr;
-      }
+        },
+        wordText,
+        false
+      );
     }
   }
 
@@ -453,15 +640,19 @@ export async function extractAnswerKeysFromLoadedDocument(
   }
 
   onProgress?.('AI đang nhận diện đáp án từ hình ảnh tài liệu...');
-  return await extractAnswerKeysWithAi({
+  return await runAiWithLocalFallback(
+    {
+      rawText,
+      imagesBase64: images,
+      questions,
+    },
     rawText,
-    imagesBase64: images,
-    questions,
-  });
+    false
+  );
 }
 
 /**
- * Nhận diện bảng đáp án từ một file đáp án riêng biệt (PDF, Word, Ảnh, TXT/TEX) không giới hạn dung lượng.
+ * Nhận diện bảng đáp án từ một file đáp án riêng biệt (PDF, Word, Excel, Ảnh, TXT/TEX/CSV) không giới hạn dung lượng.
  */
 export async function extractAnswerKeysFromUploadedFile(
   file: File,
@@ -470,9 +661,15 @@ export async function extractAnswerKeysFromUploadedFile(
 ): Promise<AnswerKeyExtractionResult> {
   const lowerName = file.name.toLowerCase();
 
-  if (file.type.startsWith('image/') || /\.(png|jpe?g|webp|bmp|gif)$/i.test(lowerName)) {
-    onProgress?.('Đang đọc ảnh bảng đáp án...');
-    const dataUrl = await readFileAsDataUrl(file);
+  if (
+    file.type.startsWith('image/') ||
+    /\.(png|jpe?g|webp|bmp|gif|jfif|heic|heif)$/i.test(lowerName)
+  ) {
+    onProgress?.('Đang đọc và chuẩn hóa ảnh bảng đáp án...');
+    const dataUrl = await normalizeImageFileToDataUrl(file);
+    if (!dataUrl) {
+      throw new Error('Không thể đọc dữ liệu ảnh bảng đáp án này. Vui lòng thử ảnh PNG/JPG khác.');
+    }
     onProgress?.('AI Vision đang nhận diện bảng đáp án từ ảnh...');
     return await extractAnswerKeysWithAi({
       imagesBase64: [dataUrl],
@@ -480,51 +677,116 @@ export async function extractAnswerKeysFromUploadedFile(
     });
   }
 
-  if (file.type === 'application/pdf' || lowerName.endsWith('.pdf')) {
-    const { candidateText, fullText, candidateImages } = await extractPdfAnswerPagesAndText(
-      { rawFile: file },
-      onProgress
-    );
-    onProgress?.('AI đang trích xuất đáp án từ tệp PDF...');
+  const fileBuf = await file.arrayBuffer();
+  const headerBytes = new Uint8Array(fileBuf.slice(0, 16));
+  const isPdfMagic =
+    headerBytes.length >= 4 &&
+    headerBytes[0] === 0x25 &&
+    headerBytes[1] === 0x50 &&
+    headerBytes[2] === 0x44 &&
+    headerBytes[3] === 0x46; // %PDF
+  const isZipMagic =
+    headerBytes.length >= 2 && headerBytes[0] === 0x50 && headerBytes[1] === 0x4b; // PK
+
+  if (file.type === 'application/pdf' || lowerName.endsWith('.pdf') || isPdfMagic) {
     try {
-      return await extractAnswerKeysWithAi({
-        rawText: candidateText || fullText,
-        imagesBase64: candidateImages,
-        questions,
-      });
-    } catch (aiErr: any) {
-      const localFallback = parseAnswerKeysLocally(fullText, true);
-      if (localFallback.entries.length > 0) {
-        return localFallback;
+      const { candidateText, fullText, candidateImages } = await extractPdfAnswerPagesAndText(
+        { rawFile: file },
+        onProgress,
+        'standalone_answer_file'
+      );
+      if (candidateText.trim() || fullText.trim() || candidateImages.length > 0) {
+        onProgress?.('AI đang trích xuất đáp án từ tệp PDF...');
+        return await runAiWithLocalFallback(
+          {
+            rawText: candidateText || fullText,
+            imagesBase64: candidateImages,
+            questions,
+          },
+          fullText || candidateText,
+          true
+        );
       }
-      throw aiErr;
+    } catch (pdfJsErr) {
+      console.warn('[AnswerKeys PDFJS] Fallback sang gửi PDF trực tiếp lên server:', pdfJsErr);
     }
+
+    onProgress?.('Đang gửi trực tiếp tệp PDF lên máy chủ AI để đọc đáp án...');
+    const pdfDataUrl = await readFileAsDataUrl(file);
+    return await extractAnswerKeysWithAi({
+      pdfBase64: pdfDataUrl,
+      questions,
+    });
   }
 
-  if (lowerName.endsWith('.docx')) {
-    onProgress?.('Đang trích xuất nội dung từ tệp Word (.docx)...');
-    const buf = await file.arrayBuffer();
-    const { extractWordTextFromDocx } = await import('./wordExamUtils');
-    const text = await extractWordTextFromDocx(buf);
-    if (!text.trim()) {
-      throw new Error('Không đọc được văn bản trong file Word này (có thể file chỉ chứa ảnh scan).');
+  if (/\.(xlsx|xls|ods)$/i.test(lowerName)) {
+    onProgress?.('Đang đọc bảng tính Excel chứa đáp án...');
+    const sheetText = extractSpreadsheetText(fileBuf);
+    if (!sheetText) {
+      throw new Error('Tệp Excel đang trống hoặc không có dữ liệu bảng đáp án.');
     }
-    onProgress?.('AI đang bóc tách bảng đáp án từ file Word...');
-    try {
-      return await extractAnswerKeysWithAi({
-        rawText: text,
+    onProgress?.('AI đang trích xuất đáp án từ bảng Excel...');
+    return await runAiWithLocalFallback(
+      {
+        rawText: sheetText,
         questions,
-      });
-    } catch (aiErr: any) {
-      const localFallback = parseAnswerKeysLocally(text, true);
-      if (localFallback.entries.length > 0) {
-        return localFallback;
+      },
+      sheetText,
+      true
+    );
+  }
+
+  if (lowerName.endsWith('.docx') || (lowerName.endsWith('.doc') && isZipMagic)) {
+    onProgress?.('Đang trích xuất nội dung & hình ảnh từ tệp Word (.docx)...');
+    const { extractWordTextFromDocx, renderWordDocxToPageImages } = await import('./wordExamUtils');
+    const text = await extractWordTextFromDocx(fileBuf);
+    let images = await extractImagesFromDocxZip(fileBuf, 6);
+
+    if (!text.trim() && images.length === 0) {
+      onProgress?.('Đang kết xuất trang Word thành hình ảnh để nhận diện...');
+      try {
+        const rendered = await renderWordDocxToPageImages(fileBuf);
+        images = rendered.pageDataUrls.slice(0, 6);
+      } catch (renderErr) {
+        console.warn('[AnswerKeys DOCX Render] Lỗi kết xuất trang Word:', renderErr);
       }
-      throw aiErr;
     }
+
+    if (!text.trim() && images.length === 0) {
+      throw new Error('Tệp Word (.docx) không có nội dung văn bản hay hình ảnh bảng đáp án.');
+    }
+
+    onProgress?.('AI đang bóc tách bảng đáp án từ file Word...');
+    return await runAiWithLocalFallback(
+      {
+        rawText: text,
+        imagesBase64: images,
+        questions,
+      },
+      text,
+      true
+    );
   }
 
   if (lowerName.endsWith('.doc')) {
+    const rawPreview = decodeBufferTextSmart(fileBuf.slice(0, Math.min(fileBuf.byteLength, 2048))).trimStart();
+    if (/^\{\\rtf/i.test(rawPreview)) {
+      onProgress?.('Đang đọc tệp Word định dạng RTF...');
+      const rtfText = stripRtfToPlainText(decodeBufferTextSmart(fileBuf));
+      if (!rtfText) {
+        throw new Error('Tệp RTF đáp án đang trống.');
+      }
+      return await runAiWithLocalFallback({ rawText: rtfText, questions }, rtfText, true);
+    }
+    if (/^(?:<!doctype|<html|<table|mime-version:)/i.test(rawPreview)) {
+      onProgress?.('Đang đọc bảng đáp án từ tệp Word HTML...');
+      const htmlText = stripHtmlToAnswerTableText(decodeBufferTextSmart(fileBuf));
+      if (!htmlText) {
+        throw new Error('Không tìm thấy nội dung bảng đáp án trong tệp này.');
+      }
+      return await runAiWithLocalFallback({ rawText: htmlText, questions }, htmlText, true);
+    }
+
     onProgress?.('Đang gửi tệp Word (.doc) lên máy chủ để đọc đáp án...');
     const dataUrl = await readFileAsDataUrl(file);
     return await extractAnswerKeysWithAi({
@@ -533,25 +795,41 @@ export async function extractAnswerKeysFromUploadedFile(
     });
   }
 
-  // TXT / TEX / CSV
+  if (lowerName.endsWith('.csv') || lowerName.endsWith('.tsv')) {
+    onProgress?.('Đang đọc tệp CSV/TSV đáp án...');
+    let csvText = '';
+    try {
+      csvText = extractSpreadsheetText(fileBuf);
+    } catch {
+      csvText = decodeBufferTextSmart(fileBuf);
+    }
+    if (!csvText.trim()) {
+      throw new Error('Tệp CSV đáp án đang trống.');
+    }
+    onProgress?.('AI đang trích xuất đáp án từ tệp CSV...');
+    return await runAiWithLocalFallback({ rawText: csvText, questions }, csvText, true);
+  }
+
+  // TXT / TEX / RTF / MD
   onProgress?.('Đang đọc văn bản từ tệp đáp án...');
-  const plainText = await file.text();
+  let plainText = decodeBufferTextSmart(fileBuf);
+  if (/^\{\\rtf/i.test(plainText.trimStart())) {
+    plainText = stripRtfToPlainText(plainText);
+  } else if (/^(?:<!doctype|<html|<table)/i.test(plainText.trimStart())) {
+    plainText = stripHtmlToAnswerTableText(plainText);
+  }
   if (!plainText.trim()) {
     throw new Error('Tệp văn bản đáp án đang trống.');
   }
   onProgress?.('AI đang trích xuất đáp án từ văn bản...');
-  try {
-    return await extractAnswerKeysWithAi({
+  return await runAiWithLocalFallback(
+    {
       rawText: plainText,
       questions,
-    });
-  } catch (aiErr: any) {
-    const localFallback = parseAnswerKeysLocally(plainText, true);
-    if (localFallback.entries.length > 0) {
-      return localFallback;
-    }
-    throw aiErr;
-  }
+    },
+    plainText,
+    true
+  );
 }
 
 /**
