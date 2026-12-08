@@ -1617,6 +1617,15 @@ function sanitizeLessonForFirestore(lesson: ClassroomLesson): any {
       return att;
     });
   }
+  if (Array.isArray(cleaned.attachedExamIds)) {
+    cleaned.attachedExamIds = Array.from(
+      new Set(
+        cleaned.attachedExamIds
+          .map((id: any) => String(id || '').trim())
+          .filter(Boolean)
+      )
+    );
+  }
   return cleanForFirestore(cleaned);
 }
 

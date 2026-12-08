@@ -332,7 +332,7 @@ export interface ClassroomLesson {
   chapter: string; // Chuyên đề / Chương bài học
   description: string;
   theoryContent: string; // 1. Ô Bài học: Nội dung lý thuyết & trọng tâm kiến thức
-  practiceContent?: string; // 2. Ô Luyện tập: Nội dung câu hỏi và bài tập rèn luyện (thay thế ô bài tập giao thêm)
+  practiceContent?: string; // 2. Ô Luyện tập / Bài tập về nhà: Nội dung câu hỏi và bài tập rèn luyện
   exercisesContent?: string; // Tương thích ngược
   content?: string; // Tương thích ngược
   teacherName: string;
@@ -361,6 +361,7 @@ export interface ClassroomLesson {
     size?: string;
   }[];
   exercisesCount?: number; // Số câu luyện tập
+  attachedExamIds?: string[]; // Danh sách ID đề thi từ Kho Đề gắn trực tiếp vào bài học / Ô bài tập về nhà
   completedStudentIds?: string[];
   interactiveEmbed?: InteractiveEmbedConfig;
 }

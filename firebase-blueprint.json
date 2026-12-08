@@ -87,7 +87,11 @@
         "description": { "type": "string" },
         "teacherName": { "type": "string" },
         "createdAt": { "type": "string" },
-        "publishedAt": { "type": "string" }
+        "publishedAt": { "type": "string" },
+        "attachedExamIds": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
       },
       "required": ["id", "classId", "title"]
     },

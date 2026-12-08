@@ -451,6 +451,8 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
   const [newLessonPracticePdfFile, setNewLessonPracticePdfFile] = useState<{ fileName: string; fileSize: string; fileData?: string; fileUrl?: string } | null>(null);
   const [newLessonAttachmentName, setNewLessonAttachmentName] = useState('');
   const [newLessonEmbed, setNewLessonEmbed] = useState<InteractiveEmbedConfig | undefined>(undefined);
+  const [newLessonExamIds, setNewLessonExamIds] = useState<string[]>([]);
+  const [newLessonExamSearch, setNewLessonExamSearch] = useState<string>('');
   const [newLessonError, setNewLessonError] = useState<string | null>(null);
   const [isSubmittingLesson, setIsSubmittingLesson] = useState<boolean>(false);
 
@@ -467,6 +469,8 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
   const [editLessonPdfFile, setEditLessonPdfFile] = useState<{ fileName: string; fileSize: string; fileData?: string; fileUrl?: string } | null>(null);
   const [editLessonPracticePdfFile, setEditLessonPracticePdfFile] = useState<{ fileName: string; fileSize: string; fileData?: string; fileUrl?: string } | null>(null);
   const [editLessonEmbed, setEditLessonEmbed] = useState<InteractiveEmbedConfig | undefined>(undefined);
+  const [editLessonExamIds, setEditLessonExamIds] = useState<string[]>([]);
+  const [editLessonExamSearch, setEditLessonExamSearch] = useState<string>('');
   const [editLessonError, setEditLessonError] = useState<string | null>(null);
 
   // Tab chuyển đổi trong modal xem bài học: 'theory' (Ô Bài học) hoặc 'practice' (Ô Luyện tập)
@@ -635,8 +639,189 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
     setNewLessonPracticePdfFile(null);
     setNewLessonAttachmentName('');
     setNewLessonEmbed(undefined);
+    setNewLessonExamIds([]);
+    setNewLessonExamSearch('');
     setNewLessonError(null);
     setShowAddLessonModal(true);
+  };
+
+  // Danh sách đề thi khả dụng trong Kho Đề (loại bỏ đề đã xóa cục bộ)
+  const availableRepositoryExams = useMemo(() => {
+    return (examsList || [])
+      .filter((ex) => ex && ex.id && !isExamDeletedLocally(ex.id))
+      .sort((a, b) => compareTitlesNatural(a.title, b.title, 'asc'));
+  }, [examsList]);
+
+  const resolveLessonAttachedExams = (lesson: ClassroomLesson): Exam[] => {
+    if (!Array.isArray(lesson.attachedExamIds) || lesson.attachedExamIds.length === 0) return [];
+    const seen = new Set<string>();
+    const result: Exam[] = [];
+    lesson.attachedExamIds.forEach((eid) => {
+      if (!eid || seen.has(eid) || isExamDeletedLocally(eid)) return;
+      const found = examsList.find((ex) => ex.id === eid);
+      if (found) {
+        seen.add(eid);
+        result.push(found);
+      }
+    });
+    return result;
+  };
+
+  const getMyExamProgress = (examId: string): { bestScore: number; attempts: number } | undefined => {
+    const normUid = (currentUserId || '').trim().toLowerCase();
+    const normEmail = (currentUserEmail || '').trim().toLowerCase();
+    let attempts = 0;
+    let bestScore = -Infinity;
+    (submissions || []).forEach((sub) => {
+      if (sub.examId !== examId) return;
+      const sid = (sub.studentId || '').trim().toLowerCase();
+      const semail = (sub.studentEmail || '').trim().toLowerCase();
+      const matchesUser =
+        (normUid && (sid === normUid || semail === normUid)) ||
+        (normEmail && (sid === normEmail || semail === normEmail));
+      if (matchesUser) {
+        attempts += 1;
+        if (typeof sub.score === 'number' && sub.score > bestScore) {
+          bestScore = sub.score;
+        }
+      }
+    });
+    if (attempts === 0) return undefined;
+    return { bestScore: bestScore === -Infinity ? 0 : bestScore, attempts };
+  };
+
+  const renderLessonExamPicker = (
+    selectedIds: string[],
+    setSelectedIds: React.Dispatch<React.SetStateAction<string[]>>,
+    searchQuery: string,
+    setSearchQuery: React.Dispatch<React.SetStateAction<string>>
+  ) => {
+    const normalizedQuery = searchQuery.trim().toLowerCase();
+    const filteredExams = availableRepositoryExams.filter((ex) => {
+      if (!normalizedQuery) return true;
+      return (
+        ex.title.toLowerCase().includes(normalizedQuery) ||
+        `khối ${ex.grade}`.includes(normalizedQuery) ||
+        String(ex.grade).includes(normalizedQuery) ||
+        (ex.variantCode || '').toLowerCase().includes(normalizedQuery)
+      );
+    });
+
+    const toggleExamId = (examId: string) => {
+      setSelectedIds((prev) =>
+        prev.includes(examId) ? prev.filter((id) => id !== examId) : [...prev, examId]
+      );
+    };
+
+    return (
+      <div className="p-3 rounded-xl bg-white border border-amber-200 space-y-2.5">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <div className="flex items-center gap-1.5 font-bold text-slate-800 text-xs">
+            <FileCheck size={14} className="text-violet-600" />
+            <span>Gắn Đề Thi Từ Kho Đề (Bài tập về nhà):</span>
+          </div>
+          <span className="px-2 py-0.5 rounded-md bg-violet-50 text-violet-700 border border-violet-200 text-[10px] font-bold">
+            {selectedIds.length} đề đã gắn
+          </span>
+        </div>
+
+        {selectedIds.length > 0 && (
+          <div className="flex flex-wrap gap-1.5">
+            {selectedIds.map((eid) => {
+              const ex = availableRepositoryExams.find((item) => item.id === eid);
+              if (!ex) return null;
+              return (
+                <span
+                  key={eid}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-violet-50 border border-violet-200 text-violet-900 text-[11px] font-bold"
+                >
+                  <FileCheck size={12} className="text-violet-600 shrink-0" />
+                  <span className="max-w-[220px] truncate">{ex.title}</span>
+                  <span className="text-[10px] text-violet-600 font-semibold">
+                    ({ex.questions.length} câu)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => toggleExamId(eid)}
+                    className="p-0.5 rounded hover:bg-violet-200/70 text-violet-600 hover:text-rose-600 transition-colors cursor-pointer"
+                    title="Gỡ đề thi này khỏi bài học"
+                  >
+                    <X size={12} />
+                  </button>
+                </span>
+              );
+            })}
+          </div>
+        )}
+
+        <div className="relative">
+          <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Tìm đề thi trong kho theo tên, chủ đề hoặc khối..."
+            className="w-full h-9 pl-8 pr-3 rounded-lg border border-slate-200 bg-slate-50/70 text-xs focus:bg-white focus:border-violet-500 focus:outline-none"
+          />
+        </div>
+
+        {availableRepositoryExams.length === 0 ? (
+          <p className="text-[11px] text-slate-500 italic py-1">
+            Kho đề thi hiện chưa có đề nào. Hãy tạo hoặc tải đề ở mục Kho Đề Thi để gắn vào bài học.
+          </p>
+        ) : filteredExams.length === 0 ? (
+          <p className="text-[11px] text-slate-500 italic py-1">
+            Không tìm thấy đề thi phù hợp với từ khóa "{searchQuery}".
+          </p>
+        ) : (
+          <div className="max-h-40 overflow-y-auto divide-y divide-slate-100 rounded-lg border border-slate-200">
+            {filteredExams.map((ex) => {
+              const isSelected = selectedIds.includes(ex.id);
+              return (
+                <button
+                  key={ex.id}
+                  type="button"
+                  onClick={() => toggleExamId(ex.id)}
+                  className={`w-full px-3 py-2 text-left flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                    isSelected ? 'bg-violet-50/80 hover:bg-violet-100/60' : 'bg-white hover:bg-slate-50'
+                  }`}
+                >
+                  <div className="min-w-0 flex items-center gap-2">
+                    <span
+                      className={`w-4 h-4 rounded flex items-center justify-center border shrink-0 transition-colors ${
+                        isSelected
+                          ? 'bg-violet-600 border-violet-600 text-white'
+                          : 'border-slate-300 bg-white'
+                      }`}
+                    >
+                      {isSelected && <Check size={11} />}
+                    </span>
+                    <div className="min-w-0">
+                      <span className="font-bold text-xs text-slate-800 block truncate">
+                        {ex.title}
+                      </span>
+                      <span className="text-[10px] text-slate-500 block truncate">
+                        Khối {ex.grade} · {ex.questions.length} câu · {ex.durationMinutes} phút
+                        {ex.distributionType === 'repository' ? ' · Kho đề' : ' · Đã giao lớp'}
+                      </span>
+                    </div>
+                  </div>
+                  <span
+                    className={`px-2 py-0.5 rounded-md text-[10px] font-bold shrink-0 ${
+                      isSelected
+                        ? 'bg-violet-600 text-white'
+                        : 'bg-slate-100 text-slate-600'
+                    }`}
+                  >
+                    {isSelected ? 'Đã gắn' : '+ Gắn đề'}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
   };
 
   // Danh sách toàn bộ học sinh đăng ký trong hệ thống
@@ -1296,6 +1481,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
         pdfAttachment: cleanLessonPdf,
         practicePdfAttachment: cleanPracticePdf,
         attachments: attachmentsList.length > 0 ? attachmentsList : undefined,
+        attachedExamIds: newLessonExamIds.length > 0 ? Array.from(new Set(newLessonExamIds)) : undefined,
         interactiveEmbed: newLessonEmbed,
       };
 
@@ -1317,6 +1503,8 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
       setNewLessonExternalLink('');
       setNewLessonAttachmentName('');
       setNewLessonEmbed(undefined);
+      setNewLessonExamIds([]);
+      setNewLessonExamSearch('');
 
       setShowAddLessonModal(false);
       setLessonActionSuccess(`Đã đăng tải bài học "${newLessonObj.title}" thành công!`);
@@ -1375,6 +1563,10 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
         : null
     );
     setEditLessonEmbed(lesson.interactiveEmbed);
+    setEditLessonExamIds(
+      Array.isArray(lesson.attachedExamIds) ? Array.from(new Set(lesson.attachedExamIds)) : []
+    );
+    setEditLessonExamSearch('');
     setEditLessonError(null);
     setShowEditLessonModal(true);
   };
@@ -1490,6 +1682,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
         pdfAttachment: cleanLessonPdf,
         practicePdfAttachment: cleanPracticePdf,
         attachments: attachmentsList.length > 0 ? attachmentsList : undefined,
+        attachedExamIds: Array.from(new Set(editLessonExamIds)),
         interactiveEmbed: editLessonEmbed,
       };
 
@@ -3216,6 +3409,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                                 const hasLessonPdf = !!lesson.pdfAttachment || lesson.attachments?.some((a) => a.type === 'pdf');
                                 const hasPracticePdf = !!lesson.practicePdfAttachment;
                                 const hasLink = !!lesson.externalLink || lesson.attachments?.some((a) => a.type === 'link');
+                                const lessonAttachedExams = resolveLessonAttachedExams(lesson);
 
                                 return (
                                   <div
@@ -3263,7 +3457,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                                               type="button"
                                               onClick={() => handleOpenEditLesson(lesson)}
                                               className="px-2.5 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-700 font-bold text-xs border border-amber-200 flex items-center gap-1 shadow-2xs transition-colors"
-                                              title="Chỉnh sửa nội dung bài học, ô luyện tập và file PDF"
+                                              title="Chỉnh sửa nội dung bài học, ô luyện tập và đề thi đính kèm"
                                             >
                                               <Pencil size={13} className="text-amber-600" />
                                               <span>Sửa</span>
@@ -3282,7 +3476,77 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                                       </div>
                                     </div>
 
-                                    {/* Nhãn chi tiết: Ô Bài học + PDF Bài học + Ô Luyện tập + PDF Luyện tập */}
+                                    {/* Đề thi / Bài tập về nhà từ Kho Đề gắn trực tiếp vào bài học */}
+                                    {lessonAttachedExams.length > 0 && (
+                                      <div className="p-2.5 rounded-xl bg-violet-50/70 border border-violet-200/80 space-y-1.5">
+                                        <span className="text-[10px] font-extrabold uppercase tracking-wide text-violet-800 flex items-center gap-1">
+                                          <FileCheck size={12} className="text-violet-600" />
+                                          <span>Đề Thi / Bài Tập Về Nhà Đính Kèm ({lessonAttachedExams.length})</span>
+                                        </span>
+                                        <div className="space-y-1.5">
+                                          {lessonAttachedExams.map((attachedExam) => {
+                                            const myProgress =
+                                              userRole === 'student' ? getMyExamProgress(attachedExam.id) : undefined;
+                                            return (
+                                              <div
+                                                key={attachedExam.id}
+                                                className="px-2.5 py-2 rounded-lg bg-white border border-violet-200/80 flex items-center justify-between gap-2 text-xs"
+                                              >
+                                                <div className="min-w-0">
+                                                  <span className="font-bold text-slate-900 block truncate">
+                                                    {attachedExam.title}
+                                                  </span>
+                                                  <div className="flex items-center gap-1.5 text-[10px] text-slate-500 flex-wrap">
+                                                    <span>Khối {attachedExam.grade}</span>
+                                                    <span>·</span>
+                                                    <span>{attachedExam.questions.length} câu</span>
+                                                    <span>·</span>
+                                                    <span>{attachedExam.durationMinutes} phút</span>
+                                                    {myProgress && (
+                                                      <>
+                                                        <span>·</span>
+                                                        <span className="text-emerald-700 font-bold">
+                                                          Đã nộp ({myProgress.bestScore.toFixed(2)}đ)
+                                                        </span>
+                                                      </>
+                                                    )}
+                                                  </div>
+                                                </div>
+
+                                                {onSelectExamToTake && (
+                                                  <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                      if (userRole === 'student') {
+                                                        try {
+                                                          if (document.documentElement.requestFullscreen) {
+                                                            document.documentElement.requestFullscreen().catch(() => {});
+                                                          }
+                                                        } catch {}
+                                                      }
+                                                      onSelectExamToTake(attachedExam.id, currentClass.id);
+                                                    }}
+                                                    className={`px-3 py-1.5 rounded-lg font-bold text-[11px] shrink-0 transition-colors cursor-pointer ${
+                                                      userRole === 'student'
+                                                        ? 'bg-violet-600 hover:bg-violet-700 text-white shadow-2xs'
+                                                        : 'bg-violet-100 hover:bg-violet-200 text-violet-800'
+                                                    }`}
+                                                  >
+                                                    {userRole === 'student'
+                                                      ? myProgress
+                                                        ? 'Làm Lại'
+                                                        : 'Làm Bài'
+                                                      : 'Xem Đề'}
+                                                  </button>
+                                                )}
+                                              </div>
+                                            );
+                                          })}
+                                        </div>
+                                      </div>
+                                    )}
+
+                                    {/* Nhãn chi tiết: Ô Bài học + PDF Bài học + Ô Luyện tập + PDF Luyện tập + Đề từ kho */}
                                     <div className="flex flex-wrap items-center gap-2 text-[11px] pt-1 border-t border-slate-100">
                                       <span className="px-2 py-0.5 rounded-md bg-blue-50 text-blue-800 font-semibold border border-blue-200 flex items-center gap-1">
                                         <BookOpen size={11} />
@@ -3300,6 +3564,13 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                                         <ListChecks size={11} />
                                         <span>Ô Luyện tập ({lesson.exercisesCount ?? 10} câu)</span>
                                       </span>
+
+                                      {lessonAttachedExams.length > 0 && (
+                                        <span className="px-2 py-0.5 rounded-md bg-violet-50 text-violet-800 font-semibold border border-violet-200 flex items-center gap-1">
+                                          <FileCheck size={11} />
+                                          <span>{lessonAttachedExams.length} đề từ kho</span>
+                                        </span>
+                                      )}
 
                                       {hasPracticePdf && (
                                         <span className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 font-semibold border border-emerald-200 flex items-center gap-1">
@@ -4974,14 +5245,14 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                 </div>
               </div>
 
-              {/* KHUNG 2: Ô LUYỆN TẬP (BÀI TẬP RÈN LUYỆN & GẮN FILE PDF LUYỆN TẬP) */}
+              {/* KHUNG 2: Ô LUYỆN TẬP & BÀI TẬP VỀ NHÀ (GẮN ĐỀ TỪ KHO & FILE PDF) */}
               <div className="p-4 rounded-2xl bg-amber-50/50 border border-amber-200/90 space-y-3">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
                   <div className="flex items-center gap-1.5 font-extrabold text-amber-900 text-xs">
                     <ListChecks size={16} className="text-amber-600" />
-                    <span>Ô LUYỆN TẬP (Hệ thống câu hỏi bài tập rèn luyện)</span>
+                    <span>Ô LUYỆN TẬP & BÀI TẬP VỀ NHÀ</span>
                   </div>
-                  <span className="text-[10px] text-amber-700 font-semibold">Thay thế bài tập giao thêm</span>
+                  <span className="text-[10px] text-amber-700 font-semibold">Gắn đề từ kho hoặc bài tập rèn luyện</span>
                 </div>
 
                 <textarea
@@ -5090,6 +5361,13 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                     )}
                   </div>
                 </div>
+
+                {renderLessonExamPicker(
+                  newLessonExamIds,
+                  setNewLessonExamIds,
+                  newLessonExamSearch,
+                  setNewLessonExamSearch
+                )}
               </div>
 
               {/* Link tài liệu trực tuyến */}
@@ -5144,7 +5422,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
       {/* MODAL 5B: GIÁO VIÊN CHỈNH SỬA BÀI HỌC ĐÃ ĐĂNG                              */}
       {/* ========================================================================= */}
       {showEditLessonModal && currentClass && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+        <div className="fixed inset-0 z-[55] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
           <div className="bg-white rounded-3xl max-w-2xl w-full p-6 sm:p-7 space-y-4 shadow-2xl border border-slate-200 animate-in fade-in zoom-in-95 duration-150 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100">
               <div className="flex items-center gap-2.5">
@@ -5313,14 +5591,14 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                 </div>
               </div>
 
-              {/* KHUNG SỬA 2: Ô LUYỆN TẬP (BÀI TẬP RÈN LUYỆN & GẮN FILE PDF LUYỆN TẬP) */}
+              {/* KHUNG SỬA 2: Ô LUYỆN TẬP & BÀI TẬP VỀ NHÀ (GẮN ĐỀ TỪ KHO & FILE PDF) */}
               <div className="p-4 rounded-2xl bg-amber-50/50 border border-amber-200/90 space-y-3">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
                   <div className="flex items-center gap-1.5 font-extrabold text-amber-900 text-xs">
                     <ListChecks size={16} className="text-amber-600" />
-                    <span>Ô LUYỆN TẬP (Bài tập rèn luyện & Hệ thống ví dụ)</span>
+                    <span>Ô LUYỆN TẬP & BÀI TẬP VỀ NHÀ</span>
                   </div>
-                  <span className="text-[10px] text-amber-700 font-semibold">Thay thế bài tập giao thêm</span>
+                  <span className="text-[10px] text-amber-700 font-semibold">Gắn đề từ kho hoặc bài tập rèn luyện</span>
                 </div>
 
                 <textarea
@@ -5438,6 +5716,13 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                     )}
                   </div>
                 </div>
+
+                {renderLessonExamPicker(
+                  editLessonExamIds,
+                  setEditLessonExamIds,
+                  editLessonExamSearch,
+                  setEditLessonExamSearch
+                )}
               </div>
 
               {/* Link tài liệu trực tuyến */}
@@ -5574,7 +5859,12 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                 }`}
               >
                 <ListChecks size={15} />
-                <span>Ô Luyện Tập ({selectedLessonDetail.exercisesCount ?? 10} câu)</span>
+                <span>Ô Luyện Tập / BTVN ({selectedLessonDetail.exercisesCount ?? 10} câu)</span>
+                {resolveLessonAttachedExams(selectedLessonDetail).length > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-violet-100 text-violet-700 text-[10px] font-black">
+                    {resolveLessonAttachedExams(selectedLessonDetail).length} đề
+                  </span>
+                )}
                 {selectedLessonDetail.practicePdfAttachment && (
                   <span className="w-2 h-2 rounded-full bg-amber-600 inline-block" title="Có file PDF luyện tập" />
                 )}
@@ -5676,9 +5966,114 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
               </div>
             )}
 
-            {/* TAB 2: Ô LUYỆN TẬP (BÀI TẬP RÈN LUYỆN & PDF LUYỆN TẬP) */}
+            {/* TAB 2: Ô LUYỆN TẬP & BÀI TẬP VỀ NHÀ (ĐỀ TỪ KHO, BÀI TẬP RÈN LUYỆN & PDF LUYỆN TẬP) */}
             {lessonDetailTab === 'practice' && (
               <div className="space-y-4 animate-in fade-in duration-150">
+                {/* Đề Thi / Bài Tập Về Nhà Được Gắn Từ Kho Đề */}
+                {(() => {
+                  const detailAttachedExams = resolveLessonAttachedExams(selectedLessonDetail);
+                  return (
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <h4 className="font-extrabold text-xs text-slate-800 uppercase tracking-wide flex items-center gap-1.5">
+                          <FileCheck size={14} className="text-violet-600" />
+                          <span>Đề Thi / Bài Tập Về Nhà Gắn Từ Kho Đề:</span>
+                        </h4>
+                        {detailAttachedExams.length > 0 && (
+                          <span className="px-2.5 py-0.5 rounded-full bg-violet-100 text-violet-800 text-[10px] font-bold">
+                            {detailAttachedExams.length} đề thi
+                          </span>
+                        )}
+                      </div>
+
+                      {detailAttachedExams.length > 0 ? (
+                        <div className="space-y-2">
+                          {detailAttachedExams.map((attachedExam) => {
+                            const myProgress =
+                              userRole === 'student' ? getMyExamProgress(attachedExam.id) : undefined;
+                            return (
+                              <div
+                                key={attachedExam.id}
+                                className="p-3.5 rounded-2xl bg-violet-50/80 border border-violet-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+                              >
+                                <div className="space-y-1 min-w-0">
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    <span className="font-extrabold text-violet-950 text-sm">
+                                      {attachedExam.title}
+                                    </span>
+                                    <span className="px-2 py-0.5 rounded bg-white text-violet-700 border border-violet-200 text-[10px] font-bold">
+                                      Khối {attachedExam.grade}
+                                    </span>
+                                    {myProgress && (
+                                      <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+                                        Đã nộp {myProgress.attempts} lượt · Cao nhất {myProgress.bestScore.toFixed(2)}đ
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="text-[11px] text-violet-800 font-medium flex items-center gap-2 flex-wrap">
+                                    <span>{attachedExam.questions.length} câu hỏi</span>
+                                    <span>·</span>
+                                    <span>{attachedExam.durationMinutes} phút</span>
+                                    <span>·</span>
+                                    <span>{attachedExam.totalPoints} điểm</span>
+                                    {attachedExam.variantCode && (
+                                      <>
+                                        <span>·</span>
+                                        <span className="truncate">Mã đề {attachedExam.variantCode}</span>
+                                      </>
+                                    )}
+                                  </div>
+                                </div>
+
+                                {onSelectExamToTake && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (userRole === 'student') {
+                                        try {
+                                          if (document.documentElement.requestFullscreen) {
+                                            document.documentElement.requestFullscreen().catch(() => {});
+                                          }
+                                        } catch {}
+                                      }
+                                      const targetClassId = currentClass?.id || selectedLessonDetail.classId;
+                                      setSelectedLessonDetail(null);
+                                      onSelectExamToTake(attachedExam.id, targetClassId);
+                                    }}
+                                    className="px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-2xs transition-colors whitespace-nowrap self-end sm:self-auto cursor-pointer"
+                                  >
+                                    <FileCheck size={14} />
+                                    <span>
+                                      {userRole === 'student'
+                                        ? myProgress
+                                          ? 'Làm Lại Đề Này'
+                                          : 'Làm Bài Tập Ngay'
+                                        : 'Xem Trước Đề Thi'}
+                                    </span>
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <div className="p-3.5 rounded-2xl border-2 border-dashed border-slate-200 text-center text-slate-400 text-xs">
+                          <p>Chưa có đề thi từ Kho Đề gắn vào ô bài tập về nhà của bài học này.</p>
+                          {userRole === 'teacher' && (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenEditLesson(selectedLessonDetail)}
+                              className="mt-1.5 text-violet-600 font-bold hover:underline inline-block cursor-pointer"
+                            >
+                              + Bấm vào đây để gắn đề thi từ Kho Đề
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
                     <h4 className="font-extrabold text-xs text-slate-800 uppercase tracking-wide flex items-center gap-1.5">

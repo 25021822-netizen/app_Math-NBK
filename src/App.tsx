@@ -628,7 +628,7 @@ export default function App() {
     [visibleTeacherExams]
   );
 
-  // Học sinh chỉ được truy cập đề thi từ Kho Đề đã được giao cho các nhóm lớp mà mình tham gia
+  // Học sinh được truy cập đề thi đã giao cho các nhóm lớp mà mình tham gia hoặc được gắn trực tiếp vào bài học của lớp
   const visibleStudentExams = useMemo(() => {
     if (userProfile.role !== 'student') return examsList;
     const lowerId = (userProfile.id || '').toLowerCase().trim();
@@ -642,8 +642,24 @@ export default function App() {
           })
       )
     );
+    const joinedClassKeys = new Set<string>();
+    joinedClasses.forEach((cls) => {
+      if (cls.id) joinedClassKeys.add(cls.id);
+      if (cls.code) joinedClassKeys.add(cls.code);
+    });
+    const lessonAttachedExamIdSet = new Set<string>();
+    classroomLessons.forEach((lesson) => {
+      if (lesson && joinedClassKeys.has(lesson.classId) && Array.isArray(lesson.attachedExamIds)) {
+        lesson.attachedExamIds.forEach((eid) => {
+          if (eid) lessonAttachedExamIdSet.add(eid);
+        });
+      }
+    });
+
     return examsList.filter((ex) => {
-      if (!ex || !ex.id || ex.distributionType === 'repository' || isExamDeletedLocally(ex.id)) return false;
+      if (!ex || !ex.id || isExamDeletedLocally(ex.id)) return false;
+      if (lessonAttachedExamIdSet.has(ex.id)) return true;
+      if (ex.distributionType === 'repository') return false;
       return joinedClasses.some((cls) => {
         if (isClassExamRecentlyRemoved(cls.id, ex.id)) return false;
         const inTarget = Array.isArray(ex.targetClassIds) && ex.targetClassIds.includes(cls.id);
@@ -658,7 +674,7 @@ export default function App() {
         return false;
       });
     });
-  }, [examsList, classrooms, userProfile.id, userProfile.email, userProfile.role]);
+  }, [examsList, classrooms, classroomLessons, userProfile.id, userProfile.email, userProfile.role]);
 
   const visibleTeacherSubmissions = useMemo(() => {
     if (userProfile.role !== 'teacher') return submissions;

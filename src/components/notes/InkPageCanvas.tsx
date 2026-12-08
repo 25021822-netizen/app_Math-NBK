@@ -23,8 +23,156 @@ import {
   getElementBounds,
   hitTestElement,
   isElementInLasso,
+  scaleElement,
   translateElement,
 } from './inkRenderer';
+
+type ResizeHandle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
+
+interface SelectionBounds {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
+
+const HANDLE_CURSOR_MAP: Record<ResizeHandle, string> = {
+  nw: 'nwse-resize',
+  se: 'nwse-resize',
+  ne: 'nesw-resize',
+  sw: 'nesw-resize',
+  n: 'ns-resize',
+  s: 'ns-resize',
+  e: 'ew-resize',
+  w: 'ew-resize',
+};
+
+function computeSelectionBounds(
+  elements: InkElement[],
+  selSet: Set<string>
+): SelectionBounds | null {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let found = false;
+  for (const el of elements) {
+    if (!selSet.has(el.id)) continue;
+    const b = getElementBounds(el);
+    minX = Math.min(minX, b.minX);
+    minY = Math.min(minY, b.minY);
+    maxX = Math.max(maxX, b.maxX);
+    maxY = Math.max(maxY, b.maxY);
+    found = true;
+  }
+  return found ? { minX, minY, maxX, maxY } : null;
+}
+
+function hitTestResizeHandle(
+  bounds: SelectionBounds,
+  px: number,
+  py: number,
+  hitRadius: number
+): ResizeHandle | null {
+  const pad = 8;
+  const left = bounds.minX - pad;
+  const top = bounds.minY - pad;
+  const right = bounds.maxX + pad;
+  const bottom = bounds.maxY + pad;
+  const cx = (left + right) / 2;
+  const cy = (top + bottom) / 2;
+
+  const candidates: Array<{ handle: ResizeHandle; x: number; y: number }> = [
+    { handle: 'nw', x: left, y: top },
+    { handle: 'ne', x: right, y: top },
+    { handle: 'se', x: right, y: bottom },
+    { handle: 'sw', x: left, y: bottom },
+    { handle: 'n', x: cx, y: top },
+    { handle: 's', x: cx, y: bottom },
+    { handle: 'w', x: left, y: cy },
+    { handle: 'e', x: right, y: cy },
+  ];
+
+  let best: ResizeHandle | null = null;
+  let bestDist = hitRadius;
+  for (const c of candidates) {
+    const d = Math.hypot(px - c.x, py - c.y);
+    if (d <= bestDist) {
+      bestDist = d;
+      best = c.handle;
+    }
+  }
+  return best;
+}
+
+function computeResizedBounds(
+  orig: SelectionBounds,
+  handle: ResizeHandle,
+  dx: number,
+  dy: number,
+  maxPageWidth: number,
+  maxPageHeight: number,
+  keepAspect: boolean
+): SelectionBounds {
+  const minSize = 24;
+  const origW = Math.max(minSize, orig.maxX - orig.minX);
+  const origH = Math.max(minSize, orig.maxY - orig.minY);
+
+  let minX = orig.minX;
+  let minY = orig.minY;
+  let maxX = orig.maxX;
+  let maxY = orig.maxY;
+
+  if (handle.includes('w')) {
+    minX = Math.min(orig.maxX - minSize, Math.max(0, orig.minX + dx));
+  }
+  if (handle.includes('e')) {
+    maxX = Math.max(orig.minX + minSize, Math.min(maxPageWidth, orig.maxX + dx));
+  }
+  if (handle.includes('n')) {
+    minY = Math.min(orig.maxY - minSize, Math.max(0, orig.minY + dy));
+  }
+  if (handle.includes('s')) {
+    maxY = Math.max(orig.minY + minSize, Math.min(maxPageHeight, orig.maxY + dy));
+  }
+
+  const isCorner = handle === 'nw' || handle === 'ne' || handle === 'sw' || handle === 'se';
+  if (isCorner && keepAspect) {
+    const rawW = maxX - minX;
+    const rawH = maxY - minY;
+    const sx = rawW / origW;
+    const sy = rawH / origH;
+    let s = Math.abs(sx - 1) >= Math.abs(sy - 1) ? sx : sy;
+
+    const anchorLeft = handle === 'ne' || handle === 'se';
+    const anchorTop = handle === 'sw' || handle === 'se';
+    const availW = anchorLeft ? maxPageWidth - orig.minX : orig.maxX;
+    const availH = anchorTop ? maxPageHeight - orig.minY : orig.maxY;
+
+    const minScale = Math.max(minSize / origW, minSize / origH);
+    const maxScale = Math.max(minScale, Math.min(availW / origW, availH / origH));
+    s = Math.max(minScale, Math.min(maxScale, s));
+
+    const w = origW * s;
+    const h = origH * s;
+    if (anchorLeft) {
+      minX = orig.minX;
+      maxX = minX + w;
+    } else {
+      maxX = orig.maxX;
+      minX = maxX - w;
+    }
+    if (anchorTop) {
+      minY = orig.minY;
+      maxY = minY + h;
+    } else {
+      maxY = orig.maxY;
+      minY = maxY - h;
+    }
+  }
+
+  return { minX, minY, maxX, maxY };
+}
 
 interface LaserPoint {
   x: number;
@@ -127,6 +275,31 @@ export const InkPageCanvas: React.FC<InkPageCanvasProps> = ({
     dy: number;
     ids: Set<string>;
   } | null>(null);
+  const resizingSelectionRef = useRef<{
+    active: boolean;
+    handle: ResizeHandle;
+    startX: number;
+    startY: number;
+    origBounds: SelectionBounds;
+    nextBounds: SelectionBounds;
+    ids: Set<string>;
+    keepAspect: boolean;
+  } | null>(null);
+  const [hoverCursor, setHoverCursor] = useState<string | null>(null);
+  const hoverCursorRef = useRef<string | null>(null);
+  const updateHoverCursor = useCallback((next: string | null) => {
+    if (hoverCursorRef.current !== next) {
+      hoverCursorRef.current = next;
+      setHoverCursor(next);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (tool !== 'select' || !isActive || selectedIds.length === 0) {
+      updateHoverCursor(null);
+    }
+  }, [tool, isActive, selectedIds.length, updateHoverCursor]);
+
   const panningRef = useRef<{
     active: boolean;
     startClientX: number;
@@ -174,17 +347,19 @@ export const InkPageCanvas: React.FC<InkPageCanvasProps> = ({
       );
     }
 
-    const hiddenDuringDrag = draggingSelectionRef.current?.active
+    const hiddenIds = draggingSelectionRef.current?.active
       ? draggingSelectionRef.current.ids
+      : resizingSelectionRef.current?.active
+      ? resizingSelectionRef.current.ids
       : null;
 
     for (const el of page.elements) {
-      if (el.kind === 'image' && (!hiddenDuringDrag || !hiddenDuringDrag.has(el.id))) {
+      if (el.kind === 'image' && (!hiddenIds || !hiddenIds.has(el.id))) {
         drawElement(ctx, el, imageCacheRef.current, () => setImageLoadTick((n) => n + 1));
       }
     }
     for (const el of page.elements) {
-      if (el.kind !== 'image' && (!hiddenDuringDrag || !hiddenDuringDrag.has(el.id))) {
+      if (el.kind !== 'image' && (!hiddenIds || !hiddenIds.has(el.id))) {
         drawElement(ctx, el, imageCacheRef.current, () => setImageLoadTick((n) => n + 1));
       }
     }
@@ -209,8 +384,9 @@ export const InkPageCanvas: React.FC<InkPageCanvasProps> = ({
     ctx.save();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    // 1. Dragged elements preview
+    // 1. Dragged or Resized elements preview
     const drag = draggingSelectionRef.current;
+    const resize = resizingSelectionRef.current;
     if (drag?.active) {
       ctx.save();
       ctx.translate(drag.dx, drag.dy);
@@ -220,6 +396,13 @@ export const InkPageCanvas: React.FC<InkPageCanvasProps> = ({
         }
       }
       ctx.restore();
+    } else if (resize?.active) {
+      for (const el of page.elements) {
+        if (resize.ids.has(el.id)) {
+          const scaled = scaleElement(el, resize.origBounds, resize.nextBounds);
+          drawElement(ctx, scaled, imageCacheRef.current);
+        }
+      }
     }
 
     // 2. Active stroke
@@ -232,7 +415,7 @@ export const InkPageCanvas: React.FC<InkPageCanvasProps> = ({
       drawInkShape(ctx, activeShapeRef.current);
     }
 
-    // 4. Selection yellow object borders & group bounding box
+    // 4. Selection yellow object borders, 8 resize handles & group bounding box
     if (pageSelectedIds.length > 0) {
       const selSet = new Set(pageSelectedIds);
       let minX = Infinity;
@@ -245,8 +428,9 @@ export const InkPageCanvas: React.FC<InkPageCanvasProps> = ({
 
       for (const el of page.elements) {
         if (!selSet.has(el.id)) continue;
-        drawYellowObjectBorder(ctx, el, dx, dy);
-        const b = getElementBounds(el);
+        const previewEl = resize?.active ? scaleElement(el, resize.origBounds, resize.nextBounds) : el;
+        drawYellowObjectBorder(ctx, previewEl, dx, dy);
+        const b = getElementBounds(previewEl);
         minX = Math.min(minX, b.minX + dx);
         minY = Math.min(minY, b.minY + dy);
         maxX = Math.max(maxX, b.maxX + dx);
@@ -256,24 +440,62 @@ export const InkPageCanvas: React.FC<InkPageCanvasProps> = ({
 
       if (found) {
         const pad = 8;
+        const left = minX - pad;
+        const top = minY - pad;
+        const right = maxX + pad;
+        const bottom = maxY + pad;
+        const cx = (left + right) / 2;
+        const cy = (top + bottom) / 2;
+
         ctx.save();
         ctx.strokeStyle = '#ca8a04';
-        ctx.lineWidth = 1.6;
+        ctx.lineWidth = 1.8;
         ctx.setLineDash([6, 4]);
-        ctx.strokeRect(minX - pad, minY - pad, maxX - minX + pad * 2, maxY - minY + pad * 2);
+        ctx.strokeRect(left, top, right - left, bottom - top);
         ctx.setLineDash([]);
-        ctx.fillStyle = '#fef08a';
-        ctx.strokeStyle = '#ca8a04';
+
+        // 4 Corner resize handles
+        ctx.fillStyle = '#ffffff';
+        ctx.strokeStyle = '#2563eb';
+        ctx.lineWidth = 2;
         const corners = [
-          [minX - pad, minY - pad],
-          [maxX + pad, minY - pad],
-          [minX - pad, maxY + pad],
-          [maxX + pad, maxY + pad],
+          [left, top],
+          [right, top],
+          [left, bottom],
+          [right, bottom],
         ];
-        corners.forEach(([cx, cy]) => {
-          ctx.fillRect(cx - 4, cy - 4, 8, 8);
-          ctx.strokeRect(cx - 4, cy - 4, 8, 8);
+        corners.forEach(([hx, hy]) => {
+          ctx.fillRect(hx - 5.5, hy - 5.5, 11, 11);
+          ctx.strokeRect(hx - 5.5, hy - 5.5, 11, 11);
         });
+
+        // 4 Edge midpoint handles
+        const hEdges: Array<[number, number, number, number]> = [
+          [cx - 8, top - 3.5, 16, 7],
+          [cx - 8, bottom - 3.5, 16, 7],
+          [left - 3.5, cy - 8, 7, 16],
+          [right - 3.5, cy - 8, 7, 16],
+        ];
+        hEdges.forEach(([rx, ry, rw, rh]) => {
+          ctx.fillRect(rx, ry, rw, rh);
+          ctx.strokeRect(rx, ry, rw, rh);
+        });
+
+        // Live dimensions badge while actively resizing
+        if (resize?.active) {
+          const wLabel = Math.round(maxX - minX);
+          const hLabel = Math.round(maxY - minY);
+          const label = `${wLabel} × ${hLabel}`;
+          ctx.font = 'bold 12px Inter, system-ui, sans-serif';
+          const tw = ctx.measureText(label).width;
+          const bx = Math.min(PAGE_WIDTH - tw - 18, Math.max(6, right - tw - 12));
+          const by = Math.min(pageHeight - 28, bottom + 10);
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+          ctx.fillRect(bx, by, tw + 14, 22);
+          ctx.fillStyle = '#ffffff';
+          ctx.fillText(label, bx + 7, by + 15);
+        }
+
         ctx.restore();
       }
     }
@@ -529,31 +751,48 @@ export const InkPageCanvas: React.FC<InkPageCanvasProps> = ({
 
     if (tool === 'select') {
       const selSet = new Set(pageSelectedIds);
+      const handleHitRadius = Math.max(14, 18 / Math.max(0.4, zoom));
       if (pageSelectedIds.length > 0) {
-        let minX = Infinity;
-        let minY = Infinity;
-        let maxX = -Infinity;
-        let maxY = -Infinity;
-        for (const el of page.elements) {
-          if (!selSet.has(el.id)) continue;
-          const b = getElementBounds(el);
-          minX = Math.min(minX, b.minX);
-          minY = Math.min(minY, b.minY);
-          maxX = Math.max(maxX, b.maxX);
-          maxY = Math.max(maxY, b.maxY);
-        }
-        if (pt.x >= minX - 10 && pt.x <= maxX + 10 && pt.y >= minY - 10 && pt.y <= maxY + 10) {
-          draggingSelectionRef.current = {
-            active: true,
-            startX: pt.x,
-            startY: pt.y,
-            dx: 0,
-            dy: 0,
-            ids: selSet,
-          };
-          redrawBaseCanvas();
-          scheduleOverlayRedraw();
-          return;
+        const selBounds = computeSelectionBounds(page.elements, selSet);
+        if (selBounds) {
+          const hitHandle = hitTestResizeHandle(selBounds, pt.x, pt.y, handleHitRadius);
+          if (hitHandle) {
+            const hasImage = page.elements.some((el) => selSet.has(el.id) && el.kind === 'image');
+            resizingSelectionRef.current = {
+              active: true,
+              handle: hitHandle,
+              startX: pt.x,
+              startY: pt.y,
+              origBounds: selBounds,
+              nextBounds: selBounds,
+              ids: selSet,
+              keepAspect: hasImage,
+            };
+            updateHoverCursor(HANDLE_CURSOR_MAP[hitHandle]);
+            redrawBaseCanvas();
+            scheduleOverlayRedraw();
+            return;
+          }
+
+          if (
+            pt.x >= selBounds.minX - 10 &&
+            pt.x <= selBounds.maxX + 10 &&
+            pt.y >= selBounds.minY - 10 &&
+            pt.y <= selBounds.maxY + 10
+          ) {
+            draggingSelectionRef.current = {
+              active: true,
+              startX: pt.x,
+              startY: pt.y,
+              dx: 0,
+              dy: 0,
+              ids: selSet,
+            };
+            updateHoverCursor('move');
+            redrawBaseCanvas();
+            scheduleOverlayRedraw();
+            return;
+          }
         }
       }
 
@@ -617,7 +856,33 @@ export const InkPageCanvas: React.FC<InkPageCanvasProps> = ({
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!isPointerDownRef.current) return;
+    if (!isPointerDownRef.current) {
+      if (tool === 'select' && !isSpacePressed && pageSelectedIds.length > 0) {
+        const hoverPt = getCanvasPoint(e);
+        if (hoverPt) {
+          const selBounds = computeSelectionBounds(page.elements, new Set(pageSelectedIds));
+          if (selBounds) {
+            const handleHitRadius = Math.max(14, 18 / Math.max(0.4, zoom));
+            const h = hitTestResizeHandle(selBounds, hoverPt.x, hoverPt.y, handleHitRadius);
+            if (h) {
+              updateHoverCursor(HANDLE_CURSOR_MAP[h]);
+              return;
+            }
+            if (
+              hoverPt.x >= selBounds.minX - 10 &&
+              hoverPt.x <= selBounds.maxX + 10 &&
+              hoverPt.y >= selBounds.minY - 10 &&
+              hoverPt.y <= selBounds.maxY + 10
+            ) {
+              updateHoverCursor('move');
+              return;
+            }
+          }
+        }
+      }
+      updateHoverCursor(null);
+      return;
+    }
 
     if (panningRef.current?.active) {
       const vp = viewportRef.current;
@@ -639,6 +904,22 @@ export const InkPageCanvas: React.FC<InkPageCanvasProps> = ({
 
     if (tool === 'eraser_stroke') {
       applyStrokeEraserAt(pt.x, pt.y);
+      return;
+    }
+
+    if (resizingSelectionRef.current?.active) {
+      const rs = resizingSelectionRef.current;
+      const keepAspect = rs.keepAspect ? !e.shiftKey : e.shiftKey;
+      rs.nextBounds = computeResizedBounds(
+        rs.origBounds,
+        rs.handle,
+        pt.x - rs.startX,
+        pt.y - rs.startY,
+        PAGE_WIDTH,
+        pageHeight,
+        keepAspect
+      );
+      scheduleOverlayRedraw();
       return;
     }
 
@@ -712,6 +993,26 @@ export const InkPageCanvas: React.FC<InkPageCanvasProps> = ({
 
     if (isDrawingLaserRef.current) {
       isDrawingLaserRef.current = false;
+    }
+
+    if (resizingSelectionRef.current?.active) {
+      const rs = resizingSelectionRef.current;
+      resizingSelectionRef.current = null;
+      const changed =
+        Math.abs(rs.nextBounds.minX - rs.origBounds.minX) > 1 ||
+        Math.abs(rs.nextBounds.minY - rs.origBounds.minY) > 1 ||
+        Math.abs(rs.nextBounds.maxX - rs.origBounds.maxX) > 1 ||
+        Math.abs(rs.nextBounds.maxY - rs.origBounds.maxY) > 1;
+      if (changed) {
+        const nextElements = page.elements.map((el) =>
+          rs.ids.has(el.id) ? scaleElement(el, rs.origBounds, rs.nextBounds) : el
+        );
+        onCommitElements(pageIndex, nextElements);
+      } else {
+        redrawBaseCanvas();
+      }
+      scheduleOverlayRedraw();
+      return;
     }
 
     if (draggingSelectionRef.current?.active) {
@@ -877,6 +1178,9 @@ export const InkPageCanvas: React.FC<InkPageCanvasProps> = ({
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerUp}
+          onPointerLeave={() => {
+            if (!isPointerDownRef.current) updateHoverCursor(null);
+          }}
           onDoubleClick={(e) => {
             const canvas = overlayCanvasRef.current;
             if (!canvas) return;
@@ -906,6 +1210,7 @@ export const InkPageCanvas: React.FC<InkPageCanvasProps> = ({
             width: scaledW,
             height: scaledH,
             touchAction: 'none',
+            cursor: !isSpacePressed && hoverCursor ? hoverCursor : undefined,
           }}
         />
 

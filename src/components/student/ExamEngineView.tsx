@@ -506,8 +506,10 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
     }
   };
 
-  // Chỉ giữ danh sách đề thi được giao cho nhóm lớp đối với học sinh
-  const filteredExamsList = examsList.filter((e) => e.distributionType !== 'repository');
+  // Chỉ giữ danh sách đề thi được giao cho nhóm lớp đối với học sinh (hoặc đề thi gắn trực tiếp vào bài học đang mở)
+  const filteredExamsList = examsList.filter(
+    (e) => e.distributionType !== 'repository' || (Boolean(activeExamId) && e.id === activeExamId)
+  );
   const visibleExamsList = isTeacherPreview ? examsList : filteredExamsList;
 
   if (visibleExamsList.length === 0 || !exam.id) {

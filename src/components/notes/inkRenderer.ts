@@ -936,6 +936,53 @@ export function translateElement(el: InkElement, dx: number, dy: number): InkEle
   };
 }
 
+export function scaleElement(el: InkElement, fromBounds: Bounds, toBounds: Bounds): InkElement {
+  const fromW = Math.max(1, fromBounds.maxX - fromBounds.minX);
+  const fromH = Math.max(1, fromBounds.maxY - fromBounds.minY);
+  const toW = Math.max(12, toBounds.maxX - toBounds.minX);
+  const toH = Math.max(12, toBounds.maxY - toBounds.minY);
+  const sx = toW / fromW;
+  const sy = toH / fromH;
+
+  const mapX = (x: number) => toBounds.minX + (x - fromBounds.minX) * sx;
+  const mapY = (y: number) => toBounds.minY + (y - fromBounds.minY) * sy;
+
+  if (el.kind === 'image') {
+    return {
+      ...el,
+      x: mapX(el.x),
+      y: mapY(el.y),
+      width: Math.max(24, el.width * sx),
+      height: Math.max(24, el.height * sy),
+    };
+  }
+  if (el.kind === 'shape') {
+    return {
+      ...el,
+      x1: mapX(el.x1),
+      y1: mapY(el.y1),
+      x2: mapX(el.x2),
+      y2: mapY(el.y2),
+    };
+  }
+  if (el.kind === 'stroke') {
+    return {
+      ...el,
+      points: el.points.map((p) => ({
+        ...p,
+        x: mapX(p.x),
+        y: mapY(p.y),
+      })),
+    };
+  }
+  return {
+    ...el,
+    x: mapX(el.x),
+    y: mapY(el.y),
+    fontSize: Math.max(10, Math.round((el.fontSize || 22) * ((sx + sy) / 2))),
+  };
+}
+
 export function recolorElement(el: InkElement, color: string): InkElement {
   if (el.kind === 'image') return el;
   return { ...el, color };
