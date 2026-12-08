@@ -3572,7 +3572,9 @@ export async function dbSaveLiveQuiz(quiz: LiveQuizSession): Promise<boolean> {
     (q) =>
       (q.imageAttachment && q.imageAttachment.startsWith('data:image/')) ||
       (q.pdfAttachmentUrl && q.pdfAttachmentUrl.startsWith('data:image/')) ||
-      (q.optionsAttachmentUrl && q.optionsAttachmentUrl.startsWith('data:image/'))
+      (q.optionsAttachmentUrl && q.optionsAttachmentUrl.startsWith('data:image/')) ||
+      (q.part === 'part_1_mcq' && Array.isArray(q.options) && q.options.some((o) => o.imageUrl?.startsWith('data:image/'))) ||
+      (q.part === 'part_2_true_false' && Array.isArray(q.items) && q.items.some((it) => it.imageUrl?.startsWith('data:image/')))
   );
   if (hasInlineImage) {
     try {

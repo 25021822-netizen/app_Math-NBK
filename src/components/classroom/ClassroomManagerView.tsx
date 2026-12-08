@@ -3363,7 +3363,21 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
 
                 <button
                   type="button"
-                  onClick={() => setActiveRightTab('live_quiz')}
+                  onClick={() => {
+                    if (userRole === 'student') {
+                      try {
+                        const elem = document.documentElement;
+                        if (elem.requestFullscreen) {
+                          elem.requestFullscreen().catch(() => {});
+                        } else if ((elem as any).webkitRequestFullscreen) {
+                          (elem as any).webkitRequestFullscreen();
+                        } else if ((elem as any).msRequestFullscreen) {
+                          (elem as any).msRequestFullscreen();
+                        }
+                      } catch {}
+                    }
+                    setActiveRightTab('live_quiz');
+                  }}
                   className={`px-3 sm:px-4 py-2 rounded-xl font-bold text-xs flex items-center gap-1.5 transition-all cursor-pointer ${
                     activeRightTab === 'live_quiz'
                       ? 'bg-indigo-600 text-white shadow-xs'

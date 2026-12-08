@@ -1,12 +1,13 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Exam,
   LiveQuizParticipant,
   LiveQuizSession,
   Question,
+  QuestionPart2TrueFalseItem,
   UserRole,
 } from '../../types/math';
-import { isAnswerEquivalent } from '../../lib/scoringEngine';
+import { gradePart2TrueFalse, isAnswerEquivalent } from '../../lib/scoringEngine';
 import { dbFetchLiveQuizzes } from '../../services/dbSyncService';
 import { MathView } from '../MathView';
 import { ExamImage } from '../common/ExamImage';
@@ -15,6 +16,8 @@ import {
   CheckCircle2,
   Clock,
   Flame,
+  Maximize2,
+  Minimize2,
   Play,
   Plus,
   RefreshCw,
@@ -53,11 +56,22 @@ interface LiveQuestionOption {
   key: string;
   text?: string;
   latex?: string;
+  imageUrl?: string;
 }
+
+type TrueFalseKey = 'a' | 'b' | 'c' | 'd';
+type TrueFalseSelectionMap = Partial<Record<TrueFalseKey, boolean>>;
+
+const TF_KEYS: TrueFalseKey[] = ['a', 'b', 'c', 'd'];
 
 function getLegacyOptions(q: Question): LiveQuestionOption[] {
   const rec = q as unknown as { options?: LiveQuestionOption[] };
   return Array.isArray(rec.options) ? rec.options : [];
+}
+
+function getTrueFalseItems(q: Question | null): QuestionPart2TrueFalseItem[] {
+  if (!q || q.part !== 'part_2_true_false') return [];
+  return Array.isArray(q.items) ? q.items : [];
 }
 
 function getQuestionCorrectAnswer(q: Question | null): string {
@@ -71,19 +85,112 @@ function getQuestionCorrectAnswer(q: Question | null): string {
 
 function isLiveCompatibleQuestion(q: Question): boolean {
   if (!q) return false;
-  if (q.part === 'part_1_mcq' || q.part === 'part_3_short_answer') return true;
-  if (q.part !== 'part_2_true_false' && getLegacyOptions(q).length > 0) return true;
+  if (
+    q.part === 'part_1_mcq' ||
+    q.part === 'part_2_true_false' ||
+    q.part === 'part_3_short_answer'
+  ) {
+    return true;
+  }
+  if (getLegacyOptions(q).length > 0) return true;
   return false;
 }
 
 function isQuestionMcq(q: Question | null): boolean {
   if (!q) return false;
   if (q.part === 'part_1_mcq') return true;
-  return q.part !== 'part_3_short_answer' && q.part !== 'part_2_true_false' && getLegacyOptions(q).length > 0;
+  return (
+    q.part !== 'part_3_short_answer' &&
+    q.part !== 'part_2_true_false' &&
+    getLegacyOptions(q).length > 0
+  );
 }
 
-function evaluateLiveQuestionAnswer(question: Question | null, rawAnswer: string | undefined): boolean | null {
+function isQuestionTrueFalse(q: Question | null): boolean {
+  return Boolean(q && q.part === 'part_2_true_false');
+}
+
+function serializeTrueFalseSelection(
+  selection: TrueFalseSelectionMap,
+  items: QuestionPart2TrueFalseItem[]
+): string {
+  const keys = items.length > 0 ? items.map((it) => it.subKey) : TF_KEYS;
+  return keys
+    .map((k) => `${k}:${selection[k] === true ? 'Đ' : selection[k] === false ? 'S' : '?'}`)
+    .join('|');
+}
+
+function parseTrueFalseSelection(raw: string | undefined): TrueFalseSelectionMap {
+  const out: TrueFalseSelectionMap = {};
+  if (!raw) return out;
+  const trimmed = String(raw).trim();
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+      TF_KEYS.forEach((k) => {
+        if (typeof parsed[k] === 'boolean') out[k] = parsed[k] as boolean;
+      });
+      return out;
+    } catch {}
+  }
+  trimmed.split(/[|,;]/).forEach((segment) => {
+    const m = segment.trim().match(/^([abcd])\s*[:=]\s*(.+)$/i);
+    if (!m) return;
+    const k = m[1].toLowerCase() as TrueFalseKey;
+    const v = m[2].trim().toUpperCase();
+    if (v === 'Đ' || v === 'D' || v === 'TRUE' || v === 'T' || v === '1') out[k] = true;
+    else if (v === 'S' || v === 'FALSE' || v === 'F' || v === '0') out[k] = false;
+  });
+  return out;
+}
+
+function evaluateTrueFalseQuizAnswer(
+  question: Question | null,
+  rawAnswer: string | undefined
+): {
+  correctCount: number;
+  totalItems: number;
+  earnedPoints: number;
+  details: Record<TrueFalseKey, boolean>;
+  studentMap: TrueFalseSelectionMap;
+} | null {
+  if (!question || question.part !== 'part_2_true_false' || rawAnswer === undefined) return null;
+  const items = getTrueFalseItems(question);
+  const studentMap = parseTrueFalseSelection(rawAnswer);
+  const correctTF: Record<TrueFalseKey, boolean> = {
+    a: items.find((i) => i.subKey === 'a')?.isCorrect || false,
+    b: items.find((i) => i.subKey === 'b')?.isCorrect || false,
+    c: items.find((i) => i.subKey === 'c')?.isCorrect || false,
+    d: items.find((i) => i.subKey === 'd')?.isCorrect || false,
+  };
+  const graded = gradePart2TrueFalse(
+    {
+      a: studentMap.a,
+      b: studentMap.b,
+      c: studentMap.c,
+      d: studentMap.d,
+    },
+    correctTF
+  );
+  return {
+    correctCount: graded.correctCount,
+    totalItems: items.length || 4,
+    earnedPoints: graded.earnedPoints,
+    details: graded.details,
+    studentMap,
+  };
+}
+
+function evaluateLiveQuestionAnswer(
+  question: Question | null,
+  rawAnswer: string | undefined
+): boolean | null {
   if (!question || rawAnswer === undefined) return null;
+  if (question.part === 'part_2_true_false') {
+    const tf = evaluateTrueFalseQuizAnswer(question, rawAnswer);
+    if (!tf) return null;
+    return tf.correctCount === tf.totalItems;
+  }
   const cleanAns = String(rawAnswer).trim();
   const expected = getQuestionCorrectAnswer(question);
   if (!cleanAns || !expected) return null;
@@ -91,6 +198,14 @@ function evaluateLiveQuestionAnswer(question: Question | null, rawAnswer: string
     return cleanAns.toUpperCase() === expected.toUpperCase();
   }
   return isAnswerEquivalent(cleanAns, expected);
+}
+
+function formatTrueFalseSummary(raw: string | undefined): string {
+  const parsed = parseTrueFalseSelection(raw);
+  const parts = TF_KEYS.filter((k) => parsed[k] !== undefined).map(
+    (k) => `${k}: ${parsed[k] ? 'Đ' : 'S'}`
+  );
+  return parts.length > 0 ? parts.join(' · ') : String(raw || '');
 }
 
 export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
@@ -106,6 +221,79 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
   onDeleteLiveQuiz,
 }) => {
   const isTeacher = userRole === 'teacher' || userRole === 'admin';
+  const arenaRootRef = useRef<HTMLDivElement | null>(null);
+
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(() => {
+    return (
+      typeof document !== 'undefined' &&
+      Boolean(document.fullscreenElement || (document as unknown as { webkitFullscreenElement?: Element }).webkitFullscreenElement)
+    );
+  });
+  const [isImmersiveFullscreen, setIsImmersiveFullscreen] = useState<boolean>(() => !isTeacher);
+  const wasNativeFsRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const handleFsChange = () => {
+      const active = Boolean(
+        document.fullscreenElement ||
+          (document as unknown as { webkitFullscreenElement?: Element }).webkitFullscreenElement
+      );
+      setIsFullscreen(active);
+      if (active) {
+        wasNativeFsRef.current = true;
+        setIsImmersiveFullscreen(true);
+      } else if (wasNativeFsRef.current) {
+        wasNativeFsRef.current = false;
+        setIsImmersiveFullscreen(false);
+      }
+    };
+    document.addEventListener('fullscreenchange', handleFsChange);
+    document.addEventListener('webkitfullscreenchange', handleFsChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', handleFsChange);
+      document.removeEventListener('webkitfullscreenchange', handleFsChange);
+    };
+  }, []);
+
+  const enterFullscreen = useCallback(() => {
+    setIsImmersiveFullscreen(true);
+    if (typeof document === 'undefined') return;
+    try {
+      const currentlyFs = Boolean(
+        document.fullscreenElement ||
+          (document as unknown as { webkitFullscreenElement?: Element }).webkitFullscreenElement
+      );
+      if (currentlyFs) return;
+      const elem = document.documentElement as HTMLElement & {
+        webkitRequestFullscreen?: () => Promise<void> | void;
+        msRequestFullscreen?: () => Promise<void> | void;
+      };
+      if (elem.requestFullscreen) {
+        elem.requestFullscreen().catch(() => {});
+      } else if (elem.webkitRequestFullscreen) {
+        elem.webkitRequestFullscreen();
+      } else if (elem.msRequestFullscreen) {
+        elem.msRequestFullscreen();
+      }
+    } catch {}
+  }, []);
+
+  const exitFullscreen = useCallback(() => {
+    setIsImmersiveFullscreen(false);
+    if (typeof document === 'undefined') return;
+    try {
+      const doc = document as Document & {
+        webkitFullscreenElement?: Element;
+        webkitExitFullscreen?: () => Promise<void> | void;
+      };
+      if (doc.fullscreenElement && doc.exitFullscreen) {
+        doc.exitFullscreen().catch(() => {});
+      } else if (doc.webkitFullscreenElement && doc.webkitExitFullscreen) {
+        doc.webkitExitFullscreen();
+      }
+    } catch {}
+  }, []);
 
   const classQuizzes = useMemo(() => {
     return (liveQuizzes || [])
@@ -134,6 +322,7 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
     setShowCreateForm(false);
     setConfirmDeleteQuizId(null);
     setShortAnswerInput('');
+    setTrueFalseDraft({});
   }, [classId]);
 
   const currentQuiz = useMemo(() => {
@@ -143,6 +332,13 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
     }
     return activeOrLatestQuiz;
   }, [classQuizzes, selectedQuizId, activeOrLatestQuiz]);
+
+  // Tự động kích hoạt chế độ toàn màn hình cho học sinh khi vào phiên Live (nếu trình duyệt cho phép)
+  useEffect(() => {
+    if (!isTeacher && currentQuiz) {
+      enterFullscreen();
+    }
+  }, [isTeacher, currentQuiz?.id, enterFullscreen]);
 
   // Form tạo phòng thi Live mới (Giáo viên)
   const eligibleExams = useMemo(() => {
@@ -160,6 +356,7 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
 
   // Trạng thái trả lời của học sinh
   const [shortAnswerInput, setShortAnswerInput] = useState<string>('');
+  const [trueFalseDraft, setTrueFalseDraft] = useState<TrueFalseSelectionMap>({});
   const [localAnsweredMap, setLocalAnsweredMap] = useState<
     Record<string, { answer: string; isCorrect: boolean; scoreDelta: number }>
   >({});
@@ -197,9 +394,10 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
     return () => clearInterval(timer);
   }, [currentQuiz?.id, currentQuiz?.status, currentQuiz?.currentQuestionIndex, currentQuiz?.questionStartedAt]);
 
-  // Reset input trả lời ngắn khi chuyển câu
+  // Reset input khi chuyển câu
   useEffect(() => {
     setShortAnswerInput('');
+    setTrueFalseDraft({});
     setActionError(null);
   }, [currentQuiz?.id, currentQuiz?.currentQuestionIndex]);
 
@@ -234,7 +432,6 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
 
   const leaderboard: LiveQuizParticipant[] = useMemo(() => {
     if (!currentQuiz?.participants) return [];
-    // Gộp phòng trường hợp có dữ liệu cũ trùng studentId không phân biệt hoa thường
     const dedup = new Map<string, LiveQuizParticipant>();
     Object.values(currentQuiz.participants).forEach((p) => {
       if (!p) return;
@@ -280,6 +477,11 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
     return evaluateLiveQuestionAnswer(currentQuestion, submittedAnswerForCurrentQ);
   }, [localAttempt, currentQuestion, submittedAnswerForCurrentQ]);
 
+  const evaluatedTrueFalseResult = useMemo(() => {
+    if (!isQuestionTrueFalse(currentQuestion) || submittedAnswerForCurrentQ === undefined) return null;
+    return evaluateTrueFalseQuizAnswer(currentQuestion, submittedAnswerForCurrentQ);
+  }, [currentQuestion, submittedAnswerForCurrentQ]);
+
   const hasJoinedLobby = Boolean(
     myParticipantRecord || localAnsweredMap[`${currentQuiz?.id}_-1`]
   );
@@ -297,7 +499,7 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
 
     const exam = eligibleExams.find((ex) => ex.id === sourceExamId);
     if (!exam) {
-      setCreateError('Vui lòng chọn đề thi nguồn có câu trắc nghiệm hoặc trả lời ngắn.');
+      setCreateError('Vui lòng chọn đề thi nguồn có câu trắc nghiệm, đúng/sai hoặc trả lời ngắn.');
       return;
     }
 
@@ -305,7 +507,11 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
       .filter(isLiveCompatibleQuestion)
       .slice(0, Math.max(1, Math.min(25, maxQuestionCount)))
       .map((q, idx) => {
-        if (q.part === 'part_1_mcq' || q.part === 'part_3_short_answer') {
+        if (
+          q.part === 'part_1_mcq' ||
+          q.part === 'part_2_true_false' ||
+          q.part === 'part_3_short_answer'
+        ) {
           return { ...q, questionNumber: idx + 1 };
         }
         return {
@@ -316,7 +522,7 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
       });
 
     if (pickedQuestions.length === 0) {
-      setCreateError('Đề thi được chọn không có câu hỏi trắc nghiệm hoặc trả lời ngắn.');
+      setCreateError('Đề thi được chọn không có câu hỏi trắc nghiệm, đúng/sai hoặc trả lời ngắn.');
       return;
     }
 
@@ -433,6 +639,7 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
 
   const handleJoinLobby = async () => {
     if (!currentQuiz || !onSubmitLiveQuizAnswer) return;
+    if (!isTeacher) enterFullscreen();
     setLocalAnsweredMap((prev) => ({
       ...prev,
       [`${currentQuiz.id}_-1`]: { answer: '__joined__', isCorrect: false, scoreDelta: 0 },
@@ -455,9 +662,24 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
     const cleanAns = rawAnswer.trim();
     if (!cleanAns) return;
 
-    const isCorrect = evaluateLiveQuestionAnswer(currentQuestion, cleanAns) === true;
-    const speedBonus = isCorrect ? Math.round((remainingSeconds / totalSec) * 50) : 0;
-    const scoreDelta = isCorrect ? 100 + speedBonus : 0;
+    if (!isTeacher) enterFullscreen();
+
+    let isCorrect = false;
+    let scoreDelta = 0;
+
+    if (currentQuestion.part === 'part_2_true_false') {
+      const tfEval = evaluateTrueFalseQuizAnswer(currentQuestion, cleanAns);
+      if (tfEval) {
+        isCorrect = tfEval.correctCount === tfEval.totalItems;
+        const basePoints = Math.round(tfEval.earnedPoints * 100);
+        const speedBonus = Math.round(tfEval.earnedPoints * (remainingSeconds / totalSec) * 50);
+        scoreDelta = basePoints + speedBonus;
+      }
+    } else {
+      isCorrect = evaluateLiveQuestionAnswer(currentQuestion, cleanAns) === true;
+      const speedBonus = isCorrect ? Math.round((remainingSeconds / totalSec) * 50) : 0;
+      scoreDelta = isCorrect ? 100 + speedBonus : 0;
+    }
 
     setIsSubmittingAns(true);
     setLocalAnsweredMap((prev) => ({
@@ -480,11 +702,35 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
     }
   };
 
+  const handleStudentSubmitTrueFalse = async () => {
+    if (!currentQuestion || currentQuestion.part !== 'part_2_true_false') return;
+    const items = getTrueFalseItems(currentQuestion);
+    const keysToCheck = items.length > 0 ? items.map((it) => it.subKey) : TF_KEYS;
+    const allSelected = keysToCheck.every((k) => trueFalseDraft[k] !== undefined);
+    if (!allSelected) return;
+    const serialized = serializeTrueFalseSelection(trueFalseDraft, items);
+    await handleStudentSubmitAnswer(serialized);
+  };
+
   const isCurrentQuestionMcq = isQuestionMcq(currentQuestion);
+  const isCurrentQuestionTF = isQuestionTrueFalse(currentQuestion);
+  const tfItems = getTrueFalseItems(currentQuestion);
+  const tfRequiredKeys = tfItems.length > 0 ? tfItems.map((it) => it.subKey) : TF_KEYS;
+  const isTfDraftComplete = tfRequiredKeys.every((k) => trueFalseDraft[k] !== undefined);
   const revealAnswer = isTeacher || remainingSeconds === 0;
 
+  const isFullViewportStage = isImmersiveFullscreen && Boolean(currentQuiz);
+
   return (
-    <div className="p-4 sm:p-6 space-y-5 flex-1 animate-in fade-in duration-150">
+    <div
+      ref={arenaRootRef}
+      className={
+        isFullViewportStage
+          ? 'fixed inset-0 z-50 bg-slate-50 overflow-y-auto p-4 sm:p-6 lg:p-8 space-y-5 animate-in fade-in duration-150'
+          : 'p-4 sm:p-6 space-y-5 flex-1 animate-in fade-in duration-150'
+      }
+    >
+      <div className={isFullViewportStage ? 'max-w-6xl mx-auto space-y-5' : 'space-y-5'}>
       {/* Header */}
       <div className="p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-indigo-50 via-violet-50/70 to-blue-50 border border-indigo-200/80 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
@@ -496,7 +742,7 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
               Đấu Trường Live — {className}
             </h3>
             <p className="text-xs text-slate-600">
-              Thi đấu tốc độ theo thời gian thực · Tự động đồng bộ đáp án & bảng xếp hạng
+              Thi đấu tốc độ theo thời gian thực · Hỗ trợ Trắc nghiệm, Đúng/Sai & Trả lời ngắn
             </p>
           </div>
         </div>
@@ -508,6 +754,7 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
               onChange={(e) => {
                 setSelectedQuizId(e.target.value);
                 setConfirmDeleteQuizId(null);
+                if (!isTeacher) enterFullscreen();
               }}
               className="h-9 px-3 rounded-xl border border-indigo-200 bg-white text-xs font-bold text-slate-700 focus:outline-none focus:border-indigo-500 max-w-[220px]"
             >
@@ -532,6 +779,19 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
             <RefreshCw size={13} className={isSyncingRooms ? 'animate-spin' : ''} />
             <span>Đồng bộ</span>
           </button>
+          <button
+            type="button"
+            onClick={isFullViewportStage || isFullscreen ? exitFullscreen : enterFullscreen}
+            className={`h-9 px-3 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
+              isFullViewportStage || isFullscreen
+                ? 'bg-slate-800 border-slate-800 text-white hover:bg-slate-900'
+                : 'bg-white border-indigo-200 hover:bg-indigo-50 text-indigo-700'
+            }`}
+            title={isFullViewportStage || isFullscreen ? 'Thu nhỏ màn hình' : 'Mở toàn màn hình'}
+          >
+            {isFullViewportStage || isFullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+            <span>{isFullViewportStage || isFullscreen ? 'Thoát toàn màn hình' : 'Toàn màn hình'}</span>
+          </button>
           {isTeacher && (
             <button
               type="button"
@@ -547,6 +807,58 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
           )}
         </div>
       </div>
+
+      {/* Nhắc học sinh bật toàn màn hình nếu đang thu nhỏ */}
+      {!isTeacher && currentQuiz && !isFullViewportStage && (
+        <div
+          onClick={enterFullscreen}
+          className="px-4 py-2.5 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-900 text-xs flex items-center justify-between gap-3 cursor-pointer hover:bg-indigo-100/80 transition-colors"
+        >
+          <div className="flex items-center gap-2 font-semibold">
+            <Maximize2 size={14} className="text-indigo-600 shrink-0" />
+            <span>Bấm vào đây để chuyển sang chế độ Toàn Màn Hình khi tham gia phiên Live.</span>
+          </div>
+          <span className="px-2.5 py-1 rounded-lg bg-indigo-600 text-white font-bold text-[11px] shrink-0">
+            Bật ngay
+          </span>
+        </div>
+      )}
+
+      {/* Danh sách các phiên Live của lớp (giúp học sinh bấm chọn từng phiên dễ dàng & bật toàn màn hình) */}
+      {classQuizzes.length > 1 && (
+        <div className="flex flex-wrap gap-2">
+          {classQuizzes.slice(0, 6).map((qz) => {
+            const isSelected = currentQuiz?.id === qz.id;
+            return (
+              <button
+                key={qz.id}
+                type="button"
+                onClick={() => {
+                  setSelectedQuizId(qz.id);
+                  setConfirmDeleteQuizId(null);
+                  if (!isTeacher) enterFullscreen();
+                }}
+                className={`px-3 py-1.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer ${
+                  isSelected
+                    ? 'bg-indigo-600 border-indigo-600 text-white shadow-2xs'
+                    : 'bg-white border-slate-200 text-slate-700 hover:border-indigo-300 hover:bg-indigo-50/40'
+                }`}
+              >
+                <span
+                  className={`w-2 h-2 rounded-full ${
+                    qz.status === 'in_progress'
+                      ? 'bg-emerald-400'
+                      : qz.status === 'waiting'
+                        ? 'bg-amber-400'
+                        : 'bg-slate-400'
+                  }`}
+                />
+                <span className="truncate max-w-[180px]">{qz.title}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {/* Form tạo phòng mới */}
       {isTeacher && showCreateForm && (
@@ -565,7 +877,7 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
             <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 font-medium flex items-start gap-2">
               <AlertCircle size={15} className="text-amber-600 shrink-0 mt-0.5" />
               <span>
-                Kho đề của bạn hiện chưa có đề nào chứa câu hỏi Trắc nghiệm (Phần I) hoặc Trả lời ngắn (Phần III). Hãy tạo hoặc tải đề thi ở mục Kho Đề Thi trước nhé.
+                Kho đề của bạn hiện chưa có đề nào chứa câu hỏi Trắc nghiệm, Đúng/Sai hoặc Trả lời ngắn. Hãy tạo hoặc tải đề thi ở mục Kho Đề Thi trước nhé.
               </span>
             </div>
           )}
@@ -616,7 +928,7 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
             </div>
 
             <div className="space-y-1">
-              <label className="font-bold text-slate-700 block">Số câu hỏi (Phần I & III)</label>
+              <label className="font-bold text-slate-700 block">Số câu hỏi (Phần I, II & III)</label>
               <select
                 value={maxQuestionCount}
                 onChange={(e) => setMaxQuestionCount(Number(e.target.value))}
@@ -691,6 +1003,9 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
         <div className="space-y-4">
           {/* Status Banner */}
           <div
+            onClick={() => {
+              if (!isTeacher && !isFullscreen) enterFullscreen();
+            }}
             className={`p-4 rounded-2xl border flex flex-wrap items-center justify-between gap-3 ${
               currentQuiz.status === 'in_progress'
                 ? 'bg-emerald-50/60 border-emerald-200'
@@ -725,7 +1040,7 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
             </div>
 
             {isTeacher && (
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2" onClick={(e) => e.stopPropagation()}>
                 {currentQuiz.status === 'waiting' && (
                   <button
                     type="button"
@@ -873,8 +1188,12 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
                       <span className="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 font-bold text-xs tabular-nums">
                         Câu {currentQuiz.currentQuestionIndex + 1} / {currentQuiz.questions.length}
                       </span>
-                      <span className="text-xs font-medium text-slate-500">
-                        {isCurrentQuestionMcq ? 'Trắc nghiệm 4 lựa chọn' : 'Trả lời ngắn'}
+                      <span className="text-xs font-semibold text-slate-600">
+                        {isCurrentQuestionMcq
+                          ? 'Trắc nghiệm 4 lựa chọn'
+                          : isCurrentQuestionTF
+                            ? 'Đúng / Sai (4 mệnh đề a, b, c, d)'
+                            : 'Trả lời ngắn'}
                       </span>
                     </div>
                     <div className="flex items-center gap-2.5 text-xs tabular-nums">
@@ -933,7 +1252,7 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
                   )}
                 </div>
 
-                {/* Options / Answer Input */}
+                {/* Options / True-False / Short Answer Input */}
                 {isCurrentQuestionMcq ? (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     {getLegacyOptions(currentQuestion).map((opt) => {
@@ -978,13 +1297,149 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
                           >
                             {opt.key}
                           </span>
-                          <div className="text-xs flex-1 min-w-0 leading-relaxed">
+                          <div className="text-xs flex-1 min-w-0 leading-relaxed space-y-1.5">
                             {opt.text && <MathView math={opt.text} />}
                             {opt.latex && <MathView math={opt.latex} block />}
+                            {opt.imageUrl && (
+                              <ExamImage
+                                src={opt.imageUrl}
+                                alt={`Đáp án ${opt.key}`}
+                                className="max-h-24 rounded-lg border border-slate-200 bg-white object-contain"
+                              />
+                            )}
                           </div>
                         </button>
                       );
                     })}
+                  </div>
+                ) : isCurrentQuestionTF ? (
+                  <div className="space-y-2.5">
+                    {tfItems.length === 0 ? (
+                      <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-800">
+                        Câu hỏi Đúng/Sai này chưa có danh sách 4 ý a, b, c, d.
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        {tfItems.map((item) => {
+                          const submittedMap =
+                            submittedAnswerForCurrentQ !== undefined
+                              ? parseTrueFalseSelection(submittedAnswerForCurrentQ)
+                              : {};
+                          const studentVal =
+                            submittedAnswerForCurrentQ !== undefined
+                              ? submittedMap[item.subKey]
+                              : trueFalseDraft[item.subKey];
+                          const correctVal = Boolean(item.isCorrect);
+                          const isMatched = studentVal !== undefined && studentVal === correctVal;
+
+                          let rowBorder = 'border-slate-200 bg-white';
+                          if (revealAnswer && submittedAnswerForCurrentQ !== undefined) {
+                            rowBorder = isMatched
+                              ? 'border-emerald-300 bg-emerald-50/50'
+                              : 'border-rose-300 bg-rose-50/50';
+                          } else if (revealAnswer && isTeacher) {
+                            rowBorder = 'border-slate-200 bg-slate-50/60';
+                          }
+
+                          return (
+                            <div
+                              key={item.id || item.subKey}
+                              className={`p-3 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors ${rowBorder}`}
+                            >
+                              <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                                <span className="w-6 h-6 rounded-lg bg-teal-50 border border-teal-200 text-teal-800 font-bold text-xs flex items-center justify-center shrink-0 uppercase">
+                                  {item.subKey}
+                                </span>
+                                <div className="text-xs text-slate-800 leading-relaxed flex-1 min-w-0 space-y-1.5">
+                                  {item.text && <MathView math={item.text} />}
+                                  {item.latex && <MathView math={item.latex} block />}
+                                  {item.imageUrl && (
+                                    <ExamImage
+                                      src={item.imageUrl}
+                                      alt={`Mệnh đề ${item.subKey}`}
+                                      className="max-h-28 rounded-lg border border-slate-200 bg-white object-contain"
+                                    />
+                                  )}
+                                </div>
+                              </div>
+
+                              <div className="flex items-center gap-1.5 shrink-0 self-end sm:self-center">
+                                {isTeacher ? (
+                                  <span
+                                    className={`px-3 py-1 rounded-lg font-bold text-xs border ${
+                                      correctVal
+                                        ? 'bg-emerald-50 border-emerald-300 text-emerald-700'
+                                        : 'bg-rose-50 border-rose-300 text-rose-700'
+                                    }`}
+                                  >
+                                    Đáp án: {correctVal ? 'Đúng' : 'Sai'}
+                                  </span>
+                                ) : (
+                                  <>
+                                    {([true, false] as const).map((val) => {
+                                      const isPickedBtn = studentVal === val;
+                                      const isCorrectChoice = revealAnswer && correctVal === val;
+                                      let btnCls =
+                                        'bg-white border-slate-300 text-slate-700 hover:border-indigo-400 hover:bg-indigo-50/50';
+                                      if (isCorrectChoice) {
+                                        btnCls =
+                                          'bg-emerald-600 border-emerald-600 text-white font-bold';
+                                      } else if (revealAnswer && isPickedBtn && !isCorrectChoice) {
+                                        btnCls =
+                                          'bg-rose-600 border-rose-600 text-white font-bold';
+                                      } else if (isPickedBtn) {
+                                        btnCls =
+                                          val === true
+                                            ? 'bg-emerald-600 border-emerald-600 text-white font-bold'
+                                            : 'bg-amber-600 border-amber-600 text-white font-bold';
+                                      }
+                                      return (
+                                        <button
+                                          key={String(val)}
+                                          type="button"
+                                          disabled={
+                                            submittedAnswerForCurrentQ !== undefined ||
+                                            remainingSeconds <= 0 ||
+                                            isSubmittingAns
+                                          }
+                                          onClick={() => {
+                                            enterFullscreen();
+                                            setTrueFalseDraft((prev) => ({
+                                              ...prev,
+                                              [item.subKey]: val,
+                                            }));
+                                          }}
+                                          className={`px-3 py-1.5 rounded-lg border text-xs font-semibold transition-all cursor-pointer disabled:cursor-default ${btnCls}`}
+                                        >
+                                          {val ? 'Đúng' : 'Sai'}
+                                        </button>
+                                      );
+                                    })}
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+
+                        {!isTeacher && submittedAnswerForCurrentQ === undefined && remainingSeconds > 0 && (
+                          <div className="flex items-center justify-between gap-3 pt-1">
+                            <span className="text-[11px] text-slate-500">
+                              Chọn Đúng hoặc Sai cho cả {tfRequiredKeys.length} ý rồi bấm Chốt đáp án.
+                            </span>
+                            <button
+                              type="button"
+                              disabled={!isTfDraftComplete || isSubmittingAns}
+                              onClick={handleStudentSubmitTrueFalse}
+                              className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer shrink-0"
+                            >
+                              <Send size={13} />
+                              <span>Chốt Đáp Án Đúng / Sai</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
                 ) : (
                   <div className="space-y-2.5">
@@ -1035,7 +1490,9 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
                         {revealAnswer && getQuestionCorrectAnswer(currentQuestion) && (
                           <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-bold text-emerald-900">
                             Đáp án đúng:{' '}
-                            <span className="font-mono text-sm">{getQuestionCorrectAnswer(currentQuestion)}</span>
+                            <span className="font-mono text-sm">
+                              {getQuestionCorrectAnswer(currentQuestion)}
+                            </span>
                           </div>
                         )}
                       </>
@@ -1047,14 +1504,33 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
                 {!isTeacher && submittedAnswerForCurrentQ !== undefined && (
                   <div
                     className={`p-3 rounded-xl border text-xs font-semibold flex items-center gap-2 ${
-                      evaluatedSubmittedIsCorrect === true
-                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                        : evaluatedSubmittedIsCorrect === false
-                          ? 'bg-rose-50 border-rose-200 text-rose-800'
-                          : 'bg-blue-50 border-blue-200 text-blue-800'
+                      isCurrentQuestionTF && evaluatedTrueFalseResult
+                        ? evaluatedTrueFalseResult.correctCount === evaluatedTrueFalseResult.totalItems
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                          : evaluatedTrueFalseResult.correctCount > 0
+                            ? 'bg-amber-50 border-amber-200 text-amber-900'
+                            : 'bg-rose-50 border-rose-200 text-rose-800'
+                        : evaluatedSubmittedIsCorrect === true
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                          : evaluatedSubmittedIsCorrect === false
+                            ? 'bg-rose-50 border-rose-200 text-rose-800'
+                            : 'bg-blue-50 border-blue-200 text-blue-800'
                     }`}
                   >
-                    {evaluatedSubmittedIsCorrect === true ? (
+                    {isCurrentQuestionTF && evaluatedTrueFalseResult ? (
+                      <>
+                        {evaluatedTrueFalseResult.correctCount > 0 ? (
+                          <CheckCircle2 size={16} className="shrink-0" />
+                        ) : (
+                          <XCircle size={16} className="shrink-0" />
+                        )}
+                        <span>
+                          Đúng {evaluatedTrueFalseResult.correctCount}/{evaluatedTrueFalseResult.totalItems} ý (
+                          {formatTrueFalseSummary(submittedAnswerForCurrentQ)})
+                          {localAttempt?.scoreDelta ? ` · +${localAttempt.scoreDelta} điểm` : ''}. Chờ giáo viên chuyển câu...
+                        </span>
+                      </>
+                    ) : evaluatedSubmittedIsCorrect === true ? (
                       <>
                         <CheckCircle2 size={16} className="text-emerald-600 shrink-0" />
                         <span>
@@ -1066,12 +1542,14 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
                       <>
                         <XCircle size={16} className="text-rose-600 shrink-0" />
                         <span>
-                          Chưa chính xác (đã chọn: <strong className="font-mono">{submittedAnswerForCurrentQ}</strong>). Chờ giáo viên chuyển câu...
+                          Chưa chính xác (đã chọn:{' '}
+                          <strong className="font-mono">{submittedAnswerForCurrentQ}</strong>). Chờ giáo viên chuyển câu...
                         </span>
                       </>
                     ) : (
                       <span>
-                        Đã ghi nhận đáp án: <strong className="font-mono">{submittedAnswerForCurrentQ}</strong>. Chờ câu tiếp theo...
+                        Đã ghi nhận đáp án:{' '}
+                        <strong className="font-mono">{submittedAnswerForCurrentQ}</strong>. Chờ câu tiếp theo...
                       </span>
                     )}
                   </div>
@@ -1219,7 +1697,7 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
                               {isMe ? ' (Bạn)' : ''}
                             </span>
                             <span className="text-[11px] text-slate-600 tabular-nums">
-                              Đúng {p.correctCount || 0}/{currentQuiz.questions.length} câu
+                              Đúng trọn {p.correctCount || 0}/{currentQuiz.questions.length} câu
                             </span>
                           </div>
                         </div>
@@ -1235,6 +1713,7 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
           )}
         </div>
       )}
+      </div>
     </div>
   );
 };
