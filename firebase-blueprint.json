@@ -132,6 +132,7 @@
         "createdByEmail": { "type": "string" },
         "distributionType": { "type": "string", "enum": ["classes", "repository"] },
         "scoreVisibility": { "type": "string", "enum": ["immediate", "after_close", "hidden"] },
+        "questionDisplayMode": { "type": "string", "enum": ["all", "one_by_one"] },
         "createdAt": { "type": "string" }
       },
       "required": ["id", "title"]
@@ -155,6 +156,7 @@
         "createdByEmail": { "type": "string" },
         "distributionType": { "type": "string", "enum": ["classes", "repository"] },
         "scoreVisibility": { "type": "string", "enum": ["immediate", "after_close", "hidden"] },
+        "questionDisplayMode": { "type": "string", "enum": ["all", "one_by_one"] },
         "status": { "type": "string", "enum": ["published"] },
         "publishedAt": { "type": "string" },
         "updatedAt": { "type": "string" }

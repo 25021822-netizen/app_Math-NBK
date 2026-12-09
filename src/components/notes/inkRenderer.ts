@@ -88,13 +88,14 @@ export function drawPaperBackground(
   } else if (paperStyle === 'dots') {
     const step = 32;
     ctx.fillStyle = theme.dot;
+    ctx.beginPath();
     for (let x = step; x < width; x += step) {
       for (let y = step; y < height; y += step) {
-        ctx.beginPath();
+        ctx.moveTo(x + 1.5, y);
         ctx.arc(x, y, 1.5, 0, Math.PI * 2);
-        ctx.fill();
       }
     }
+    ctx.fill();
   }
 
   ctx.restore();
@@ -171,6 +172,10 @@ export function drawInkStroke(ctx: CanvasRenderingContext2D, stroke: InkStroke) 
   let prevY = pts[0].y;
   let prevWidth = stroke.width * (0.65 + Math.min(1, Math.max(0.15, pts[0].p)) * 0.55);
 
+  // Batch consecutive quadratic segments with nearly identical lineWidth to cut stroke() calls
+  let batchStarted = false;
+  let batchWidth = prevWidth;
+
   for (let i = 1; i < pts.length; i++) {
     const pCurr = pts[i];
     const pNext = pts[i + 1];
@@ -187,18 +192,166 @@ export function drawInkStroke(ctx: CanvasRenderingContext2D, stroke: InkStroke) 
     const targetWidth = Math.max(1, stroke.width * pressureFactor);
     const segWidth = prevWidth * 0.65 + targetWidth * 0.35;
 
-    ctx.beginPath();
-    ctx.lineWidth = segWidth;
-    ctx.moveTo(prevX, prevY);
-    ctx.quadraticCurveTo(pCurr.x, pCurr.y, endX, endY);
-    ctx.stroke();
+    if (!batchStarted) {
+      batchStarted = true;
+      batchWidth = segWidth;
+      ctx.beginPath();
+      ctx.lineWidth = batchWidth;
+      ctx.moveTo(prevX, prevY);
+      ctx.quadraticCurveTo(pCurr.x, pCurr.y, endX, endY);
+    } else if (Math.abs(segWidth - batchWidth) <= 0.22) {
+      ctx.quadraticCurveTo(pCurr.x, pCurr.y, endX, endY);
+    } else {
+      ctx.stroke();
+      batchWidth = segWidth;
+      ctx.beginPath();
+      ctx.lineWidth = batchWidth;
+      ctx.moveTo(prevX, prevY);
+      ctx.quadraticCurveTo(pCurr.x, pCurr.y, endX, endY);
+    }
 
     prevX = endX;
     prevY = endY;
     prevWidth = segWidth;
   }
 
+  if (batchStarted) {
+    ctx.stroke();
+  }
+
   ctx.restore();
+}
+
+export interface PenCursorState {
+  drawnCount: number;
+  prevX: number;
+  prevY: number;
+  prevWidth: number;
+}
+
+/**
+ * Draws only newly appended pen points onto the overlay canvas in O(1) per frame.
+ */
+export function drawInkPenIncremental(
+  ctx: CanvasRenderingContext2D,
+  stroke: InkStroke,
+  cursor: PenCursorState | null
+): PenCursorState {
+  const pts = stroke.points;
+  const len = pts.length;
+  if (len === 0) {
+    return { drawnCount: 0, prevX: 0, prevY: 0, prevWidth: stroke.width };
+  }
+
+  ctx.save();
+  ctx.strokeStyle = stroke.color;
+  ctx.fillStyle = stroke.color;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.globalAlpha = stroke.opacity ?? 1;
+
+  if (!cursor || cursor.drawnCount === 0) {
+    if (len === 1) {
+      const r = Math.max(1, (stroke.width * (0.65 + pts[0].p * 0.55)) / 2);
+      ctx.beginPath();
+      ctx.arc(pts[0].x, pts[0].y, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      return {
+        drawnCount: 1,
+        prevX: pts[0].x,
+        prevY: pts[0].y,
+        prevWidth: stroke.width * (0.65 + Math.min(1, Math.max(0.15, pts[0].p)) * 0.55),
+      };
+    }
+  }
+
+  let prevX = cursor && cursor.drawnCount > 0 ? cursor.prevX : pts[0].x;
+  let prevY = cursor && cursor.drawnCount > 0 ? cursor.prevY : pts[0].y;
+  let prevWidth =
+    cursor && cursor.drawnCount > 0
+      ? cursor.prevWidth
+      : stroke.width * (0.65 + Math.min(1, Math.max(0.15, pts[0].p)) * 0.55);
+
+  const startIdx = cursor && cursor.drawnCount > 1 ? cursor.drawnCount - 1 : 1;
+  // Draw up to len - 1 using midpoints, and finalize the tail to pts[len - 1]
+  // Note: because penultimate segment used midpoint when next point existed, startIdx >= 1 seamlessly connects
+  // from (prevX, prevY) stored at index (drawnCount - 2) if we only finalize non-last points, OR connect smoothly.
+  // To guarantee 0 gaps and 0 overdraw on pen (opacity=1), advance prevX/prevY only through i < len - 1,
+  // and render the trailing tip to pts[len - 1] cleanly.
+  const limit = Math.max(1, len - 1);
+  let batchStarted = false;
+  let batchWidth = prevWidth;
+
+  for (let i = startIdx; i < limit; i++) {
+    const pCurr = pts[i];
+    const pNext = pts[i + 1];
+    const endX = (pCurr.x + pNext.x) / 2;
+    const endY = (pCurr.y + pNext.y) / 2;
+
+    const dx = pCurr.x - pts[i - 1].x;
+    const dy = pCurr.y - pts[i - 1].y;
+    const dist = Math.hypot(dx, dy);
+    const dt = Math.max(1, pCurr.t - pts[i - 1].t);
+    const speed = dist / dt;
+    const speedTapering = Math.max(0.72, Math.min(1.12, 1.08 - speed * 0.1));
+    const pressureFactor = pCurr.p !== 0.5 ? 0.58 + pCurr.p * 0.68 : speedTapering;
+    const targetWidth = Math.max(1, stroke.width * pressureFactor);
+    const segWidth = prevWidth * 0.65 + targetWidth * 0.35;
+
+    if (!batchStarted) {
+      batchStarted = true;
+      batchWidth = segWidth;
+      ctx.beginPath();
+      ctx.lineWidth = batchWidth;
+      ctx.moveTo(prevX, prevY);
+      ctx.quadraticCurveTo(pCurr.x, pCurr.y, endX, endY);
+    } else if (Math.abs(segWidth - batchWidth) <= 0.22) {
+      ctx.quadraticCurveTo(pCurr.x, pCurr.y, endX, endY);
+    } else {
+      ctx.stroke();
+      batchWidth = segWidth;
+      ctx.beginPath();
+      ctx.lineWidth = batchWidth;
+      ctx.moveTo(prevX, prevY);
+      ctx.quadraticCurveTo(pCurr.x, pCurr.y, endX, endY);
+    }
+
+    prevX = endX;
+    prevY = endY;
+    prevWidth = segWidth;
+  }
+
+  if (batchStarted) {
+    ctx.stroke();
+  }
+
+  // Draw final trailing segment up to latest point for immediate visual tip response
+  if (len >= 2) {
+    const last = pts[len - 1];
+    const prevPt = pts[len - 2];
+    const dx = last.x - prevPt.x;
+    const dy = last.y - prevPt.y;
+    const dist = Math.hypot(dx, dy);
+    const dt = Math.max(1, last.t - prevPt.t);
+    const speed = dist / dt;
+    const speedTapering = Math.max(0.72, Math.min(1.12, 1.08 - speed * 0.1));
+    const pressureFactor = last.p !== 0.5 ? 0.58 + last.p * 0.68 : speedTapering;
+    const segWidth = prevWidth * 0.65 + Math.max(1, stroke.width * pressureFactor) * 0.35;
+    ctx.beginPath();
+    ctx.lineWidth = segWidth;
+    ctx.moveTo(prevX, prevY);
+    ctx.lineTo(last.x, last.y);
+    ctx.stroke();
+  }
+
+  ctx.restore();
+  return {
+    drawnCount: len,
+    prevX,
+    prevY,
+    prevWidth,
+  };
 }
 
 function drawArrowHead(
@@ -509,8 +662,8 @@ export function drawInkImage(
   imageCache: Map<string, HTMLImageElement>,
   onImageLoad?: () => void
 ) {
-  let img = imageCache.get(item.id);
-  if (!img) {
+  let img = imageCache.get(item.dataUrl) || imageCache.get(item.id);
+  if (!img || img.src !== item.dataUrl) {
     img = new Image();
     img.onload = () => {
       onImageLoad?.();
@@ -519,7 +672,7 @@ export function drawInkImage(
       onImageLoad?.();
     };
     img.src = item.dataUrl;
-    imageCache.set(item.id, img);
+    imageCache.set(item.dataUrl, img);
   }
   if (img.complete && img.naturalWidth > 0) {
     ctx.save();

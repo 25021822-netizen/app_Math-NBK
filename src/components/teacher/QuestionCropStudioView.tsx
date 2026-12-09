@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Question, Exam, ExamPartType, QuestionPart1MCQ, QuestionPart2TrueFalse, QuestionPart3ShortAnswer, Classroom, ScoreVisibilityMode } from '../../types/math';
+import { Question, Exam, ExamPartType, QuestionPart1MCQ, QuestionPart2TrueFalse, QuestionPart3ShortAnswer, Classroom, ScoreVisibilityMode, ExamQuestionDisplayMode } from '../../types/math';
 import { MathView } from '../MathView';
 import { LatexLivePreview } from './LatexFieldTools';
 import { ExamImage } from '../common/ExamImage';
@@ -102,6 +102,7 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
   const [enableScreenMonitoring, setEnableScreenMonitoring] = useState<boolean>(true);
   const [maxInfractions, setMaxInfractions] = useState<number>(3);
   const [scoreVisibility, setScoreVisibility] = useState<ScoreVisibilityMode>('immediate');
+  const [questionDisplayMode, setQuestionDisplayMode] = useState<ExamQuestionDisplayMode>('all');
 
   // Danh sách câu hỏi đã cắt vào đề (KHÔNG chứa câu hỏi mẫu mặc định)
   const [questions, setQuestions] = useState<Question[]>(() => {
@@ -1270,6 +1271,7 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
       targetClassIds: undefined,
       allowViewAnswersAfterSubmit: true,
       scoreVisibility,
+      questionDisplayMode,
       enableScreenMonitoring,
       maxInfractions,
     };
@@ -1531,6 +1533,34 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
                       : opt.mode === 'after_close'
                       ? 'bg-amber-600 text-white border-amber-600 shadow-xs'
                       : 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                    : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Kiểu hiển thị câu hỏi khi học sinh làm bài */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs pt-2 border-t border-slate-100">
+          <span className="font-bold text-slate-700">Cách hiển thị đề khi học sinh làm bài:</span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                { mode: 'all', label: 'Hiện toàn bộ đề' },
+                { mode: 'one_by_one', label: 'Hiện từng câu một (kiểu phòng Live)' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.mode}
+                type="button"
+                onClick={() => setQuestionDisplayMode(opt.mode)}
+                className={`px-3 py-1.5 rounded-xl text-[11px] font-bold border transition-all cursor-pointer ${
+                  questionDisplayMode === opt.mode
+                    ? opt.mode === 'one_by_one'
+                      ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                      : 'bg-blue-600 text-white border-blue-600 shadow-xs'
                     : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
                 }`}
               >

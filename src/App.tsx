@@ -16,6 +16,7 @@ import {
   ClassroomChatMessage,
   AutoApprovalSettings,
   ScoreVisibilityMode,
+  ExamQuestionDisplayMode,
   AdminBroadcastMessage,
   BroadcastTargetAudience,
   BroadcastCategory,
@@ -2022,7 +2023,8 @@ export default function App() {
     closeTime?: string,
     enableScreenMonitoring?: boolean,
     maxInfractions?: number,
-    scoreVisibility?: ScoreVisibilityMode
+    scoreVisibility?: ScoreVisibilityMode,
+    questionDisplayMode?: ExamQuestionDisplayMode
   ) => {
     const targetExam = examsListRef.current.find((e) => e.id === examId);
     if (!targetExam || isExamDeletedLocally(examId)) return;
@@ -2059,6 +2061,7 @@ export default function App() {
       enableScreenMonitoring: enableScreenMonitoring !== undefined ? enableScreenMonitoring : targetExam.enableScreenMonitoring,
       maxInfractions: maxInfractions ?? targetExam.maxInfractions,
       scoreVisibility: scoreVisibility ?? targetExam.scoreVisibility,
+      questionDisplayMode: questionDisplayMode ?? targetExam.questionDisplayMode ?? 'all',
     };
 
     const nextTargetSet = new Set(allowedTargetClassIds);
@@ -2152,7 +2155,11 @@ export default function App() {
   };
 
   // Giao 1 đề thi vào 1 nhóm lớp nguyên tử từ màn hình nhóm lớp
-  const handleAssignSingleExamToClass = async (classId: string, examId: string) => {
+  const handleAssignSingleExamToClass = async (
+    classId: string,
+    examId: string,
+    questionDisplayMode?: ExamQuestionDisplayMode
+  ) => {
     if (!classId || !examId || isExamDeletedLocally(examId)) return;
     const targetExam = examsListRef.current.find((e) => e.id === examId);
     if (!targetExam) return;
@@ -2163,6 +2170,7 @@ export default function App() {
       ...targetExam,
       targetClassIds: nextTargets,
       distributionType: 'classroom',
+      questionDisplayMode: questionDisplayMode ?? targetExam.questionDisplayMode ?? 'all',
     };
 
     markClassExamAssigned(classId, examId);

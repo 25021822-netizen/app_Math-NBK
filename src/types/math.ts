@@ -196,6 +196,8 @@ export interface QuestionBankItem {
 
 export type ScoreVisibilityMode = 'immediate' | 'after_close' | 'hidden';
 
+export type ExamQuestionDisplayMode = 'all' | 'one_by_one';
+
 export interface Exam {
   id: string;
   title: string;
@@ -218,6 +220,7 @@ export interface Exam {
   targetClassIds?: string[]; // Danh sách nhóm lớp được giao đề
   allowViewAnswersAfterSubmit?: boolean; // Bật/tắt cho phép xem đáp án & lời giải chi tiết khi làm xong
   scoreVisibility?: ScoreVisibilityMode; // Cho biết điểm ngay ('immediate'), sau khi đóng/công bố ('after_close'), hoặc không cho biết điểm ('hidden')
+  questionDisplayMode?: ExamQuestionDisplayMode; // Cách hiển thị đề cho học sinh: toàn bộ danh sách ('all') hoặc từng câu một kiểu phòng Live ('one_by_one')
   enableScreenMonitoring?: boolean; // Bật/tắt ô kiểm soát màn hình: bắt buộc toàn màn hình, cấm chuyển tab, ghi nhật ký rời màn hình
   maxInfractions?: number; // Số lần vi phạm tối đa trước khi tự động nộp bài (mặc định: 3)
   variantCode?: string; // Mã đề khi trộn đề (VD: '101', '102')
@@ -241,6 +244,10 @@ export function getExamScoreVisibilityLabel(mode?: ScoreVisibilityMode): string 
   if (mode === 'hidden') return 'Không cho biết điểm';
   if (mode === 'after_close') return 'Biết điểm sau';
   return 'Biết điểm ngay';
+}
+
+export function getExamQuestionDisplayModeLabel(mode?: ExamQuestionDisplayMode): string {
+  return mode === 'one_by_one' ? 'Hiện từng câu một' : 'Hiện toàn bộ đề';
 }
 
 export function compareExamsByTitle(

@@ -207,10 +207,23 @@ function loadNotebooksFromStorage(key: string): InkNoteBook[] {
 
 const IDB_NAME = 'MathLikiInkNotesDB';
 const IDB_STORE = 'notebooks';
+const EMPTY_SELECTED_IDS: string[] = [];
+
+interface NotebookIndexMeta {
+  version: 2;
+  activeNotebookId: string;
+  order: string[];
+  activePages: Record<string, number>;
+  updatedAt: string;
+}
+
+let cachedIdbPromise: Promise<IDBDatabase | null> | null = null;
 
 function openNotesIdb(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === 'undefined') return Promise.resolve(null);
-  return new Promise((resolve) => {
+  if (cachedIdbPromise) return cachedIdbPromise;
+
+  cachedIdbPromise = new Promise((resolve) => {
     try {
       const req = indexedDB.open(IDB_NAME, 1);
       req.onupgradeneeded = () => {
@@ -219,40 +232,175 @@ function openNotesIdb(): Promise<IDBDatabase | null> {
           db.createObjectStore(IDB_STORE);
         }
       };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => resolve(null);
+      req.onsuccess = () => {
+        const db = req.result;
+        db.onversionchange = () => {
+          db.close();
+          cachedIdbPromise = null;
+        };
+        db.onclose = () => {
+          cachedIdbPromise = null;
+        };
+        resolve(db);
+      };
+      req.onerror = () => {
+        cachedIdbPromise = null;
+        resolve(null);
+      };
     } catch {
+      cachedIdbPromise = null;
       resolve(null);
     }
   });
+  return cachedIdbPromise;
 }
 
-async function readNotebooksFromIdb(key: string): Promise<InkNoteBook[] | null> {
+function isLightweightForLocalStorage(notebooks: InkNoteBook[]): boolean {
+  if (notebooks.length > 3) return false;
+  let totalPages = 0;
+  let totalElements = 0;
+  for (const nb of notebooks) {
+    totalPages += nb.pages.length;
+    if (totalPages > 4) return false;
+    for (const pg of nb.pages) {
+      if (pg.backgroundDataUrl) return false;
+      totalElements += pg.elements.length;
+      if (totalElements > 180) return false;
+      for (const el of pg.elements) {
+        if (el.kind === 'image') return false;
+      }
+    }
+  }
+  return true;
+}
+
+async function readNotebooksFromIdb(
+  key: string
+): Promise<{ notebooks: InkNoteBook[]; activeNotebookId?: string } | null> {
   const db = await openNotesIdb();
   if (!db) return null;
+
   return new Promise((resolve) => {
     try {
       const tx = db.transaction(IDB_STORE, 'readonly');
-      const req = tx.objectStore(IDB_STORE).get(key);
-      req.onsuccess = () => {
-        const val = req.result;
-        const sanitized = sanitizeNotebooks(val);
-        resolve(sanitized.length > 0 ? sanitized : null);
+      const store = tx.objectStore(IDB_STORE);
+      const metaReq = store.get(`${key}::meta`);
+      const legacyReq = store.get(key);
+
+      let metaRaw: NotebookIndexMeta | null = null;
+      let legacyRaw: unknown = null;
+
+      metaReq.onsuccess = () => {
+        metaRaw = (metaReq.result as NotebookIndexMeta) || null;
       };
-      req.onerror = () => resolve(null);
+      legacyReq.onsuccess = () => {
+        legacyRaw = legacyReq.result;
+      };
+
+      tx.oncomplete = () => {
+        const legacySanitized = sanitizeNotebooks(legacyRaw);
+        const legacyNewest = legacySanitized.reduce(
+          (m, n) => Math.max(m, Date.parse(n.updatedAt || '') || 0),
+          0
+        );
+
+        if (metaRaw && metaRaw.version === 2 && Array.isArray(metaRaw.order) && metaRaw.order.length > 0) {
+          try {
+            const nbTx = db.transaction(IDB_STORE, 'readonly');
+            const nbStore = nbTx.objectStore(IDB_STORE);
+            const fetched: Array<InkNoteBook | null> = new Array(metaRaw.order.length).fill(null);
+
+            metaRaw.order.forEach((id, i) => {
+              const r = nbStore.get(`${key}::nb::${id}`);
+              r.onsuccess = () => {
+                const candidate = sanitizeNotebooks(r.result ? [r.result] : []);
+                if (candidate[0]) {
+                  const savedPageIdx = metaRaw?.activePages?.[candidate[0].id];
+                  if (typeof savedPageIdx === 'number' && Number.isFinite(savedPageIdx)) {
+                    candidate[0].activePageIndex = Math.max(
+                      0,
+                      Math.min(candidate[0].pages.length - 1, savedPageIdx)
+                    );
+                  }
+                  fetched[i] = candidate[0];
+                }
+              };
+            });
+
+            nbTx.oncomplete = () => {
+              const v2List = fetched.filter((x): x is InkNoteBook => Boolean(x));
+              const v2Newest = v2List.reduce(
+                (m, n) => Math.max(m, Date.parse(n.updatedAt || '') || 0),
+                Date.parse(metaRaw?.updatedAt || '') || 0
+              );
+              if (v2List.length > 0 && v2Newest >= legacyNewest) {
+                resolve({
+                  notebooks: v2List,
+                  activeNotebookId: metaRaw?.activeNotebookId,
+                });
+              } else if (legacySanitized.length > 0) {
+                resolve({ notebooks: legacySanitized });
+              } else {
+                resolve(null);
+              }
+            };
+            nbTx.onerror = () => {
+              resolve(legacySanitized.length > 0 ? { notebooks: legacySanitized } : null);
+            };
+          } catch {
+            resolve(legacySanitized.length > 0 ? { notebooks: legacySanitized } : null);
+          }
+        } else {
+          resolve(legacySanitized.length > 0 ? { notebooks: legacySanitized } : null);
+        }
+      };
+
+      tx.onerror = () => resolve(null);
     } catch {
       resolve(null);
     }
   });
 }
 
-async function writeNotebooksToIdb(key: string, data: InkNoteBook[]): Promise<boolean> {
+async function writeNotebooksIncrementalToIdb(
+  key: string,
+  notebooks: InkNoteBook[],
+  dirtyIds: Set<string>,
+  deletedIds: Set<string>,
+  activeNotebookId: string,
+  activePages: Record<string, number>
+): Promise<boolean> {
   const db = await openNotesIdb();
   if (!db) return false;
   return new Promise((resolve) => {
     try {
       const tx = db.transaction(IDB_STORE, 'readwrite');
-      tx.objectStore(IDB_STORE).put(data, key);
+      const store = tx.objectStore(IDB_STORE);
+
+      for (const delId of deletedIds) {
+        store.delete(`${key}::nb::${delId}`);
+      }
+
+      for (const nb of notebooks) {
+        if (dirtyIds.has(nb.id)) {
+          const savedIdx = activePages[nb.id];
+          const toStore =
+            typeof savedIdx === 'number' && savedIdx !== nb.activePageIndex
+              ? { ...nb, activePageIndex: savedIdx }
+              : nb;
+          store.put(toStore, `${key}::nb::${nb.id}`);
+        }
+      }
+
+      const meta: NotebookIndexMeta = {
+        version: 2,
+        activeNotebookId,
+        order: notebooks.map((n) => n.id),
+        activePages,
+        updatedAt: new Date().toISOString(),
+      };
+      store.put(meta, `${key}::meta`);
+
       tx.oncomplete = () => resolve(true);
       tx.onerror = () => resolve(false);
     } catch {
@@ -454,7 +602,7 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
   );
 
   // ==========================================
-  // NOTEBOOKS STATE & PERSISTENCE
+  // NOTEBOOKS STATE & NON-BLOCKING PERSISTENCE
   // ==========================================
   const [notebooks, setNotebooks] = useState<InkNoteBook[]>(() => loadNotebooksFromStorage(storageKey));
 
@@ -463,44 +611,198 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
     return initial[0]?.id || '';
   });
 
+  const activeNotebook = useMemo(
+    () => notebooks.find((n) => n.id === activeNotebookId) || notebooks[0],
+    [notebooks, activeNotebookId]
+  );
+
+  const [activePageIndexState, setActivePageIndexState] = useState<number>(
+    () => activeNotebook?.activePageIndex ?? 0
+  );
+  const activePageIndexMapRef = useRef<Record<string, number>>({});
+
+  // Keep refs synchronized for zero-recreation callbacks & async background flush
+  const notebooksRef = useRef<InkNoteBook[]>(notebooks);
+  notebooksRef.current = notebooks;
+  const activeNotebookRef = useRef<InkNoteBook | undefined>(activeNotebook);
+  activeNotebookRef.current = activeNotebook;
+  const activeNotebookIdRef = useRef<string>(activeNotebook?.id || activeNotebookId);
+  activeNotebookIdRef.current = activeNotebook?.id || activeNotebookId;
+
+  const activePageIndex = Math.min(
+    Math.max(0, activePageIndexState),
+    Math.max(0, (activeNotebook?.pages?.length ?? 1) - 1)
+  );
+  const activePageIndexRef = useRef<number>(activePageIndex);
+  activePageIndexRef.current = activePageIndex;
+
+  const activePage: NotePage = useMemo(
+    () => activeNotebook?.pages?.[activePageIndex] || createBlankPage(),
+    [activeNotebook, activePageIndex]
+  );
+  const activePageRef = useRef<NotePage>(activePage);
+  activePageRef.current = activePage;
+
   useEffect(() => {
     if (!notebooks.some((n) => n.id === activeNotebookId) && notebooks[0]) {
       setActiveNotebookId(notebooks[0].id);
     }
   }, [notebooks, activeNotebookId]);
 
-  const prevStorageKeyRef = useRef<string>(storageKey);
   useEffect(() => {
+    if (!activeNotebook) return;
+    const saved = activePageIndexMapRef.current[activeNotebook.id] ?? activeNotebook.activePageIndex ?? 0;
+    const clamped = Math.min(Math.max(0, saved), Math.max(0, activeNotebook.pages.length - 1));
+    setActivePageIndexState(clamped);
+  }, [activeNotebook?.id]);
+
+  const storageKeyRef = useRef<string>(storageKey);
+  const prevStorageKeyRef = useRef<string>(storageKey);
+
+  // Dirty-tracking & non-blocking off-main-frame save scheduler
+  const dirtyNotebookIdsRef = useRef<Set<string>>(new Set());
+  const deletedNotebookIdsRef = useRef<Set<string>>(new Set());
+  const persistedV2IdsRef = useRef<Set<string>>(new Set());
+  const metaDirtyRef = useRef<boolean>(false);
+  const isDrawingRef = useRef<boolean>(false);
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const idleSaveHandleRef = useRef<number | null>(null);
+  const [saveWarning, setSaveWarning] = useState<string | null>(null);
+
+  const flushPersistenceNow = useCallback(async () => {
+    if (saveTimerRef.current !== null) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    if (idleSaveHandleRef.current !== null && typeof window !== 'undefined' && 'cancelIdleCallback' in window) {
+      (window as any).cancelIdleCallback(idleSaveHandleRef.current);
+      idleSaveHandleRef.current = null;
+    }
+
+    const dirtyIds = new Set(dirtyNotebookIdsRef.current);
+    const deletedIds = new Set(deletedNotebookIdsRef.current);
+    const metaDirty = metaDirtyRef.current;
+
+    if (dirtyIds.size === 0 && deletedIds.size === 0 && !metaDirty) {
+      return;
+    }
+
+    const currentNotebooks = notebooksRef.current;
+    // Guarantee every existing notebook has a v2 record before/with any v2 meta write
+    for (const nb of currentNotebooks) {
+      if (!persistedV2IdsRef.current.has(nb.id)) {
+        dirtyIds.add(nb.id);
+      }
+    }
+
+    dirtyNotebookIdsRef.current.clear();
+    deletedNotebookIdsRef.current.clear();
+    metaDirtyRef.current = false;
+
+    const currentKey = storageKeyRef.current;
+    const activeId = activeNotebookIdRef.current;
+
+    let savedLocal = false;
+    if (dirtyIds.size > 0 || deletedIds.size > 0) {
+      if (isLightweightForLocalStorage(currentNotebooks)) {
+        try {
+          localStorage.setItem(currentKey, JSON.stringify(currentNotebooks));
+          savedLocal = true;
+        } catch {}
+      }
+    }
+
+    const savedIdb = await writeNotebooksIncrementalToIdb(
+      currentKey,
+      currentNotebooks,
+      dirtyIds,
+      deletedIds,
+      activeId,
+      activePageIndexMapRef.current
+    );
+
+    if (savedIdb) {
+      dirtyIds.forEach((id) => persistedV2IdsRef.current.add(id));
+      deletedIds.forEach((id) => persistedV2IdsRef.current.delete(id));
+    }
+
+    if (savedIdb || savedLocal) {
+      setSaveWarning(null);
+    } else if (dirtyIds.size > 0) {
+      setSaveWarning('Bộ nhớ trình duyệt gần đầy, hãy xuất hình ảnh/PDF để lưu bản sao.');
+    }
+  }, []);
+
+  const scheduleBackgroundSave = useCallback(
+    (delayMs: number = 1400) => {
+      if (saveTimerRef.current !== null) {
+        clearTimeout(saveTimerRef.current);
+      }
+      saveTimerRef.current = setTimeout(() => {
+        saveTimerRef.current = null;
+        if (isDrawingRef.current) {
+          scheduleBackgroundSave(900);
+          return;
+        }
+        const runIdle = () => {
+          if (isDrawingRef.current) {
+            scheduleBackgroundSave(900);
+            return;
+          }
+          void flushPersistenceNow();
+        };
+        if (typeof window !== 'undefined' && typeof (window as any).requestIdleCallback === 'function') {
+          idleSaveHandleRef.current = (window as any).requestIdleCallback(runIdle, { timeout: 1500 });
+        } else {
+          runIdle();
+        }
+      }, delayMs);
+    },
+    [flushPersistenceNow]
+  );
+
+  const handleDrawingStateChange = useCallback((drawing: boolean) => {
+    isDrawingRef.current = drawing;
+  }, []);
+
+  useEffect(() => {
+    storageKeyRef.current = storageKey;
     if (prevStorageKeyRef.current === storageKey) return;
+    void flushPersistenceNow();
     prevStorageKeyRef.current = storageKey;
     const loaded = loadNotebooksFromStorage(storageKey);
+    activePageIndexMapRef.current = {};
+    dirtyNotebookIdsRef.current.clear();
+    deletedNotebookIdsRef.current.clear();
+    persistedV2IdsRef.current.clear();
+    metaDirtyRef.current = false;
     setNotebooks(loaded);
     setActiveNotebookId(loaded[0]?.id || '');
-  }, [storageKey]);
+    setActivePageIndexState(loaded[0]?.activePageIndex ?? 0);
+  }, [storageKey, flushPersistenceNow]);
 
-  const activeNotebook = useMemo(
-    () => notebooks.find((n) => n.id === activeNotebookId) || notebooks[0],
-    [notebooks, activeNotebookId]
-  );
-
-  const activePageIndex = Math.min(
-    Math.max(0, activeNotebook?.activePageIndex ?? 0),
-    Math.max(0, (activeNotebook?.pages?.length ?? 1) - 1)
-  );
-  const activePage: NotePage = useMemo(
-    () => activeNotebook?.pages?.[activePageIndex] || createBlankPage(),
-    [activeNotebook, activePageIndex]
-  );
-
-  // Hydrate newer copy from IndexedDB if localStorage was full on previous session
+  // Hydrate newer copy from IndexedDB if localStorage was skipped or full on previous session
   useEffect(() => {
     let cancelled = false;
-    readNotebooksFromIdb(storageKey).then((idbList) => {
-      if (cancelled || !idbList || idbList.length === 0) return;
+    readNotebooksFromIdb(storageKey).then((res) => {
+      if (cancelled || !res || res.notebooks.length === 0) return;
+      const idbList = res.notebooks;
       setNotebooks((prev) => {
         const prevNewest = prev.reduce((m, n) => Math.max(m, Date.parse(n.updatedAt || '') || 0), 0);
         const idbNewest = idbList.reduce((m, n) => Math.max(m, Date.parse(n.updatedAt || '') || 0), 0);
-        if (idbNewest > prevNewest || idbList.length > prev.length) {
+        const prevEmpty =
+          prev.length === 1 && prev[0].pages.length === 1 && prev[0].pages[0].elements.length === 0;
+        if (idbNewest > prevNewest || idbList.length > prev.length || prevEmpty) {
+          for (const n of idbList) {
+            activePageIndexMapRef.current[n.id] = n.activePageIndex || 0;
+          }
+          if (res.activeNotebookId && idbList.some((n) => n.id === res.activeNotebookId)) {
+            setActiveNotebookId(res.activeNotebookId);
+            const target = idbList.find((n) => n.id === res.activeNotebookId);
+            if (target) setActivePageIndexState(target.activePageIndex || 0);
+          } else if (idbList[0]) {
+            setActivePageIndexState(idbList[0].activePageIndex || 0);
+          }
           return idbList;
         }
         return prev;
@@ -511,25 +813,24 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
     };
   }, [storageKey]);
 
-  // Debounced localStorage + IndexedDB local save (zero Firebase quota usage)
-  const [saveWarning, setSaveWarning] = useState<string | null>(null);
+  // Flush unsaved edits cleanly when closing/hiding tab or unmounting Notes
   useEffect(() => {
-    const timer = setTimeout(async () => {
-      let savedLocal = false;
-      try {
-        localStorage.setItem(storageKey, JSON.stringify(notebooks));
-        savedLocal = true;
-      } catch {}
-
-      const savedIdb = await writeNotebooksToIdb(storageKey, notebooks);
-      if (savedLocal || savedIdb) {
-        setSaveWarning(null);
-      } else {
-        setSaveWarning('Bộ nhớ trình duyệt gần đầy, hãy xuất hình ảnh/PDF để lưu bản sao.');
+    const onVisibilityOrHide = () => {
+      if (document.visibilityState === 'hidden') {
+        void flushPersistenceNow();
       }
-    }, 320);
-    return () => clearTimeout(timer);
-  }, [notebooks, storageKey]);
+    };
+    const onPageHide = () => {
+      void flushPersistenceNow();
+    };
+    document.addEventListener('visibilitychange', onVisibilityOrHide);
+    window.addEventListener('pagehide', onPageHide);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityOrHide);
+      window.removeEventListener('pagehide', onPageHide);
+      void flushPersistenceNow();
+    };
+  }, [flushPersistenceNow]);
 
   // ==========================================
   // UI & TOOL STATES
@@ -633,10 +934,15 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
     })
       .then((newNb) => {
         if (cancelled) return;
+        dirtyNotebookIdsRef.current.add(newNb.id);
+        metaDirtyRef.current = true;
+        activePageIndexMapRef.current[newNb.id] = 0;
         setNotebooks((prev) => [newNb, ...prev]);
         setActiveNotebookId(newNb.id);
+        setActivePageIndexState(0);
         setSelectedIds([]);
         setTool('pen');
+        scheduleBackgroundSave(500);
         requestAnimationFrame(() => {
           viewportRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
           fitToViewportWidth();
@@ -694,21 +1000,22 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
 
   const handleFocusPage = useCallback(
     (pageIdx: number) => {
-      if (!activeNotebook || pageIdx === activePageIndex) return;
+      const nb = activeNotebookRef.current;
+      if (!nb || pageIdx === activePageIndexRef.current) return;
       setSelectedIds([]);
-      setNotebooks((prev) =>
-        prev.map((nb) =>
-          nb.id === activeNotebook.id ? { ...nb, activePageIndex: pageIdx } : nb
-        )
-      );
+      activePageIndexMapRef.current[nb.id] = pageIdx;
+      setActivePageIndexState(pageIdx);
+      metaDirtyRef.current = true;
+      scheduleBackgroundSave(1800);
     },
-    [activeNotebook, activePageIndex]
+    [scheduleBackgroundSave]
   );
 
   const handleCommitElementsForPage = useCallback(
     (pageIdx: number, nextElements: InkElement[], recordHistory: boolean = true) => {
-      if (!activeNotebook) return;
-      const targetPage = activeNotebook.pages[pageIdx];
+      const nb = activeNotebookRef.current;
+      if (!nb) return;
+      const targetPage = nb.pages[pageIdx];
       if (!targetPage) return;
 
       if (recordHistory) {
@@ -720,23 +1027,32 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
       }
 
       const now = new Date().toISOString();
+      activePageIndexMapRef.current[nb.id] = pageIdx;
+      if (activePageIndexRef.current !== pageIdx) {
+        setActivePageIndexState(pageIdx);
+      }
+
       setNotebooks((prev) =>
-        prev.map((nb) => {
-          if (nb.id !== activeNotebook.id) return nb;
-          const nextPages = nb.pages.map((p, idx) =>
+        prev.map((item) => {
+          if (item.id !== nb.id) return item;
+          const nextPages = item.pages.map((p, idx) =>
             idx === pageIdx ? { ...p, elements: nextElements } : p
           );
-          return { ...nb, updatedAt: now, activePageIndex: pageIdx, pages: nextPages };
+          return { ...item, updatedAt: now, activePageIndex: pageIdx, pages: nextPages };
         })
       );
+      dirtyNotebookIdsRef.current.add(nb.id);
+      metaDirtyRef.current = true;
+      scheduleBackgroundSave(1400);
     },
-    [activeNotebook]
+    [scheduleBackgroundSave]
   );
 
   const handleEraseElementsForPage = useCallback(
     (pageIdx: number, erasedIds: Set<string>, pushHistoryOnce: boolean) => {
-      if (!activeNotebook) return;
-      const targetPage = activeNotebook.pages[pageIdx];
+      const nb = activeNotebookRef.current;
+      if (!nb) return;
+      const targetPage = nb.pages[pageIdx];
       if (!targetPage) return;
 
       if (pushHistoryOnce) {
@@ -748,14 +1064,19 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
       }
 
       const now = new Date().toISOString();
+      activePageIndexMapRef.current[nb.id] = pageIdx;
+      if (activePageIndexRef.current !== pageIdx) {
+        setActivePageIndexState(pageIdx);
+      }
+
       setNotebooks((prev) =>
-        prev.map((nb) => {
-          if (nb.id !== activeNotebook.id) return nb;
+        prev.map((item) => {
+          if (item.id !== nb.id) return item;
           return {
-            ...nb,
+            ...item,
             updatedAt: now,
             activePageIndex: pageIdx,
-            pages: nb.pages.map((p, idx) =>
+            pages: item.pages.map((p, idx) =>
               idx === pageIdx
                 ? { ...p, elements: p.elements.filter((el) => !erasedIds.has(el.id)) }
                 : p
@@ -763,30 +1084,37 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
           };
         })
       );
+      dirtyNotebookIdsRef.current.add(nb.id);
+      metaDirtyRef.current = true;
+      scheduleBackgroundSave(1400);
     },
-    [activeNotebook]
+    [scheduleBackgroundSave]
   );
 
   const handleUpdatePageTitle = useCallback(
     (pageIdx: number, nextTitle: string) => {
-      if (!activeNotebook) return;
+      const nb = activeNotebookRef.current;
+      if (!nb) return;
       const now = new Date().toISOString();
       setNotebooks((prev) =>
-        prev.map((nb) => {
-          if (nb.id !== activeNotebook.id) return nb;
-          const nextPages = nb.pages.map((p, idx) =>
+        prev.map((item) => {
+          if (item.id !== nb.id) return item;
+          const nextPages = item.pages.map((p, idx) =>
             idx === pageIdx ? { ...p, pageTitle: nextTitle } : p
           );
           return {
-            ...nb,
-            title: pageIdx === 0 && nextTitle.trim() ? nextTitle.trim() : nb.title,
+            ...item,
+            title: pageIdx === 0 && nextTitle.trim() ? nextTitle.trim() : item.title,
             updatedAt: now,
             pages: nextPages,
           };
         })
       );
+      dirtyNotebookIdsRef.current.add(nb.id);
+      metaDirtyRef.current = true;
+      scheduleBackgroundSave(800);
     },
-    [activeNotebook]
+    [scheduleBackgroundSave]
   );
 
   const currentHistory = getPageHistory(activePage.id);
@@ -795,92 +1123,109 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
   void historyTick;
 
   const handleUndo = useCallback(() => {
-    if (!activeNotebook || !activePage) return;
-    const h = getPageHistory(activePage.id);
+    const nb = activeNotebookRef.current;
+    const pg = activePageRef.current;
+    const idx = activePageIndexRef.current;
+    if (!nb || !pg) return;
+    const h = getPageHistory(pg.id);
     if (h.past.length === 0) return;
     const prevElements = h.past.pop()!;
-    h.future.push(activePage.elements);
+    h.future.push(pg.elements);
     setSelectedIds([]);
     setHistoryTick((t) => t + 1);
 
     const now = new Date().toISOString();
     setNotebooks((prev) =>
-      prev.map((nb) =>
-        nb.id !== activeNotebook.id
-          ? nb
+      prev.map((item) =>
+        item.id !== nb.id
+          ? item
           : {
-              ...nb,
+              ...item,
               updatedAt: now,
-              pages: nb.pages.map((p, idx) =>
-                idx === activePageIndex ? { ...p, elements: prevElements } : p
+              pages: item.pages.map((p, pIdx) =>
+                pIdx === idx ? { ...p, elements: prevElements } : p
               ),
             }
       )
     );
-  }, [activeNotebook, activePage, activePageIndex]);
+    dirtyNotebookIdsRef.current.add(nb.id);
+    metaDirtyRef.current = true;
+    scheduleBackgroundSave(1200);
+  }, [scheduleBackgroundSave]);
 
   const handleRedo = useCallback(() => {
-    if (!activeNotebook || !activePage) return;
-    const h = getPageHistory(activePage.id);
+    const nb = activeNotebookRef.current;
+    const pg = activePageRef.current;
+    const idx = activePageIndexRef.current;
+    if (!nb || !pg) return;
+    const h = getPageHistory(pg.id);
     if (h.future.length === 0) return;
     const nextElements = h.future.pop()!;
-    h.past.push(activePage.elements);
+    h.past.push(pg.elements);
     setSelectedIds([]);
     setHistoryTick((t) => t + 1);
 
     const now = new Date().toISOString();
     setNotebooks((prev) =>
-      prev.map((nb) =>
-        nb.id !== activeNotebook.id
-          ? nb
+      prev.map((item) =>
+        item.id !== nb.id
+          ? item
           : {
-              ...nb,
+              ...item,
               updatedAt: now,
-              pages: nb.pages.map((p, idx) =>
-                idx === activePageIndex ? { ...p, elements: nextElements } : p
+              pages: item.pages.map((p, pIdx) =>
+                pIdx === idx ? { ...p, elements: nextElements } : p
               ),
             }
       )
     );
-  }, [activeNotebook, activePage, activePageIndex]);
+    dirtyNotebookIdsRef.current.add(nb.id);
+    metaDirtyRef.current = true;
+    scheduleBackgroundSave(1200);
+  }, [scheduleBackgroundSave]);
 
   // ==========================================
   // INSERT / APPEND PAGE (BETWEEN PAGES OR AT BOTTOM)
   // ==========================================
   const insertPageAtIndexAndScroll = useCallback(
     (insertIndex: number) => {
-      if (!activeNotebook) return;
+      const nb = activeNotebookRef.current;
+      const fallbackPage = activePageRef.current;
+      if (!nb) return;
 
-      const clampedIndex = Math.max(0, Math.min(activeNotebook.pages.length, insertIndex));
+      const clampedIndex = Math.max(0, Math.min(nb.pages.length, insertIndex));
       const templatePage =
-        activeNotebook.pages[Math.max(0, clampedIndex - 1)] ||
-        activeNotebook.pages[clampedIndex] ||
-        activePage;
+        nb.pages[Math.max(0, clampedIndex - 1)] || nb.pages[clampedIndex] || fallbackPage;
       const newPageStyle: PaperStyle = templatePage.backgroundDataUrl
         ? 'lined'
         : templatePage.paperStyle;
       const newPage = createBlankPage(newPageStyle, templatePage.paperTheme);
       const nextPages = [
-        ...activeNotebook.pages.slice(0, clampedIndex),
+        ...nb.pages.slice(0, clampedIndex),
         newPage,
-        ...activeNotebook.pages.slice(clampedIndex),
+        ...nb.pages.slice(clampedIndex),
       ];
 
       setSelectedIds([]);
       setConfirmDeletePage(false);
       setConfirmClearPage(false);
+      activePageIndexMapRef.current[nb.id] = clampedIndex;
+      setActivePageIndexState(clampedIndex);
       setNotebooks((prev) =>
-        prev.map((nb) =>
-          nb.id === activeNotebook.id
+        prev.map((item) =>
+          item.id === nb.id
             ? {
-                ...nb,
+                ...item,
                 updatedAt: new Date().toISOString(),
                 pages: nextPages,
                 activePageIndex: clampedIndex,
               }
-            : nb
+            : item
         )
       );
+      dirtyNotebookIdsRef.current.add(nb.id);
+      metaDirtyRef.current = true;
+      scheduleBackgroundSave(900);
 
       if (clampedIndex > 0 && clampedIndex < nextPages.length - 1) {
         showToast(`Đã thêm Trang ${clampedIndex + 1} vào giữa Trang ${clampedIndex} và Trang ${clampedIndex + 2}`);
@@ -899,39 +1244,50 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
         }, 40);
       });
     },
-    [activeNotebook, activePage, showToast]
+    [showToast, scheduleBackgroundSave]
   );
 
   const appendPageAndScroll = useCallback(() => {
-    if (!activeNotebook) return;
-    insertPageAtIndexAndScroll(activeNotebook.pages.length);
-  }, [activeNotebook, insertPageAtIndexAndScroll]);
+    const nb = activeNotebookRef.current;
+    if (!nb) return;
+    insertPageAtIndexAndScroll(nb.pages.length);
+  }, [insertPageAtIndexAndScroll]);
 
+  const scrollRafRef = useRef<number | null>(null);
   const handleViewportScroll = useCallback(() => {
-    const vp = viewportRef.current;
-    if (!vp || !activeNotebook) return;
+    if (scrollRafRef.current !== null) return;
+    scrollRafRef.current = requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      const vp = viewportRef.current;
+      const nb = activeNotebookRef.current;
+      if (!vp || !nb) return;
 
-    // Update activePageIndex based on scroll center
-    const midY = vp.scrollTop + vp.clientHeight * 0.45;
-    const pageEls = vp.querySelectorAll<HTMLElement>('[data-page-index]');
-    let detectedIdx = activePageIndex;
-    pageEls.forEach((el) => {
-      const top = el.offsetTop;
-      const bottom = top + el.offsetHeight;
-      if (midY >= top && midY <= bottom) {
-        const idx = Number(el.dataset.pageIndex);
-        if (Number.isFinite(idx)) detectedIdx = idx;
+      const midY = vp.scrollTop + vp.clientHeight * 0.45;
+      const pageEls = vp.querySelectorAll<HTMLElement>('[data-page-index]');
+      let detectedIdx = activePageIndexRef.current;
+      pageEls.forEach((el) => {
+        const top = el.offsetTop;
+        const bottom = top + el.offsetHeight;
+        if (midY >= top && midY <= bottom) {
+          const idx = Number(el.dataset.pageIndex);
+          if (Number.isFinite(idx)) detectedIdx = idx;
+        }
+      });
+
+      if (detectedIdx !== activePageIndexRef.current) {
+        activePageIndexMapRef.current[nb.id] = detectedIdx;
+        setActivePageIndexState(detectedIdx);
+        metaDirtyRef.current = true;
+        scheduleBackgroundSave(1800);
       }
     });
+  }, [scheduleBackgroundSave]);
 
-    if (detectedIdx !== activePageIndex) {
-      setNotebooks((prev) =>
-        prev.map((nb) =>
-          nb.id === activeNotebook.id ? { ...nb, activePageIndex: detectedIdx } : nb
-        )
-      );
-    }
-  }, [activeNotebook, activePageIndex]);
+  useEffect(() => {
+    return () => {
+      if (scrollRafRef.current !== null) cancelAnimationFrame(scrollRafRef.current);
+    };
+  }, []);
 
   const handleViewportWheel = (e: React.WheelEvent<HTMLDivElement>) => {
     if (e.ctrlKey || e.metaKey) {
@@ -1129,27 +1485,45 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
       activePage.paperStyle,
       activePage.paperTheme
     );
+    dirtyNotebookIdsRef.current.add(newNb.id);
+    metaDirtyRef.current = true;
+    activePageIndexMapRef.current[newNb.id] = 0;
     setNotebooks((prev) => [newNb, ...prev]);
     setActiveNotebookId(newNb.id);
+    setActivePageIndexState(0);
     setSelectedIds([]);
+    scheduleBackgroundSave(600);
     showToast('Đã tạo sổ ghi chú mới');
   };
 
   const handleDeleteNotebook = (nbId: string) => {
+    deletedNotebookIdsRef.current.add(nbId);
+    dirtyNotebookIdsRef.current.delete(nbId);
+    delete activePageIndexMapRef.current[nbId];
+    metaDirtyRef.current = true;
+
     if (notebooks.length <= 1) {
       const fresh = createNewNotebook('Nháp mới', 'Toán Học', 'lined', 'white');
+      dirtyNotebookIdsRef.current.add(fresh.id);
+      activePageIndexMapRef.current[fresh.id] = 0;
       setNotebooks([fresh]);
       setActiveNotebookId(fresh.id);
+      setActivePageIndexState(0);
       setConfirmDeleteNoteId(null);
+      scheduleBackgroundSave(400);
       return;
     }
     const remaining = notebooks.filter((n) => n.id !== nbId);
     setNotebooks(remaining);
     if (activeNotebookId === nbId && remaining[0]) {
       setActiveNotebookId(remaining[0].id);
+      setActivePageIndexState(
+        activePageIndexMapRef.current[remaining[0].id] ?? remaining[0].activePageIndex ?? 0
+      );
     }
     setConfirmDeleteNoteId(null);
     setSelectedIds([]);
+    scheduleBackgroundSave(400);
     showToast('Đã xóa sổ ghi chú');
   };
 
@@ -1163,6 +1537,9 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
           : nb
       )
     );
+    dirtyNotebookIdsRef.current.add(activeNotebook.id);
+    metaDirtyRef.current = true;
+    scheduleBackgroundSave(700);
     setEditingTitle(false);
   };
 
@@ -1175,6 +1552,9 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
           : nb
       )
     );
+    dirtyNotebookIdsRef.current.add(activeNotebook.id);
+    metaDirtyRef.current = true;
+    scheduleBackgroundSave(700);
   };
 
   const handleDuplicatePage = () => {
@@ -1189,6 +1569,8 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
       copyPage,
       ...activeNotebook.pages.slice(activePageIndex + 1),
     ];
+    activePageIndexMapRef.current[activeNotebook.id] = activePageIndex + 1;
+    setActivePageIndexState(activePageIndex + 1);
     setNotebooks((prev) =>
       prev.map((nb) =>
         nb.id === activeNotebook.id
@@ -1201,40 +1583,48 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
           : nb
       )
     );
+    dirtyNotebookIdsRef.current.add(activeNotebook.id);
+    metaDirtyRef.current = true;
+    scheduleBackgroundSave(900);
     showToast('Đã nhân bản trang hiện tại');
   };
 
   const handleDeletePageAtIndex = useCallback(
     (targetIndex: number) => {
-      if (!activeNotebook || activeNotebook.pages.length <= 1) return;
-      if (targetIndex < 0 || targetIndex >= activeNotebook.pages.length) return;
-      const removedPage = activeNotebook.pages[targetIndex];
-      const nextPages = activeNotebook.pages.filter((_, idx) => idx !== targetIndex);
+      const nb = activeNotebookRef.current;
+      if (!nb || nb.pages.length <= 1) return;
+      if (targetIndex < 0 || targetIndex >= nb.pages.length) return;
+      const curIdx = activePageIndexRef.current;
+      const removedPage = nb.pages[targetIndex];
+      const nextPages = nb.pages.filter((_, idx) => idx !== targetIndex);
       const nextIndex =
-        targetIndex < activePageIndex
-          ? Math.max(0, activePageIndex - 1)
-          : Math.min(activePageIndex, nextPages.length - 1);
+        targetIndex < curIdx ? Math.max(0, curIdx - 1) : Math.min(curIdx, nextPages.length - 1);
       if (removedPage?.id) {
         historyMapRef.current.delete(removedPage.id);
       }
       setSelectedIds([]);
       setConfirmDeletePage(false);
       setConfirmClearPage(false);
+      activePageIndexMapRef.current[nb.id] = nextIndex;
+      setActivePageIndexState(nextIndex);
       setNotebooks((prev) =>
-        prev.map((nb) =>
-          nb.id === activeNotebook.id
+        prev.map((item) =>
+          item.id === nb.id
             ? {
-                ...nb,
+                ...item,
                 updatedAt: new Date().toISOString(),
                 pages: nextPages,
                 activePageIndex: nextIndex,
               }
-            : nb
+            : item
         )
       );
+      dirtyNotebookIdsRef.current.add(nb.id);
+      metaDirtyRef.current = true;
+      scheduleBackgroundSave(800);
       showToast(`Đã xóa Trang ${targetIndex + 1}`);
     },
-    [activeNotebook, activePageIndex, showToast]
+    [showToast, scheduleBackgroundSave]
   );
 
   const handleDeleteCurrentPage = () => {
@@ -1255,6 +1645,9 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
             }
       )
     );
+    dirtyNotebookIdsRef.current.add(activeNotebook.id);
+    metaDirtyRef.current = true;
+    scheduleBackgroundSave(900);
     const wasDark = prevTheme === 'slate' || prevTheme === 'chalkboard';
     const isDark = theme === 'slate' || theme === 'chalkboard';
     if (!wasDark && isDark && penColor === '#0f172a') {
@@ -1479,9 +1872,14 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
         pages: importedPages,
       };
 
+      dirtyNotebookIdsRef.current.add(newNb.id);
+      metaDirtyRef.current = true;
+      activePageIndexMapRef.current[newNb.id] = 0;
       setNotebooks((prev) => [newNb, ...prev]);
       setActiveNotebookId(newNb.id);
+      setActivePageIndexState(0);
       setSelectedIds([]);
+      scheduleBackgroundSave(600);
 
       requestAnimationFrame(() => {
         viewportRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
@@ -1499,6 +1897,12 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
       setIsImportingPdf(false);
     }
   };
+
+  const handleDismissPopovers = useCallback(() => {
+    setShowShapeMenu((v) => (v ? false : v));
+    setShowSettingsMenu((v) => (v ? false : v));
+    setShowZoomMenu((v) => (v ? false : v));
+  }, []);
 
   const filteredNotebooks = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -2462,7 +2866,7 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
                     highlighterWidth={highlighterWidth}
                     stylusOnly={stylusOnly}
                     isSpacePressed={isSpacePressed}
-                    selectedIds={selectedIds}
+                    selectedIds={idx === activePageIndex ? selectedIds : EMPTY_SELECTED_IDS}
                     viewportRef={viewportRef}
                     onFocusPage={handleFocusPage}
                     onSelectIds={setSelectedIds}
@@ -2471,11 +2875,8 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
                     onUpdatePageTitle={handleUpdatePageTitle}
                     onInsertPageBefore={insertPageAtIndexAndScroll}
                     onDeletePage={handleDeletePageAtIndex}
-                    onDismissPopovers={() => {
-                      setShowShapeMenu(false);
-                      setShowSettingsMenu(false);
-                      setShowZoomMenu(false);
-                    }}
+                    onDismissPopovers={handleDismissPopovers}
+                    onDrawingStateChange={handleDrawingStateChange}
                   />
                 ))}
 

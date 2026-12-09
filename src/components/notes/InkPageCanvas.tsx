@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import {
   InkElement,
@@ -11,10 +11,14 @@ import {
   NotePage,
   PAGE_HEIGHT,
   PAGE_WIDTH,
+  PaperStyle,
+  PaperTheme,
   isShapeTool,
 } from './types';
 import {
+  PenCursorState,
   drawElement,
+  drawInkPenIncremental,
   drawInkShape,
   drawInkStroke,
   drawPageBackgroundImage,
@@ -26,6 +30,9 @@ import {
   scaleElement,
   translateElement,
 } from './inkRenderer';
+
+// Module-level decoded HTMLImageElement cache shared across page remounts & scrolling
+const SHARED_IMAGE_CACHE = new Map<string, HTMLImageElement>();
 
 type ResizeHandle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
 
@@ -207,13 +214,14 @@ export interface InkPageCanvasProps {
   onInsertPageBefore?: (pageIndex: number) => void;
   onDeletePage?: (pageIndex: number) => void;
   onDismissPopovers: () => void;
+  onDrawingStateChange?: (drawing: boolean) => void;
 }
 
 function createId(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 }
 
-export const InkPageCanvas: React.FC<InkPageCanvasProps> = ({
+const InkPageCanvasInner: React.FC<InkPageCanvasProps> = ({
   page,
   pageIndex,
   totalPages,
@@ -236,11 +244,44 @@ export const InkPageCanvas: React.FC<InkPageCanvasProps> = ({
   onInsertPageBefore,
   onDeletePage,
   onDismissPopovers,
+  onDrawingStateChange,
 }) => {
+  const pageContainerRef = useRef<HTMLDivElement | null>(null);
   const baseCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const overlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const imageCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
   const [imageLoadTick, setImageLoadTick] = useState<number>(0);
+  const [isNearViewport, setIsNearViewport] = useState<boolean>(
+    () => pageIndex < 3 || isActive
+  );
+
+  const renderedBaseRef = useRef<{
+    pageId: string;
+    paperStyle: PaperStyle;
+    paperTheme: PaperTheme;
+    backgroundDataUrl?: string;
+    pageHeight: number;
+    dpr: number;
+    elements: InkElement[];
+    hadHidden: boolean;
+    imageLoadTick: number;
+  } | null>(null);
+
+  const penOverlayCursorRef = useRef<{
+    strokeId: string;
+    cursor: PenCursorState;
+  } | null>(null);
+
+  const canvasRectRef = useRef<{
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  } | null>(null);
+
+  const handleImageLoaded = useCallback(() => {
+    renderedBaseRef.current = null;
+    setImageLoadTick((n) => n + 1);
+  }, []);
 
   const [editingTitleBox, setEditingTitleBox] = useState<boolean>(false);
   const [confirmDelete, setConfirmDelete] = useState<boolean>(false);
@@ -316,36 +357,63 @@ export const InkPageCanvas: React.FC<InkPageCanvasProps> = ({
 
   const pageSelectedIds = isActive ? selectedIds : [];
   const pageHeight = page.height || PAGE_HEIGHT;
+  const shouldRenderCanvas = isActive || isNearViewport;
+
+  useEffect(() => {
+    if (isActive) {
+      setIsNearViewport(true);
+    }
+  }, [isActive]);
+
+  useEffect(() => {
+    const el = pageContainerRef.current;
+    const root = viewportRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') {
+      setIsNearViewport(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.target === el) {
+            setIsNearViewport(entry.isIntersecting);
+          }
+        }
+      },
+      {
+        root: root || null,
+        rootMargin: '900px 0px',
+        threshold: 0,
+      }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [viewportRef]);
 
   const redrawBaseCanvas = useCallback(() => {
     const canvas = baseCanvasRef.current;
     if (!canvas) return;
+
+    if (!shouldRenderCanvas) {
+      if (canvas.width !== 0 || canvas.height !== 0) {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+      renderedBaseRef.current = null;
+      return;
+    }
+
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const targetW = Math.round(PAGE_WIDTH * dpr);
     const targetH = Math.round(pageHeight * dpr);
-    if (canvas.width !== targetW || canvas.height !== targetH) {
+    const resized = canvas.width !== targetW || canvas.height !== targetH;
+    if (resized) {
       canvas.width = targetW;
       canvas.height = targetH;
     }
 
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
-
-    ctx.save();
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    drawPaperBackground(
-      ctx,
-      PAGE_WIDTH,
-      pageHeight,
-      page.backgroundDataUrl ? 'blank' : page.paperStyle,
-      page.backgroundDataUrl ? 'white' : page.paperTheme
-    );
-
-    if (page.backgroundDataUrl) {
-      drawPageBackgroundImage(ctx, page, pageHeight, imageCacheRef.current, () =>
-        setImageLoadTick((n) => n + 1)
-      );
-    }
 
     const hiddenIds = draggingSelectionRef.current?.active
       ? draggingSelectionRef.current.ids
@@ -353,46 +421,168 @@ export const InkPageCanvas: React.FC<InkPageCanvasProps> = ({
       ? resizingSelectionRef.current.ids
       : null;
 
+    const prev = renderedBaseRef.current;
+    const effectiveStyle = page.backgroundDataUrl ? 'blank' : page.paperStyle;
+    const effectiveTheme = page.backgroundDataUrl ? 'white' : page.paperTheme;
+
+    // O(1) Incremental fast-path: if only new non-image element(s) were appended, draw ONLY those
+    if (
+      !resized &&
+      !hiddenIds &&
+      prev &&
+      !prev.hadHidden &&
+      prev.pageId === page.id &&
+      prev.paperStyle === effectiveStyle &&
+      prev.paperTheme === effectiveTheme &&
+      prev.backgroundDataUrl === page.backgroundDataUrl &&
+      prev.pageHeight === pageHeight &&
+      prev.dpr === dpr &&
+      prev.imageLoadTick === imageLoadTick &&
+      page.elements.length > prev.elements.length
+    ) {
+      let prefixMatches = true;
+      for (let i = 0; i < prev.elements.length; i++) {
+        if (prev.elements[i] !== page.elements[i]) {
+          prefixMatches = false;
+          break;
+        }
+      }
+      if (prefixMatches) {
+        let hasAppendedImage = false;
+        for (let i = prev.elements.length; i < page.elements.length; i++) {
+          if (page.elements[i].kind === 'image') {
+            hasAppendedImage = true;
+            break;
+          }
+        }
+        if (!hasAppendedImage) {
+          ctx.save();
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          for (let i = prev.elements.length; i < page.elements.length; i++) {
+            drawElement(ctx, page.elements[i], SHARED_IMAGE_CACHE, handleImageLoaded);
+          }
+          ctx.restore();
+          renderedBaseRef.current = {
+            pageId: page.id,
+            paperStyle: effectiveStyle,
+            paperTheme: effectiveTheme,
+            backgroundDataUrl: page.backgroundDataUrl,
+            pageHeight,
+            dpr,
+            elements: page.elements,
+            hadHidden: false,
+            imageLoadTick,
+          };
+          return;
+        }
+      }
+    }
+
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    drawPaperBackground(ctx, PAGE_WIDTH, pageHeight, effectiveStyle, effectiveTheme);
+
+    if (page.backgroundDataUrl) {
+      drawPageBackgroundImage(ctx, page, pageHeight, SHARED_IMAGE_CACHE, handleImageLoaded);
+    }
+
     for (const el of page.elements) {
       if (el.kind === 'image' && (!hiddenIds || !hiddenIds.has(el.id))) {
-        drawElement(ctx, el, imageCacheRef.current, () => setImageLoadTick((n) => n + 1));
+        drawElement(ctx, el, SHARED_IMAGE_CACHE, handleImageLoaded);
       }
     }
     for (const el of page.elements) {
       if (el.kind !== 'image' && (!hiddenIds || !hiddenIds.has(el.id))) {
-        drawElement(ctx, el, imageCacheRef.current, () => setImageLoadTick((n) => n + 1));
+        drawElement(ctx, el, SHARED_IMAGE_CACHE, handleImageLoaded);
       }
     }
     ctx.restore();
-  }, [page, pageHeight, imageLoadTick]);
+
+    renderedBaseRef.current = {
+      pageId: page.id,
+      paperStyle: effectiveStyle,
+      paperTheme: effectiveTheme,
+      backgroundDataUrl: page.backgroundDataUrl,
+      pageHeight,
+      dpr,
+      elements: page.elements,
+      hadHidden: Boolean(hiddenIds),
+      imageLoadTick,
+    };
+  }, [page, pageHeight, imageLoadTick, shouldRenderCanvas, handleImageLoaded]);
 
   const redrawOverlayCanvas = useCallback(() => {
     const canvas = overlayCanvasRef.current;
     if (!canvas) return;
+
+    if (!shouldRenderCanvas) {
+      if (canvas.width !== 0 || canvas.height !== 0) {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+      penOverlayCursorRef.current = null;
+      return;
+    }
+
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const targetW = Math.round(PAGE_WIDTH * dpr);
     const targetH = Math.round(pageHeight * dpr);
-    if (canvas.width !== targetW || canvas.height !== targetH) {
+    const resized = canvas.width !== targetW || canvas.height !== targetH;
+    if (resized) {
       canvas.width = targetW;
       canvas.height = targetH;
+      penOverlayCursorRef.current = null;
     }
 
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
+
+    const drag = draggingSelectionRef.current;
+    const resize = resizingSelectionRef.current;
+
+    // Fast O(1) incremental path when actively drawing with the opaque Pen tool
+    const activeStroke = activeStrokeRef.current;
+    const canUseIncrementalPen =
+      Boolean(activeStroke && activeStroke.tool === 'pen') &&
+      !drag?.active &&
+      !resize?.active &&
+      !activeShapeRef.current &&
+      pageSelectedIds.length === 0 &&
+      !lassoPointsRef.current &&
+      laserStrokesRef.current.length === 0;
+
+    if (canUseIncrementalPen && activeStroke) {
+      const existingCursor =
+        !resized && penOverlayCursorRef.current?.strokeId === activeStroke.id
+          ? penOverlayCursorRef.current.cursor
+          : null;
+      if (!existingCursor) {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+      }
+      ctx.save();
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const nextCursor = drawInkPenIncremental(ctx, activeStroke, existingCursor);
+      ctx.restore();
+      penOverlayCursorRef.current = {
+        strokeId: activeStroke.id,
+        cursor: nextCursor,
+      };
+      return;
+    }
+
+    penOverlayCursorRef.current = null;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
     ctx.save();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
     // 1. Dragged or Resized elements preview
-    const drag = draggingSelectionRef.current;
-    const resize = resizingSelectionRef.current;
     if (drag?.active) {
       ctx.save();
       ctx.translate(drag.dx, drag.dy);
       for (const el of page.elements) {
         if (drag.ids.has(el.id)) {
-          drawElement(ctx, el, imageCacheRef.current);
+          drawElement(ctx, el, SHARED_IMAGE_CACHE);
         }
       }
       ctx.restore();
@@ -400,14 +590,14 @@ export const InkPageCanvas: React.FC<InkPageCanvasProps> = ({
       for (const el of page.elements) {
         if (resize.ids.has(el.id)) {
           const scaled = scaleElement(el, resize.origBounds, resize.nextBounds);
-          drawElement(ctx, scaled, imageCacheRef.current);
+          drawElement(ctx, scaled, SHARED_IMAGE_CACHE);
         }
       }
     }
 
-    // 2. Active stroke
-    if (activeStrokeRef.current) {
-      drawInkStroke(ctx, activeStrokeRef.current);
+    // 2. Active stroke (pencil / highlighter / fallback)
+    if (activeStroke) {
+      drawInkStroke(ctx, activeStroke);
     }
 
     // 3. Active shape
@@ -583,7 +773,7 @@ export const InkPageCanvas: React.FC<InkPageCanvasProps> = ({
     }
 
     ctx.restore();
-  }, [page.elements, pageSelectedIds]);
+  }, [page.elements, pageSelectedIds, pageHeight, shouldRenderCanvas]);
 
   const scheduleOverlayRedraw = useCallback(() => {
     if (overlayRafRef.current !== null) return;
@@ -641,19 +831,37 @@ export const InkPageCanvas: React.FC<InkPageCanvasProps> = ({
     setEditingText(null);
   };
 
-  const getCanvasPoint = (e: React.PointerEvent<HTMLCanvasElement>): InkPoint | null => {
-    const canvas = overlayCanvasRef.current;
-    if (!canvas) return null;
-    const rect = canvas.getBoundingClientRect();
+  const getCanvasPointFromClient = (
+    clientX: number,
+    clientY: number,
+    pointerType: string,
+    pressure: number,
+    timeStamp?: number
+  ): InkPoint | null => {
+    let rect = canvasRectRef.current;
+    if (!rect) {
+      const canvas = overlayCanvasRef.current;
+      if (!canvas) return null;
+      const domRect = canvas.getBoundingClientRect();
+      rect = {
+        left: domRect.left,
+        top: domRect.top,
+        width: domRect.width,
+        height: domRect.height,
+      };
+    }
     if (rect.width <= 0 || rect.height <= 0) return null;
     const scaleX = PAGE_WIDTH / rect.width;
     const scaleY = pageHeight / rect.height;
-    const x = Math.max(0, Math.min(PAGE_WIDTH, (e.clientX - rect.left) * scaleX));
-    const y = Math.max(0, Math.min(pageHeight, (e.clientY - rect.top) * scaleY));
+    const x = Math.max(0, Math.min(PAGE_WIDTH, (clientX - rect.left) * scaleX));
+    const y = Math.max(0, Math.min(pageHeight, (clientY - rect.top) * scaleY));
     if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
-    const p = e.pointerType === 'pen' && e.pressure > 0 ? e.pressure : 0.5;
-    return { x, y, p, t: performance.now() };
+    const p = pointerType === 'pen' && pressure > 0 ? pressure : 0.5;
+    return { x, y, p, t: typeof timeStamp === 'number' && timeStamp > 0 ? timeStamp : performance.now() };
   };
+
+  const getCanvasPoint = (e: React.PointerEvent<HTMLCanvasElement>): InkPoint | null =>
+    getCanvasPointFromClient(e.clientX, e.clientY, e.pointerType, e.pressure, performance.now());
 
   const applyStrokeEraserAt = (x: number, y: number) => {
     const hit = page.elements.filter(
@@ -686,6 +894,7 @@ export const InkPageCanvas: React.FC<InkPageCanvasProps> = ({
       const vp = viewportRef.current;
       if (!vp) return;
       isPointerDownRef.current = true;
+      onDrawingStateChange?.(true);
       panningRef.current = {
         active: true,
         startClientX: e.clientX,
@@ -701,10 +910,25 @@ export const InkPageCanvas: React.FC<InkPageCanvasProps> = ({
 
     if (e.button !== 0) return;
 
+    const canvas = overlayCanvasRef.current;
+    if (canvas) {
+      const domRect = canvas.getBoundingClientRect();
+      canvasRectRef.current = {
+        left: domRect.left,
+        top: domRect.top,
+        width: domRect.width,
+        height: domRect.height,
+      };
+    }
+
     const pt = getCanvasPoint(e);
-    if (!pt) return;
+    if (!pt) {
+      canvasRectRef.current = null;
+      return;
+    }
 
     if (tool === 'text') {
+      canvasRectRef.current = null;
       const hitText = [...page.elements]
         .reverse()
         .find((el): el is InkTextItem => el.kind === 'text' && hitTestElement(el, pt.x, pt.y, 12));
@@ -731,6 +955,7 @@ export const InkPageCanvas: React.FC<InkPageCanvasProps> = ({
     }
 
     isPointerDownRef.current = true;
+    onDrawingStateChange?.(true);
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {}
@@ -971,11 +1196,30 @@ export const InkPageCanvas: React.FC<InkPageCanvasProps> = ({
     }
 
     if (activeStrokeRef.current) {
+      const nativeEvent = e.nativeEvent;
+      const coalesced =
+        typeof nativeEvent.getCoalescedEvents === 'function'
+          ? nativeEvent.getCoalescedEvents()
+          : null;
+      const samples = coalesced && coalesced.length > 0 ? coalesced : [nativeEvent];
       const pts = activeStrokeRef.current.points;
-      const last = pts[pts.length - 1];
-      const dist = Math.hypot(pt.x - last.x, pt.y - last.y);
-      if (dist >= 1.5) {
-        pts.push(pt);
+      let added = false;
+      for (const sample of samples) {
+        const sPt = getCanvasPointFromClient(
+          sample.clientX,
+          sample.clientY,
+          sample.pointerType || e.pointerType,
+          sample.pressure,
+          performance.now()
+        );
+        if (!sPt) continue;
+        const last = pts[pts.length - 1];
+        if (!last || Math.hypot(sPt.x - last.x, sPt.y - last.y) >= 1.5) {
+          pts.push(sPt);
+          added = true;
+        }
+      }
+      if (added) {
         scheduleOverlayRedraw();
       }
     }
@@ -983,6 +1227,8 @@ export const InkPageCanvas: React.FC<InkPageCanvasProps> = ({
 
   const handlePointerUp = () => {
     isPointerDownRef.current = false;
+    canvasRectRef.current = null;
+    onDrawingStateChange?.(false);
     eraserHistoryPushedRef.current = false;
     erasedThisGestureRef.current.clear();
 
@@ -1066,10 +1312,12 @@ export const InkPageCanvas: React.FC<InkPageCanvasProps> = ({
     if (activeStrokeRef.current) {
       const str = activeStrokeRef.current;
       activeStrokeRef.current = null;
+      penOverlayCursorRef.current = null;
       if (str.points.length > 0) {
         onCommitElements(pageIndex, [...page.elements, str]);
+      } else {
+        scheduleOverlayRedraw();
       }
-      scheduleOverlayRedraw();
     }
   };
 
@@ -1089,7 +1337,7 @@ export const InkPageCanvas: React.FC<InkPageCanvasProps> = ({
     page.elements.length > 0 || Boolean(page.backgroundDataUrl) || Boolean(page.pageTitle?.trim());
 
   return (
-    <div data-page-index={pageIndex} className="flex flex-col items-center shrink-0">
+    <div ref={pageContainerRef} data-page-index={pageIndex} className="flex flex-col items-center shrink-0">
       {/* Subtle Page Separator + Insert / Delete Page Actions */}
       {(pageIndex > 0 || totalPages > 1) && (
         <div className="w-full flex items-center justify-center py-3 select-none">
@@ -1382,3 +1630,5 @@ export const InkPageCanvas: React.FC<InkPageCanvasProps> = ({
     </div>
   );
 };
+
+export const InkPageCanvas = memo(InkPageCanvasInner);

@@ -5,7 +5,9 @@ import {
   ExamPartType,
   Classroom,
   ScoreVisibilityMode,
+  ExamQuestionDisplayMode,
   getExamScoreVisibilityLabel,
+  getExamQuestionDisplayModeLabel,
   QuestionBankItem,
   QuestionDifficulty,
   InteractiveEmbedConfig,
@@ -86,7 +88,8 @@ interface TeacherPortalViewProps {
     closeTime?: string,
     enableScreenMonitoring?: boolean,
     maxInfractions?: number,
-    scoreVisibility?: ScoreVisibilityMode
+    scoreVisibility?: ScoreVisibilityMode,
+    questionDisplayMode?: ExamQuestionDisplayMode
   ) => void;
   onSaveSingleExam?: (updatedExam: Exam) => number | Promise<number> | void;
   onReviewExamInNotes?: (exam: Exam) => void;
@@ -143,6 +146,7 @@ export const TeacherPortalView: React.FC<TeacherPortalViewProps> = ({
   const [assignScreenMonitoring, setAssignScreenMonitoring] = useState<boolean>(true);
   const [assignMaxInfractions, setAssignMaxInfractions] = useState<number>(3);
   const [assignScoreVisibility, setAssignScoreVisibility] = useState<ScoreVisibilityMode>('immediate');
+  const [assignQuestionDisplayMode, setAssignQuestionDisplayMode] = useState<ExamQuestionDisplayMode>('all');
   const [isSavingAssignment, setIsSavingAssignment] = useState<boolean>(false);
   const [syncingExamId, setSyncingExamId] = useState<string | null>(null);
   const [collapsedRepoGrades, setCollapsedRepoGrades] = useState<Record<10 | 11 | 12, boolean>>({
@@ -161,6 +165,7 @@ export const TeacherPortalView: React.FC<TeacherPortalViewProps> = ({
   const [editYear, setEditYear] = useState<number>(new Date().getFullYear());
   const [editDuration, setEditDuration] = useState<number>(90);
   const [editAllowViewAnswers, setEditAllowViewAnswers] = useState<boolean>(true);
+  const [editQuestionDisplayMode, setEditQuestionDisplayMode] = useState<ExamQuestionDisplayMode>('all');
   const [editQuestions, setEditQuestions] = useState<Question[]>([]);
   const [editExpandedQuestionIds, setEditExpandedQuestionIds] = useState<Record<string, boolean>>({});
   const [editFilterPart, setEditFilterPart] = useState<'all' | 'part_1_mcq' | 'part_2_true_false' | 'part_3_short_answer'>('all');
@@ -207,6 +212,7 @@ export const TeacherPortalView: React.FC<TeacherPortalViewProps> = ({
   // 4. Cho phép học sinh xem đáp án & lời giải chi tiết khi làm xong + chế độ hiển thị điểm
   const [manualAllowViewAnswers, setManualAllowViewAnswers] = useState<boolean>(true);
   const [manualScoreVisibility, setManualScoreVisibility] = useState<ScoreVisibilityMode>('immediate');
+  const [manualQuestionDisplayMode, setManualQuestionDisplayMode] = useState<ExamQuestionDisplayMode>('all');
 
   // 5. Ô kiểm soát màn hình & Chống gian lận khi thi (bắt buộc toàn màn hình, cấm chuyển tab)
   const [manualScreenMonitoring, setManualScreenMonitoring] = useState<boolean>(true);
@@ -304,6 +310,7 @@ export const TeacherPortalView: React.FC<TeacherPortalViewProps> = ({
   const [aiScreenMonitoring, setAiScreenMonitoring] = useState<boolean>(true);
   const [aiMaxInfractions, setAiMaxInfractions] = useState<number>(3);
   const [aiScoreVisibility, setAiScoreVisibility] = useState<ScoreVisibilityMode>('immediate');
+  const [aiQuestionDisplayMode, setAiQuestionDisplayMode] = useState<ExamQuestionDisplayMode>('all');
 
   // Mẫu mã nguồn LaTeX chuẩn Bộ Giáo dục & Đào tạo 2025 có câu đầu đề, trích dẫn nguồn và lời dẫn chung
   const SAMPLE_LATEX_BGD_EXAM = `% BỘ GIÁO DỤC VÀ ĐÀO TẠO - KỲ THI THAM KHẢO TỐT NGHIỆP THPT 2025
@@ -686,6 +693,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
         targetClassIds: undefined,
         allowViewAnswersAfterSubmit: true,
         scoreVisibility: aiScoreVisibility,
+        questionDisplayMode: aiQuestionDisplayMode,
         enableScreenMonitoring: aiScreenMonitoring,
         maxInfractions: aiMaxInfractions,
       };
@@ -713,6 +721,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
     setManualScreenMonitoring(aiScreenMonitoring);
     setManualMaxInfractions(aiMaxInfractions);
     setManualScoreVisibility(aiScoreVisibility);
+    setManualQuestionDisplayMode(aiQuestionDisplayMode);
     setCreationMode('manual');
     setPublishSuccessMessage(`Đã chuyển ${aiParsedExam.questions.length} câu hỏi sang Trình Tạo Đề Thủ Công để chỉnh sửa chi tiết!`);
     setTimeout(() => setPublishSuccessMessage(null), 4000);
@@ -731,6 +740,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
       targetClassIds: undefined,
       maxAttempts: aiMaxAttempts > 0 ? aiMaxAttempts : undefined,
       scoreVisibility: aiScoreVisibility,
+      questionDisplayMode: aiQuestionDisplayMode,
       enableScreenMonitoring: aiScreenMonitoring,
       maxInfractions: aiMaxInfractions,
     };
@@ -1093,6 +1103,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
     setAssignScreenMonitoring(exam.enableScreenMonitoring !== false);
     setAssignMaxInfractions(exam.maxInfractions || 3);
     setAssignScoreVisibility(exam.scoreVisibility || 'immediate');
+    setAssignQuestionDisplayMode(exam.questionDisplayMode || 'all');
   };
 
   // Xác nhận lưu giao đề thi từ kho đề cho các nhóm lớp (chỉ hỗ trợ giao cho nhóm lớp)
@@ -1115,10 +1126,13 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
           assignHasTimeWindow ? assignCloseTime : undefined,
           assignScreenMonitoring,
           assignMaxInfractions,
-          assignScoreVisibility
+          assignScoreVisibility,
+          assignQuestionDisplayMode
         );
       }
-      setPublishSuccessMessage(`Đã giao đề thi "${examToAssign.title}" cho ${assignTargetClassIds.length} nhóm lớp thành công!`);
+      setPublishSuccessMessage(
+        `Đã giao đề thi "${examToAssign.title}" cho ${assignTargetClassIds.length} nhóm lớp (${getExamQuestionDisplayModeLabel(assignQuestionDisplayMode)})!`
+      );
       setTimeout(() => setPublishSuccessMessage(null), 4000);
       setExamToAssign(null);
     } catch (err) {
@@ -1136,6 +1150,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
     setEditYear(exam.year || new Date().getFullYear());
     setEditDuration(exam.durationMinutes || 90);
     setEditAllowViewAnswers(exam.allowViewAnswersAfterSubmit !== false);
+    setEditQuestionDisplayMode(exam.questionDisplayMode || 'all');
     setEditQuestions(JSON.parse(JSON.stringify(exam.questions || [])));
     setEditExpandedQuestionIds({});
     setEditFilterPart('all');
@@ -1160,6 +1175,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
     );
     setManualAllowViewAnswers(exam.allowViewAnswersAfterSubmit !== false);
     setManualScoreVisibility(exam.scoreVisibility || 'immediate');
+    setManualQuestionDisplayMode(exam.questionDisplayMode || 'all');
     setManualScreenMonitoring(exam.enableScreenMonitoring !== false);
     setManualMaxInfractions(exam.maxInfractions || 3);
     setManualQuestions(JSON.parse(JSON.stringify(exam.questions || [])));
@@ -1235,6 +1251,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
         year: editYear,
         durationMinutes: safeDuration,
         allowViewAnswersAfterSubmit: editAllowViewAnswers,
+        questionDisplayMode: editQuestionDisplayMode,
         questions: normalizedQuestions,
         totalPoints: calculatedTotalPoints,
       };
@@ -1340,6 +1357,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
       targetClassIds: existingTargets,
       allowViewAnswersAfterSubmit: manualAllowViewAnswers,
       scoreVisibility: manualScoreVisibility,
+      questionDisplayMode: manualQuestionDisplayMode,
       enableScreenMonitoring: manualScreenMonitoring,
       maxInfractions: manualMaxInfractions,
     };
@@ -1538,6 +1556,55 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                   placeholder="Nhập tên giáo viên hoặc tổ bộ môn..."
                   className="w-full h-10 px-3.5 rounded-xl border border-slate-300 font-semibold focus:border-blue-600 focus:outline-none"
                 />
+              </div>
+            </div>
+
+            {/* Cách hiển thị đầu bài khi học sinh thi */}
+            <div className="p-4 rounded-2xl bg-white border border-slate-200 space-y-2.5 text-xs">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <span className="font-bold text-slate-800 block">Cách hiển thị đầu bài khi học sinh làm bài</span>
+                  <span className="text-[11px] text-slate-500">
+                    {manualQuestionDisplayMode === 'one_by_one'
+                      ? 'Hiện từng câu hỏi độc lập trên màn hình giống phòng Live kèm nút Câu trước / Câu tiếp.'
+                      : 'Hiện đầy đủ tất cả câu hỏi theo danh sách từng phần để học sinh cuộn xem.'}
+                  </span>
+                </div>
+                <span
+                  className={`text-[11px] font-bold px-2.5 py-1 rounded-lg self-start sm:self-auto ${
+                    manualQuestionDisplayMode === 'one_by_one'
+                      ? 'bg-indigo-100 text-indigo-800'
+                      : 'bg-blue-100 text-blue-800'
+                  }`}
+                >
+                  {getExamQuestionDisplayModeLabel(manualQuestionDisplayMode)}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {(
+                  [
+                    { mode: 'all', label: 'Hiện toàn bộ đề', desc: 'Danh sách đầy đủ theo từng phần' },
+                    { mode: 'one_by_one', label: 'Hiện từng câu một (kiểu phòng Live)', desc: 'Mỗi lần hiện 1 câu, chuyển câu trước/tiếp' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.mode}
+                    type="button"
+                    onClick={() => setManualQuestionDisplayMode(opt.mode)}
+                    className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
+                      manualQuestionDisplayMode === opt.mode
+                        ? opt.mode === 'one_by_one'
+                          ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                          : 'bg-blue-600 text-white border-blue-600 shadow-xs'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    <span className="font-bold text-xs block">{opt.label}</span>
+                    <span className={`text-[10px] block mt-0.5 ${manualQuestionDisplayMode === opt.mode ? 'text-white/90' : 'text-slate-500'}`}>
+                      {opt.desc}
+                    </span>
+                  </button>
+                ))}
               </div>
             </div>
 
@@ -2686,6 +2753,36 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                               : opt.mode === 'after_close'
                               ? 'bg-amber-600 text-white border-amber-600 shadow-xs'
                               : 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                            : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Kiểu hiển thị câu hỏi khi làm bài */}
+                <div className="pt-2 border-t border-slate-200/60 space-y-2">
+                  <label className="font-bold text-slate-700 block">
+                    Cách hiển thị đầu bài khi học sinh làm bài:
+                  </label>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {(
+                      [
+                        { mode: 'all', label: 'Hiện toàn bộ đề (danh sách)' },
+                        { mode: 'one_by_one', label: 'Hiện từng câu một (kiểu phòng Live)' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.mode}
+                        type="button"
+                        onClick={() => setAiQuestionDisplayMode(opt.mode)}
+                        className={`py-2 px-3 rounded-xl border text-xs font-bold transition-all cursor-pointer ${
+                          aiQuestionDisplayMode === opt.mode
+                            ? opt.mode === 'one_by_one'
+                              ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                              : 'bg-blue-600 text-white border-blue-600 shadow-xs'
                             : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
                         }`}
                       >
@@ -4051,6 +4148,57 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                                         })}
                                       </div>
                                     </div>
+
+                                    {/* Cách hiển thị đầu bài khi học sinh làm bài */}
+                                    <div className="flex items-center gap-2 flex-wrap pt-0.5">
+                                      <span className="text-[11px] text-slate-500 font-medium">Hiển thị câu hỏi:</span>
+                                      <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5">
+                                        {(
+                                          [
+                                            { mode: 'all', label: 'Toàn bộ đề', activeCls: 'bg-blue-600 text-white' },
+                                            { mode: 'one_by_one', label: 'Từng câu một (kiểu Live)', activeCls: 'bg-indigo-600 text-white' },
+                                          ] as const
+                                        ).map((opt) => {
+                                          const currentDisplayMode: ExamQuestionDisplayMode = exam.questionDisplayMode || 'all';
+                                          const isActive = currentDisplayMode === opt.mode;
+                                          return (
+                                            <button
+                                              key={opt.mode}
+                                              type="button"
+                                              onClick={() => {
+                                                if (currentDisplayMode === opt.mode) return;
+                                                const updatedExam: Exam = { ...exam, questionDisplayMode: opt.mode };
+                                                if (onSaveSingleExam) {
+                                                  onSaveSingleExam(updatedExam);
+                                                } else if (onAssignExamToClasses) {
+                                                  onAssignExamToClasses(
+                                                    exam.id,
+                                                    exam.targetClassIds || [],
+                                                    exam.targetClassIds && exam.targetClassIds.length > 0 ? 'classroom' : 'repository',
+                                                    exam.maxAttempts,
+                                                    exam.openTime,
+                                                    exam.closeTime,
+                                                    exam.enableScreenMonitoring,
+                                                    exam.maxInfractions,
+                                                    exam.scoreVisibility,
+                                                    opt.mode
+                                                  );
+                                                }
+                                                setPublishSuccessMessage(
+                                                  `Đã chuyển "${exam.title}" sang kiểu hiển thị: ${getExamQuestionDisplayModeLabel(opt.mode)}.`
+                                                );
+                                                setTimeout(() => setPublishSuccessMessage(null), 3500);
+                                              }}
+                                              className={`px-2 py-0.5 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                                                isActive ? opt.activeCls : 'text-slate-600 hover:text-slate-900'
+                                              }`}
+                                            >
+                                              {opt.label}
+                                            </button>
+                                          );
+                                        })}
+                                      </div>
+                                    </div>
                                   </div>
 
                                   {/* Nhóm nút thao tác có màu phân biệt rõ ràng */}
@@ -4445,6 +4593,51 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
               </p>
             </div>
 
+            {/* Cách hiển thị đầu bài khi học sinh thi (Toàn bộ hay Từng câu kiểu Live) */}
+            <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2 text-xs">
+              <span className="font-bold text-slate-700 block">
+                Cách hiển thị đầu bài khi học sinh làm bài:
+              </span>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {(
+                  [
+                    {
+                      mode: 'all',
+                      label: 'Hiện toàn bộ đề',
+                      desc: 'Hiện danh sách toàn bộ câu hỏi theo từng phần',
+                    },
+                    {
+                      mode: 'one_by_one',
+                      label: 'Hiện từng câu một (kiểu Live)',
+                      desc: 'Chỉ hiện 1 câu mỗi lần kèm nút Câu trước / Câu tiếp',
+                    },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.mode}
+                    type="button"
+                    onClick={() => setAssignQuestionDisplayMode(opt.mode)}
+                    className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
+                      assignQuestionDisplayMode === opt.mode
+                        ? opt.mode === 'one_by_one'
+                          ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                          : 'bg-blue-600 text-white border-blue-600 shadow-xs'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    <span className="font-bold text-[11px] block">{opt.label}</span>
+                    <span
+                      className={`text-[10px] block mt-0.5 ${
+                        assignQuestionDisplayMode === opt.mode ? 'text-white/90' : 'text-slate-500'
+                      }`}
+                    >
+                      {opt.desc}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
             <div className="flex gap-2.5 pt-2">
               <button
                 type="button"
@@ -4586,7 +4779,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                     </div>
                   </div>
 
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-2 border-t border-slate-100">
                     <label className="flex items-center gap-2 font-semibold text-slate-700 cursor-pointer">
                       <input
                         type="checkbox"
@@ -4597,9 +4790,45 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                       <span>Cho phép học sinh xem đáp án & lời giải sau khi nộp bài</span>
                     </label>
 
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="text-[11px] font-semibold text-slate-500">Hiển thị đề:</span>
+                      <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5">
+                        {(
+                          [
+                            { mode: 'all', label: 'Toàn bộ đề', activeCls: 'bg-blue-600 text-white' },
+                            { mode: 'one_by_one', label: 'Từng câu một', activeCls: 'bg-indigo-600 text-white' },
+                          ] as const
+                        ).map((opt) => (
+                          <button
+                            key={opt.mode}
+                            type="button"
+                            onClick={() => setEditQuestionDisplayMode(opt.mode)}
+                            className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
+                              editQuestionDisplayMode === opt.mode
+                                ? opt.activeCls
+                                : 'text-slate-600 hover:text-slate-900'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
                     <button
                       type="button"
-                      onClick={() => handleLoadExamIntoManualEditor({ ...examToEdit, title: editTitle, grade: editGrade, year: editYear, durationMinutes: editDuration, allowViewAnswersAfterSubmit: editAllowViewAnswers, questions: editQuestions })}
+                      onClick={() =>
+                        handleLoadExamIntoManualEditor({
+                          ...examToEdit,
+                          title: editTitle,
+                          grade: editGrade,
+                          year: editYear,
+                          durationMinutes: editDuration,
+                          allowViewAnswersAfterSubmit: editAllowViewAnswers,
+                          questionDisplayMode: editQuestionDisplayMode,
+                          questions: editQuestions,
+                        })
+                      }
                       className="sm:hidden text-blue-600 font-bold underline"
                     >
                       Mở trình soạn đầy đủ

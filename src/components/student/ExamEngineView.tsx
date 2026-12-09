@@ -40,6 +40,8 @@ import {
   LayoutGrid,
   ChevronDown,
   ChevronUp,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 
 interface ExamEngineViewProps {
@@ -102,6 +104,10 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
   const [isPaletteExpandedMobile, setIsPaletteExpandedMobile] = useState<boolean>(true);
   // Highlight tạm thời câu hỏi vừa nhảy tới
   const [highlightedQuestionId, setHighlightedQuestionId] = useState<string | null>(null);
+  // Chỉ số câu hỏi hiện tại khi bật chế độ "Hiện từng câu một (kiểu phòng Live)"
+  const [activeQuestionIndex, setActiveQuestionIndex] = useState<number>(0);
+  // Cho phép chuyển sang xem toàn bộ đề sau khi đã nộp bài (khi đề gốc ở chế độ từng câu một)
+  const [reviewFullListAfterSubmit, setReviewFullListAfterSubmit] = useState<boolean>(false);
   // Hiệu ứng pháo hoa chúc mừng khi hoàn thành nộp bài thi
   const [showCelebrationConfetti, setShowCelebrationConfetti] = useState<boolean>(false);
   const handleCelebrationComplete = useCallback(() => {
@@ -210,15 +216,62 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
     });
   };
 
+  // Danh sách câu hỏi sắp xếp chuẩn theo thứ tự Phần I -> Phần II -> Phần III
+  const orderedQuestions = useMemo(() => {
+    const part1 = exam.questions.filter((q) => q.part === 'part_1_mcq');
+    const part2 = exam.questions.filter((q) => q.part === 'part_2_true_false');
+    const part3 = exam.questions.filter((q) => q.part === 'part_3_short_answer');
+    const others = exam.questions.filter(
+      (q) => q.part !== 'part_1_mcq' && q.part !== 'part_2_true_false' && q.part !== 'part_3_short_answer'
+    );
+    return [...part1, ...part2, ...part3, ...others];
+  }, [exam.questions]);
+
+  const isOneByOneMode = exam.questionDisplayMode === 'one_by_one' && !(isSubmitted && reviewFullListAfterSubmit);
+  const safeActiveQuestionIndex =
+    orderedQuestions.length > 0 ? Math.min(Math.max(0, activeQuestionIndex), orderedQuestions.length - 1) : 0;
+  const activeOneByOneQuestion = orderedQuestions[safeActiveQuestionIndex] || null;
+
+  useEffect(() => {
+    if (!isOneByOneMode || orderedQuestions.length <= 1) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (showWarningModal || showSubmitModal || showExitModal || Boolean(zoomedImage) || Boolean(activeEmbedModal)) {
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName?.toUpperCase();
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) {
+        return;
+      }
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        setActiveQuestionIndex((prev) => Math.max(0, prev - 1));
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        setActiveQuestionIndex((prev) => Math.min(orderedQuestions.length - 1, prev + 1));
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOneByOneMode, orderedQuestions.length, showWarningModal, showSubmitModal, showExitModal, zoomedImage, activeEmbedModal]);
+
   const scrollToQuestion = (qId: string) => {
-    const el = document.getElementById(`question-card-${qId}`);
-    if (el) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      setHighlightedQuestionId(qId);
-      setTimeout(() => {
-        setHighlightedQuestionId((curr) => (curr === qId ? null : curr));
-      }, 1500);
+    if (isOneByOneMode) {
+      const idx = orderedQuestions.findIndex((item) => item.id === qId);
+      if (idx >= 0) {
+        setActiveQuestionIndex(idx);
+      }
     }
+    setTimeout(() => {
+      const el = document.getElementById(`question-card-${qId}`);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    }, 20);
+    setHighlightedQuestionId(qId);
+    setTimeout(() => {
+      setHighlightedQuestionId((curr) => (curr === qId ? null : curr));
+    }, 1500);
   };
 
   // Số lượt làm bài đã thực hiện của học sinh đối với đề thi này
@@ -249,6 +302,8 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
       answersRef.current = {};
       setFlaggedQuestionIds(new Set());
       setPaletteFilter('all');
+      setActiveQuestionIndex(0);
+      setReviewFullListAfterSubmit(false);
       setIsSubmitted(false);
       isSubmittedRef.current = false;
       setIsDisqualified(false);
@@ -880,6 +935,8 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
                   setScoreReport(null);
                   setFlaggedQuestionIds(new Set());
                   setPaletteFilter('all');
+                  setActiveQuestionIndex(0);
+                  setReviewFullListAfterSubmit(false);
                   try {
                     localStorage.removeItem(`math_draft_${studentId}_${exam.id}`);
                     localStorage.removeItem(`math_flags_${studentId}_${exam.id}`);
@@ -919,545 +976,523 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
         </div>
       )}
 
-      {/* Bố cục 2 cột: Danh sách câu hỏi & Bảng trạng thái câu hỏi */}
+      {/* Bố cục 2 cột: Danh sách / từng câu hỏi & Bảng trạng thái câu hỏi */}
       <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_310px] gap-6 items-start">
       <div className="space-y-6 min-w-0">
-      <div className="space-y-8">
-        {/* PHẦN 1: TRẮC NGHIỆM 4 PHƯƠNG ÁN */}
-        {exam.questions.some((q) => q.part === 'part_1_mcq') && (
-          <div className="space-y-4">
-            <div className="flex items-center justify-between pb-2 border-b border-slate-200">
-              <div className="flex items-center gap-2">
-                <span className="px-2.5 py-1 rounded-lg bg-blue-600 text-white font-extrabold text-xs">Phần I</span>
-                <h3 className="font-extrabold text-base text-slate-900">
-                  Câu Hỏi Trắc Nghiệm Nhiều Lựa Chọn (4 Chọn 1)
-                </h3>
+      {(() => {
+        const renderQuestionCard = (q: Question) => {
+          const result = scoreReport?.details[q.id];
+          const isFlagged = flaggedQuestionIds.has(q.id);
+          const isHighlighted = highlightedQuestionId === q.id;
+
+          const partAccentText =
+            q.part === 'part_2_true_false'
+              ? 'text-purple-600'
+              : q.part === 'part_3_short_answer'
+              ? 'text-amber-600'
+              : 'text-blue-600';
+          const highlightBorder =
+            q.part === 'part_2_true_false'
+              ? 'border-purple-500 ring-2 ring-purple-300'
+              : q.part === 'part_3_short_answer'
+              ? 'border-amber-500 ring-2 ring-amber-300'
+              : 'border-blue-500 ring-2 ring-blue-300';
+
+          return (
+            <div
+              key={q.id}
+              id={`question-card-${q.id}`}
+              className={`bg-white p-6 rounded-3xl border space-y-4 shadow-xs scroll-mt-24 transition-all ${
+                isHighlighted
+                  ? highlightBorder
+                  : isFlagged
+                  ? 'border-amber-300 ring-1 ring-amber-200'
+                  : 'border-slate-200'
+              }`}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="space-y-1 min-w-0 flex-1">
+                  <span className={`text-xs font-bold ${partAccentText}`}>Câu {q.questionNumber}:</span>
+                  <div className="text-sm font-semibold text-slate-900 leading-relaxed">
+                    <MathView math={q.prompt} />
+                  </div>
+                  {q.latex && <MathView math={q.latex} block />}
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  {!isSubmitted && isExamTimeActive && !isMaxAttemptsReached && (
+                    <button
+                      type="button"
+                      onClick={() => toggleFlagQuestion(q.id)}
+                      className={`px-2.5 py-1 rounded-xl text-[11px] font-bold border flex items-center gap-1 transition-colors cursor-pointer ${
+                        isFlagged
+                          ? 'bg-amber-100 text-amber-800 border-amber-300'
+                          : 'bg-slate-50 text-slate-500 border-slate-200 hover:bg-amber-50 hover:text-amber-700 hover:border-amber-200'
+                      }`}
+                      title={isFlagged ? 'Bỏ đánh dấu câu này' : 'Đánh dấu câu này để xem lại'}
+                    >
+                      <Flag size={12} className={isFlagged ? 'fill-amber-500 text-amber-600' : ''} />
+                      <span className="hidden sm:inline">{isFlagged ? 'Đã đánh dấu' : 'Đánh dấu'}</span>
+                    </button>
+                  )}
+                  <span className="text-xs font-mono font-bold text-slate-400">({q.points}đ)</span>
+                  {isSubmitted && canViewScore && result && (
+                    q.part === 'part_2_true_false' ? (
+                      <span className="px-2.5 py-1 rounded-lg text-xs font-bold bg-purple-100 text-purple-800">
+                        +{result.earned}đ ({result.correctCount}/4 ý)
+                      </span>
+                    ) : (
+                      <span
+                        className={`px-2.5 py-1 rounded-lg text-xs font-bold ${
+                          result.isCorrect ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-800'
+                        }`}
+                      >
+                        {result.isCorrect ? `+${q.points}đ` : '0đ'}
+                      </span>
+                    )
+                  )}
+                </div>
               </div>
-              <span className="text-xs text-blue-600 font-bold bg-blue-50 px-2.5 py-1 rounded-full">
-                Tổng:{' '}
-                {exam.questions
-                  .filter((q) => q.part === 'part_1_mcq')
-                  .reduce((sum, q) => sum + (q.points || 0), 0)
-                  .toFixed(2)}
-                đ
-              </span>
-            </div>
 
-            {exam.questions
-              .filter((q) => q.part === 'part_1_mcq')
-              .map((q) => {
-                const result = scoreReport?.details[q.id];
-                const isFlagged = flaggedQuestionIds.has(q.id);
-                const isHighlighted = highlightedQuestionId === q.id;
-                return (
+              {(q.pdfAttachmentUrl || q.imageAttachment) && (
+                <div className="p-2 bg-slate-50 rounded-2xl border border-slate-200 inline-block max-w-full">
                   <div
-                    key={q.id}
-                    id={`question-card-${q.id}`}
-                    className={`bg-white p-6 rounded-3xl border space-y-4 shadow-xs scroll-mt-24 transition-all ${
-                      isHighlighted
-                        ? 'border-blue-500 ring-2 ring-blue-300'
-                        : isFlagged
-                        ? 'border-amber-300 ring-1 ring-amber-200'
-                        : 'border-slate-200'
-                    }`}
+                    className="relative group cursor-pointer"
+                    onClick={() => setZoomedImage((q.pdfAttachmentUrl || q.imageAttachment)!)}
                   >
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="space-y-1">
-                        <span className="text-xs font-bold text-blue-600">Câu {q.questionNumber}:</span>
-                        <div className="text-sm font-semibold text-slate-900 leading-relaxed">
-                          <MathView math={q.prompt} />
-                        </div>
-                        {q.latex && <MathView math={q.latex} block />}
-                      </div>
+                    <ExamImage
+                      src={q.pdfAttachmentUrl || q.imageAttachment}
+                      alt="Hình vẽ đính kèm đề bài"
+                      className="max-h-56 max-w-full w-auto rounded-xl object-contain bg-white"
+                    />
+                    <div className="absolute inset-0 bg-slate-900/30 opacity-0 group-hover:opacity-100 rounded-xl flex items-center justify-center text-white text-xs font-bold transition-opacity">
+                      <ZoomIn size={16} className="mr-1" /> Phóng to hình ảnh
+                    </div>
+                  </div>
+                </div>
+              )}
 
-                      <div className="flex items-center gap-2 shrink-0">
-                        {!isSubmitted && isExamTimeActive && !isMaxAttemptsReached && (
-                          <button
-                            type="button"
-                            onClick={() => toggleFlagQuestion(q.id)}
-                            className={`px-2.5 py-1 rounded-xl text-[11px] font-bold border flex items-center gap-1 transition-colors cursor-pointer ${
-                              isFlagged
-                                ? 'bg-amber-100 text-amber-800 border-amber-300'
-                                : 'bg-slate-50 text-slate-500 border-slate-200 hover:bg-amber-50 hover:text-amber-700 hover:border-amber-200'
-                            }`}
-                            title={isFlagged ? 'Bỏ đánh dấu câu này' : 'Đánh dấu câu này để xem lại'}
-                          >
-                            <Flag size={12} className={isFlagged ? 'fill-amber-500 text-amber-600' : ''} />
-                            <span className="hidden sm:inline">{isFlagged ? 'Đã đánh dấu' : 'Đánh dấu'}</span>
-                          </button>
-                        )}
-                        <span className="text-xs font-mono font-bold text-slate-400">({q.points}đ)</span>
-                        {isSubmitted && canViewScore && result && (
+              {q.pdfAttachmentName && (
+                <div
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-semibold text-xs border ${
+                    q.part === 'part_3_short_answer'
+                      ? 'bg-amber-50 text-amber-700 border-amber-200'
+                      : 'bg-blue-50 text-blue-700 border-blue-200'
+                  }`}
+                >
+                  <Paperclip size={13} />
+                  <span>Tài liệu đính kèm: {q.pdfAttachmentName}</span>
+                </div>
+              )}
+
+              {q.interactiveEmbed && (
+                <div className="pt-1">
+                  <InteractiveEmbedButton embed={q.interactiveEmbed} onOpen={setActiveEmbedModal} />
+                </div>
+              )}
+
+              {q.optionsAttachmentUrl && (
+                <div
+                  className="p-2 bg-slate-50 rounded-2xl border border-slate-200 inline-block max-w-full my-2 cursor-pointer relative group"
+                  onClick={() => setZoomedImage(q.optionsAttachmentUrl!)}
+                >
+                  <ExamImage
+                    src={q.optionsAttachmentUrl}
+                    alt={
+                      q.part === 'part_2_true_false'
+                        ? 'Bảng 4 ý đúng sai'
+                        : q.part === 'part_3_short_answer'
+                        ? 'Đáp án/lời giải đính kèm'
+                        : 'Bảng 4 phương án lựa chọn'
+                    }
+                    className="max-h-56 max-w-full w-auto rounded-xl object-contain bg-white"
+                  />
+                  <div className="absolute inset-0 bg-slate-900/30 opacity-0 group-hover:opacity-100 rounded-xl flex items-center justify-center text-white text-xs font-bold transition-opacity">
+                    <ZoomIn size={16} className="mr-1" />{' '}
+                    {q.part === 'part_2_true_false'
+                      ? 'Phóng to bảng ý'
+                      : q.part === 'part_3_short_answer'
+                      ? 'Phóng to hình ảnh'
+                      : 'Phóng to bảng đáp án'}
+                  </div>
+                </div>
+              )}
+
+              {q.part === 'part_1_mcq' && (
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
+                    {q.options.map((opt) => {
+                      const isSelected = answers[q.id] === opt.key;
+                      const isCorrect = q.correctAnswer === opt.key;
+                      const canViewAnswer =
+                        isSubmitted && canViewScore && exam.allowViewAnswersAfterSubmit !== false && showDetailedAnswers;
+
+                      let borderClass = 'border-slate-200 hover:border-slate-300';
+                      if (isSelected) borderClass = 'border-blue-600 bg-blue-50/60 font-bold';
+
+                      if (canViewAnswer) {
+                        if (isCorrect) borderClass = 'border-emerald-500 bg-emerald-50 font-bold ring-2 ring-emerald-300';
+                        else if (isSelected) borderClass = 'border-rose-400 bg-rose-50';
+                      }
+
+                      return (
+                        <button
+                          key={opt.key}
+                          type="button"
+                          disabled={isSubmitted || isMaxAttemptsReached || !isExamTimeActive}
+                          onClick={() => setAnswers((prev) => ({ ...prev, [q.id]: opt.key }))}
+                          className={`p-3.5 rounded-2xl border text-left flex items-start gap-3 transition-all ${borderClass}`}
+                        >
                           <span
-                            className={`px-2.5 py-1 rounded-lg text-xs font-bold ${
-                              result.isCorrect ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-800'
+                            className={`w-6 h-6 rounded-lg font-bold text-xs flex items-center justify-center shrink-0 ${
+                              canViewAnswer && isCorrect
+                                ? 'bg-emerald-600 text-white'
+                                : isSelected
+                                ? 'bg-blue-600 text-white'
+                                : 'bg-slate-100 text-slate-700'
                             }`}
                           >
-                            {result.isCorrect ? `+${q.points}đ` : '0đ'}
+                            {opt.key}
                           </span>
-                        )}
+                          <div className="text-xs sm:text-sm text-slate-800 flex-1 min-w-0 leading-relaxed">
+                            {opt.text && <MathView math={opt.text} />}
+                            {opt.latex && <MathView math={opt.latex} block />}
+                            {opt.imageUrl && (
+                              <ExamImage
+                                src={opt.imageUrl}
+                                alt={`Phương án ${opt.key}`}
+                                className="block max-h-28 max-w-full w-auto h-auto object-contain rounded-lg border border-slate-200 mt-1 bg-white cursor-pointer hover:opacity-90"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setZoomedImage(opt.imageUrl!);
+                                }}
+                              />
+                            )}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {isSubmitted && canViewScore && exam.allowViewAnswersAfterSubmit !== false && showDetailedAnswers && q.explanation && (
+                    <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 text-xs text-slate-700 space-y-1">
+                      <span className="font-bold text-slate-900 flex items-center gap-1.5">
+                        <BookOpen size={14} className="text-blue-600" />
+                        <span>Lời giải chi tiết:</span>
+                      </span>
+                      <div className="leading-relaxed">
+                        <MathView math={q.explanation} />
                       </div>
                     </div>
+                  )}
+                </>
+              )}
 
-                    {/* Ảnh đính kèm câu hỏi nếu có */}
-                    {(q.pdfAttachmentUrl || q.imageAttachment) && (
-                      <div className="p-2 bg-slate-50 rounded-2xl border border-slate-200 inline-block max-w-full">
-                        <div className="relative group cursor-pointer" onClick={() => setZoomedImage((q.pdfAttachmentUrl || q.imageAttachment)!)}>
-                          <ExamImage
-                            src={q.pdfAttachmentUrl || q.imageAttachment}
-                            alt="Hình vẽ đính kèm đề bài"
-                            className="max-h-56 max-w-full w-auto rounded-xl object-contain bg-white"
-                          />
-                          <div className="absolute inset-0 bg-slate-900/30 opacity-0 group-hover:opacity-100 rounded-xl flex items-center justify-center text-white text-xs font-bold transition-opacity">
-                            <ZoomIn size={16} className="mr-1" /> Phóng to hình ảnh
+              {q.part === 'part_2_true_false' && (
+                <>
+                  <div className="space-y-2 pt-2">
+                    {q.items.map((item) => {
+                      const answerKey = `${q.id}_${item.subKey}`;
+                      const currentVal = answers[answerKey];
+                      const canViewAnswer =
+                        isSubmitted && canViewScore && exam.allowViewAnswersAfterSubmit !== false && showDetailedAnswers;
+
+                      return (
+                        <div
+                          key={item.id}
+                          className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3"
+                        >
+                          <div className="text-xs sm:text-sm text-slate-800 flex-1 min-w-0 leading-relaxed">
+                            <span className="font-bold text-purple-700 mr-2">{item.subKey})</span>
+                            {item.text && <MathView math={item.text} />}
+                            {item.latex && <MathView math={item.latex} block />}
+                            {item.imageUrl && (
+                              <ExamImage
+                                src={item.imageUrl}
+                                alt={`Ý ${item.subKey}`}
+                                className="block max-h-28 max-w-full w-auto h-auto object-contain rounded-lg border border-slate-200 mt-1 bg-white cursor-pointer hover:opacity-90"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setZoomedImage(item.imageUrl!);
+                                }}
+                              />
+                            )}
                           </div>
-                        </div>
-                      </div>
-                    )}
 
-                    {/* Tài liệu PDF đính kèm nếu có */}
-                    {q.pdfAttachmentName && (
-                      <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-50 text-blue-700 border border-blue-200 font-semibold text-xs">
-                        <Paperclip size={13} />
-                        <span>Tài liệu đính kèm: {q.pdfAttachmentName}</span>
-                      </div>
-                    )}
-
-                    {/* Mô phỏng 3D / Thí nghiệm tương tác nếu có */}
-                    {q.interactiveEmbed && (
-                      <div className="pt-1">
-                        <InteractiveEmbedButton
-                          embed={q.interactiveEmbed}
-                          onOpen={setActiveEmbedModal}
-                        />
-                      </div>
-                    )}
-
-                    {/* Ảnh khối đáp án đính kèm nếu có */}
-                    {q.optionsAttachmentUrl && (
-                      <div
-                        className="p-2 bg-slate-50 rounded-2xl border border-slate-200 inline-block max-w-full my-2 cursor-pointer relative group"
-                        onClick={() => setZoomedImage(q.optionsAttachmentUrl!)}
-                      >
-                        <ExamImage src={q.optionsAttachmentUrl} alt="Bảng 4 phương án lựa chọn" className="max-h-56 max-w-full w-auto rounded-xl object-contain bg-white" />
-                        <div className="absolute inset-0 bg-slate-900/30 opacity-0 group-hover:opacity-100 rounded-xl flex items-center justify-center text-white text-xs font-bold transition-opacity">
-                          <ZoomIn size={16} className="mr-1" /> Phóng to bảng đáp án
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Options */}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
-                      {q.options.map((opt) => {
-                        const isSelected = answers[q.id] === opt.key;
-                        const isCorrect = q.correctAnswer === opt.key;
-                        const canViewAnswer = isSubmitted && canViewScore && (exam.allowViewAnswersAfterSubmit !== false) && showDetailedAnswers;
-
-                        let borderClass = 'border-slate-200 hover:border-slate-300';
-                        if (isSelected) borderClass = 'border-blue-600 bg-blue-50/60 font-bold';
-
-                        if (canViewAnswer) {
-                          if (isCorrect) borderClass = 'border-emerald-500 bg-emerald-50 font-bold ring-2 ring-emerald-300';
-                          else if (isSelected) borderClass = 'border-rose-400 bg-rose-50';
-                        }
-
-                        return (
-                          <button
-                            key={opt.key}
-                            type="button"
-                            disabled={isSubmitted || isMaxAttemptsReached || !isExamTimeActive}
-                            onClick={() => setAnswers((prev) => ({ ...prev, [q.id]: opt.key }))}
-                            className={`p-3.5 rounded-2xl border text-left flex items-start gap-3 transition-all ${borderClass}`}
-                          >
-                            <span
-                              className={`w-6 h-6 rounded-lg font-bold text-xs flex items-center justify-center shrink-0 ${
-                                canViewAnswer && isCorrect
-                                  ? 'bg-emerald-600 text-white'
-                                  : isSelected
-                                  ? 'bg-blue-600 text-white'
-                                  : 'bg-slate-100 text-slate-700'
+                          <div className="flex items-center gap-2 shrink-0">
+                            {canViewAnswer && (
+                              <span
+                                className={`text-[11px] font-bold px-2 py-1 rounded-lg ${
+                                  item.isCorrect ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'
+                                }`}
+                              >
+                                Đ/A: {item.isCorrect ? 'Đúng' : 'Sai'}
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              disabled={isSubmitted || isMaxAttemptsReached || !isExamTimeActive}
+                              onClick={() => setAnswers((prev) => ({ ...prev, [answerKey]: true }))}
+                              className={`px-4 py-1.5 rounded-xl text-xs font-bold border transition-all ${
+                                currentVal === true
+                                  ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                                  : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
                               }`}
                             >
-                              {opt.key}
-                            </span>
-                            <div className="text-xs sm:text-sm text-slate-800 flex-1 min-w-0 leading-relaxed">
-                              {opt.text && <MathView math={opt.text} />}
-                              {opt.latex && <MathView math={opt.latex} block />}
-                              {opt.imageUrl && (
-                                <ExamImage
-                                  src={opt.imageUrl}
-                                  alt={`Phương án ${opt.key}`}
-                                  className="block max-h-28 max-w-full w-auto h-auto object-contain rounded-lg border border-slate-200 mt-1 bg-white cursor-pointer hover:opacity-90"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setZoomedImage(opt.imageUrl!);
-                                  }}
-                                />
-                              )}
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
+                              ĐÚNG
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isSubmitted || isMaxAttemptsReached || !isExamTimeActive}
+                              onClick={() => setAnswers((prev) => ({ ...prev, [answerKey]: false }))}
+                              className={`px-4 py-1.5 rounded-xl text-xs font-bold border transition-all ${
+                                currentVal === false
+                                  ? 'bg-rose-600 text-white border-rose-600 shadow-xs'
+                                  : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                              }`}
+                            >
+                              SAI
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
 
-                    {isSubmitted && canViewScore && (exam.allowViewAnswersAfterSubmit !== false) && showDetailedAnswers && q.explanation && (
-                      <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 text-xs text-slate-700 space-y-1">
-                        <span className="font-bold text-slate-900 block flex items-center gap-1.5">
-                          <BookOpen size={14} className="text-blue-600" />
-                          <span>Lời giải chi tiết:</span>
-                        </span>
-                        <div className="leading-relaxed">
+                  {isSubmitted && canViewScore && exam.allowViewAnswersAfterSubmit !== false && showDetailedAnswers && q.explanation && (
+                    <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 text-xs text-slate-700 space-y-1">
+                      <span className="font-bold text-slate-900 block">Lời giải chi tiết:</span>
+                      <div className="leading-relaxed">
+                        <MathView math={q.explanation} />
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+
+              {q.part === 'part_3_short_answer' && (
+                <>
+                  <div className="pt-2">
+                    <label className="text-xs font-semibold text-slate-600 block mb-1.5">
+                      Đáp án của bạn (Tối đa 4 ký tự: số, dấu âm, dấu phẩy, phân số):
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={4}
+                      disabled={isSubmitted || isMaxAttemptsReached || !isExamTimeActive}
+                      value={answers[q.id] || ''}
+                      onChange={(e) => setAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))}
+                      placeholder="VD: 4, -0.5, 2/3"
+                      className="w-full sm:w-64 h-11 px-4 rounded-xl border border-slate-300 font-mono font-bold text-base focus:border-amber-500 focus:outline-none"
+                    />
+                  </div>
+
+                  {isSubmitted && canViewScore && exam.allowViewAnswersAfterSubmit !== false && showDetailedAnswers && (
+                    <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 text-xs text-slate-700 space-y-1">
+                      <span className="font-bold text-amber-700 block">
+                        Đáp án chuẩn: <span className="font-mono">{q.correctAnswer}</span>
+                      </span>
+                      {q.explanation && (
+                        <div className="leading-relaxed mt-1">
                           <MathView math={q.explanation} />
                         </div>
-                      </div>
+                      )}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          );
+        };
+
+        if (isOneByOneMode && activeOneByOneQuestion) {
+          const activePartMeta =
+            activeOneByOneQuestion.part === 'part_2_true_false'
+              ? { badge: 'Phần II · Đúng / Sai (4 ý)', badgeCls: 'bg-purple-600 text-white' }
+              : activeOneByOneQuestion.part === 'part_3_short_answer'
+              ? { badge: 'Phần III · Trả lời ngắn', badgeCls: 'bg-amber-600 text-white' }
+              : { badge: 'Phần I · Trắc nghiệm 4 lựa chọn', badgeCls: 'bg-blue-600 text-white' };
+          const stagePercent = Math.round(((safeActiveQuestionIndex + 1) / Math.max(1, orderedQuestions.length)) * 100);
+          const isFirstQuestion = safeActiveQuestionIndex <= 0;
+          const isLastQuestion = safeActiveQuestionIndex >= orderedQuestions.length - 1;
+
+          return (
+            <div className="space-y-4">
+              {/* Thanh điều hướng câu hỏi kiểu Phòng Live */}
+              <div className="bg-white rounded-3xl border border-indigo-200/80 p-4 sm:p-5 shadow-xs space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2.5">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 font-extrabold text-xs tabular-nums">
+                      Câu {safeActiveQuestionIndex + 1} / {orderedQuestions.length}
+                    </span>
+                    <span className={`px-2.5 py-1 rounded-lg font-bold text-[11px] ${activePartMeta.badgeCls}`}>
+                      {activePartMeta.badge}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-semibold text-slate-500 tabular-nums">
+                      Đã làm <strong className="text-emerald-600">{answeredQuestionCount}/{totalQuestionCount}</strong> câu
+                    </span>
+                    {isSubmitted && (
+                      <button
+                        type="button"
+                        onClick={() => setReviewFullListAfterSubmit(true)}
+                        className="px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 font-bold text-[11px] cursor-pointer"
+                      >
+                        Xem toàn bộ đề
+                      </button>
                     )}
                   </div>
-                );
-              })}
-          </div>
-        )}
+                </div>
 
-        {/* PHẦN 2: TRẮC NGHIỆM ĐÚNG / SAI 4 Ý */}
-        {exam.questions.some((q) => q.part === 'part_2_true_false') && (
-          <div className="space-y-4">
-            <div className="flex items-center justify-between pb-2 border-b border-slate-200">
-              <div className="flex items-center gap-2">
-                <span className="px-2.5 py-1 rounded-lg bg-purple-600 text-white font-extrabold text-xs">Phần II</span>
-                <h3 className="font-extrabold text-base text-slate-900">
-                  Câu Hỏi Trắc Nghiệm Đúng / Sai (Mỗi câu gồm 4 ý độc lập)
-                </h3>
+                <div className="h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
+                  <div
+                    className="h-full bg-indigo-600 transition-all duration-200"
+                    style={{ width: `${stagePercent}%` }}
+                  />
+                </div>
               </div>
-              <span className="text-xs text-purple-600 font-bold bg-purple-50 px-2.5 py-1 rounded-full">
-                Tổng:{' '}
+
+              {/* Thẻ câu hỏi hiện tại */}
+              {renderQuestionCard(activeOneByOneQuestion)}
+
+              {/* Thanh chuyển câu trước / câu tiếp kiểu Phòng Live */}
+              <div className="p-4 rounded-3xl bg-white border border-slate-200 shadow-xs flex items-center justify-between gap-3">
+                <button
+                  type="button"
+                  disabled={isFirstQuestion}
+                  onClick={() => setActiveQuestionIndex((prev) => Math.max(0, prev - 1))}
+                  className="px-4 py-2.5 rounded-2xl border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed text-slate-700 font-bold text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <ChevronLeft size={16} />
+                  <span>Câu trước</span>
+                </button>
+
+                <span className="text-xs font-bold text-slate-500 tabular-nums">
+                  Câu {safeActiveQuestionIndex + 1} / {orderedQuestions.length}
+                </span>
+
+                {isLastQuestion && !isSubmitted && isExamTimeActive && !isMaxAttemptsReached ? (
+                  <button
+                    type="button"
+                    onClick={() => setShowSubmitModal(true)}
+                    className="px-5 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-xs flex items-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <Send size={14} />
+                    <span>Nộp Bài Thi</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={isLastQuestion}
+                    onClick={() => setActiveQuestionIndex((prev) => Math.min(orderedQuestions.length - 1, prev + 1))}
+                    className="px-4 py-2.5 rounded-2xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 disabled:cursor-not-allowed text-white font-bold text-xs shadow-xs flex items-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <span>Câu tiếp theo</span>
+                    <ChevronRight size={16} />
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        }
+
+        return (
+          <div className="space-y-8">
+            {isSubmitted && exam.questionDisplayMode === 'one_by_one' && reviewFullListAfterSubmit && (
+              <div className="p-3.5 rounded-2xl bg-indigo-50 border border-indigo-200 flex items-center justify-between gap-3 text-xs">
+                <span className="font-bold text-indigo-900">Đang xem toàn bộ danh sách câu hỏi sau khi nộp bài.</span>
+                <button
+                  type="button"
+                  onClick={() => setReviewFullListAfterSubmit(false)}
+                  className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-[11px] shrink-0 cursor-pointer"
+                >
+                  Quay lại chế độ từng câu
+                </button>
+              </div>
+            )}
+
+            {/* PHẦN 1: TRẮC NGHIỆM 4 PHƯƠNG ÁN */}
+            {exam.questions.some((q) => q.part === 'part_1_mcq') && (
+              <div className="space-y-4">
+                <div className="flex items-center justify-between pb-2 border-b border-slate-200">
+                  <div className="flex items-center gap-2">
+                    <span className="px-2.5 py-1 rounded-lg bg-blue-600 text-white font-extrabold text-xs">Phần I</span>
+                    <h3 className="font-extrabold text-base text-slate-900">
+                      Câu Hỏi Trắc Nghiệm Nhiều Lựa Chọn (4 Chọn 1)
+                    </h3>
+                  </div>
+                  <span className="text-xs text-blue-600 font-bold bg-blue-50 px-2.5 py-1 rounded-full">
+                    Tổng:{' '}
+                    {exam.questions
+                      .filter((q) => q.part === 'part_1_mcq')
+                      .reduce((sum, q) => sum + (q.points || 0), 0)
+                      .toFixed(2)}
+                    đ
+                  </span>
+                </div>
+
+                {exam.questions
+                  .filter((q) => q.part === 'part_1_mcq')
+                  .map((q) => renderQuestionCard(q))}
+              </div>
+            )}
+
+            {/* PHẦN 2: TRẮC NGHIỆM ĐÚNG / SAI 4 Ý */}
+            {exam.questions.some((q) => q.part === 'part_2_true_false') && (
+              <div className="space-y-4">
+                <div className="flex items-center justify-between pb-2 border-b border-slate-200">
+                  <div className="flex items-center gap-2">
+                    <span className="px-2.5 py-1 rounded-lg bg-purple-600 text-white font-extrabold text-xs">Phần II</span>
+                    <h3 className="font-extrabold text-base text-slate-900">
+                      Câu Hỏi Trắc Nghiệm Đúng / Sai (Mỗi câu gồm 4 ý độc lập)
+                    </h3>
+                  </div>
+                  <span className="text-xs text-purple-600 font-bold bg-purple-50 px-2.5 py-1 rounded-full">
+                    Tổng:{' '}
+                    {exam.questions
+                      .filter((q) => q.part === 'part_2_true_false')
+                      .reduce((sum, q) => sum + (q.points || 0), 0)
+                      .toFixed(2)}
+                    đ
+                  </span>
+                </div>
+
                 {exam.questions
                   .filter((q) => q.part === 'part_2_true_false')
-                  .reduce((sum, q) => sum + (q.points || 0), 0)
-                  .toFixed(2)}
-                đ
-              </span>
-            </div>
-
-            {exam.questions
-              .filter((q) => q.part === 'part_2_true_false')
-              .map((q) => {
-                const result = scoreReport?.details[q.id];
-                const isFlagged = flaggedQuestionIds.has(q.id);
-                const isHighlighted = highlightedQuestionId === q.id;
-                return (
-                  <div
-                    key={q.id}
-                    id={`question-card-${q.id}`}
-                    className={`bg-white p-6 rounded-3xl border space-y-4 shadow-xs scroll-mt-24 transition-all ${
-                      isHighlighted
-                        ? 'border-purple-500 ring-2 ring-purple-300'
-                        : isFlagged
-                        ? 'border-amber-300 ring-1 ring-amber-200'
-                        : 'border-slate-200'
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="space-y-1">
-                        <span className="text-xs font-bold text-purple-600">Câu {q.questionNumber}:</span>
-                        <div className="text-sm font-semibold text-slate-900 leading-relaxed">
-                          <MathView math={q.prompt} />
-                        </div>
-                        {q.latex && <MathView math={q.latex} block />}
-                      </div>
-
-                      <div className="flex items-center gap-2 shrink-0">
-                        {!isSubmitted && isExamTimeActive && !isMaxAttemptsReached && (
-                          <button
-                            type="button"
-                            onClick={() => toggleFlagQuestion(q.id)}
-                            className={`px-2.5 py-1 rounded-xl text-[11px] font-bold border flex items-center gap-1 transition-colors cursor-pointer ${
-                              isFlagged
-                                ? 'bg-amber-100 text-amber-800 border-amber-300'
-                                : 'bg-slate-50 text-slate-500 border-slate-200 hover:bg-amber-50 hover:text-amber-700 hover:border-amber-200'
-                            }`}
-                            title={isFlagged ? 'Bỏ đánh dấu câu này' : 'Đánh dấu câu này để xem lại'}
-                          >
-                            <Flag size={12} className={isFlagged ? 'fill-amber-500 text-amber-600' : ''} />
-                            <span className="hidden sm:inline">{isFlagged ? 'Đã đánh dấu' : 'Đánh dấu'}</span>
-                          </button>
-                        )}
-                        <span className="text-xs font-mono font-bold text-slate-400">({q.points}đ)</span>
-                        {isSubmitted && canViewScore && result && (
-                          <span className="px-2.5 py-1 rounded-lg text-xs font-bold bg-purple-100 text-purple-800">
-                            +{result.earned}đ ({result.correctCount}/4 ý)
-                          </span>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Ảnh đính kèm */}
-                    {(q.pdfAttachmentUrl || q.imageAttachment) && (
-                      <div className="p-2 bg-slate-50 rounded-2xl border border-slate-200 inline-block max-w-full">
-                        <div className="relative group cursor-pointer" onClick={() => setZoomedImage((q.pdfAttachmentUrl || q.imageAttachment)!)}>
-                          <ExamImage
-                            src={q.pdfAttachmentUrl || q.imageAttachment}
-                            alt="Hình vẽ đính kèm đề bài"
-                            className="max-h-56 max-w-full w-auto rounded-xl object-contain bg-white"
-                          />
-                          <div className="absolute inset-0 bg-slate-900/30 opacity-0 group-hover:opacity-100 rounded-xl flex items-center justify-center text-white text-xs font-bold transition-opacity">
-                            <ZoomIn size={16} className="mr-1" /> Phóng to hình ảnh
-                          </div>
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Ảnh khối 4 ý a, b, c, d nếu có */}
-                    {q.optionsAttachmentUrl && (
-                      <div
-                        className="p-2 bg-slate-50 rounded-2xl border border-slate-200 inline-block max-w-full my-2 cursor-pointer relative group"
-                        onClick={() => setZoomedImage(q.optionsAttachmentUrl!)}
-                      >
-                        <ExamImage src={q.optionsAttachmentUrl} alt="Bảng 4 ý đúng sai" className="max-h-56 max-w-full w-auto rounded-xl object-contain bg-white" />
-                        <div className="absolute inset-0 bg-slate-900/30 opacity-0 group-hover:opacity-100 rounded-xl flex items-center justify-center text-white text-xs font-bold transition-opacity">
-                          <ZoomIn size={16} className="mr-1" /> Phóng to bảng ý
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Mô phỏng 3D / Thí nghiệm tương tác nếu có */}
-                    {q.interactiveEmbed && (
-                      <div className="pt-1">
-                        <InteractiveEmbedButton
-                          embed={q.interactiveEmbed}
-                          onOpen={setActiveEmbedModal}
-                        />
-                      </div>
-                    )}
-
-                    {/* Bảng 4 ý a, b, c, d */}
-                    <div className="space-y-2 pt-2">
-                      {q.items.map((item) => {
-                        const answerKey = `${q.id}_${item.subKey}`;
-                        const currentVal = answers[answerKey];
-
-                        return (
-                          <div
-                            key={item.id}
-                            className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3"
-                          >
-                            <div className="text-xs sm:text-sm text-slate-800 flex-1 min-w-0 leading-relaxed">
-                              <span className="font-bold text-purple-700 mr-2">{item.subKey})</span>
-                              {item.text && <MathView math={item.text} />}
-                              {item.latex && <MathView math={item.latex} block />}
-                              {item.imageUrl && (
-                                <ExamImage
-                                  src={item.imageUrl}
-                                  alt={`Ý ${item.subKey}`}
-                                  className="block max-h-28 max-w-full w-auto h-auto object-contain rounded-lg border border-slate-200 mt-1 bg-white cursor-pointer hover:opacity-90"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setZoomedImage(item.imageUrl!);
-                                  }}
-                                />
-                              )}
-                            </div>
-
-                            <div className="flex items-center gap-2 shrink-0">
-                              <button
-                                type="button"
-                                disabled={isSubmitted || isMaxAttemptsReached || !isExamTimeActive}
-                                onClick={() => setAnswers((prev) => ({ ...prev, [answerKey]: true }))}
-                                className={`px-4 py-1.5 rounded-xl text-xs font-bold border transition-all ${
-                                  currentVal === true
-                                    ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
-                                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
-                                }`}
-                              >
-                                ĐÚNG
-                              </button>
-                              <button
-                                type="button"
-                                disabled={isSubmitted || isMaxAttemptsReached || !isExamTimeActive}
-                                onClick={() => setAnswers((prev) => ({ ...prev, [answerKey]: false }))}
-                                className={`px-4 py-1.5 rounded-xl text-xs font-bold border transition-all ${
-                                  currentVal === false
-                                    ? 'bg-rose-600 text-white border-rose-600 shadow-xs'
-                                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
-                                }`}
-                              >
-                                SAI
-                              </button>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-
-                    {isSubmitted && canViewScore && (exam.allowViewAnswersAfterSubmit !== false) && showDetailedAnswers && q.explanation && (
-                      <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 text-xs text-slate-700 space-y-1">
-                        <span className="font-bold text-slate-900 block">Lời giải chi tiết:</span>
-                        <div className="leading-relaxed">
-                          <MathView math={q.explanation} />
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-          </div>
-        )}
-
-        {/* PHẦN 3: CÂU TRẢ LỜI NGẮN (≤ 4 KÝ TỰ) */}
-        {exam.questions.some((q) => q.part === 'part_3_short_answer') && (
-          <div className="space-y-4">
-            <div className="flex items-center justify-between pb-2 border-b border-slate-200">
-              <div className="flex items-center gap-2">
-                <span className="px-2.5 py-1 rounded-lg bg-amber-600 text-white font-extrabold text-xs">Phần III</span>
-                <h3 className="font-extrabold text-base text-slate-900">
-                  Câu Hỏi Trả Lời Ngắn (Điền kết quả tối đa 4 ký tự)
-                </h3>
+                  .map((q) => renderQuestionCard(q))}
               </div>
-              <span className="text-xs text-amber-600 font-bold bg-amber-50 px-2.5 py-1 rounded-full">
-                Tổng:{' '}
+            )}
+
+            {/* PHẦN 3: CÂU TRẢ LỜI NGẮN (≤ 4 KÝ TỰ) */}
+            {exam.questions.some((q) => q.part === 'part_3_short_answer') && (
+              <div className="space-y-4">
+                <div className="flex items-center justify-between pb-2 border-b border-slate-200">
+                  <div className="flex items-center gap-2">
+                    <span className="px-2.5 py-1 rounded-lg bg-amber-600 text-white font-extrabold text-xs">Phần III</span>
+                    <h3 className="font-extrabold text-base text-slate-900">
+                      Câu Hỏi Trả Lời Ngắn (Điền kết quả tối đa 4 ký tự)
+                    </h3>
+                  </div>
+                  <span className="text-xs text-amber-600 font-bold bg-amber-50 px-2.5 py-1 rounded-full">
+                    Tổng:{' '}
+                    {exam.questions
+                      .filter((q) => q.part === 'part_3_short_answer')
+                      .reduce((sum, q) => sum + (q.points || 0), 0)
+                      .toFixed(2)}
+                    đ
+                  </span>
+                </div>
+
                 {exam.questions
                   .filter((q) => q.part === 'part_3_short_answer')
-                  .reduce((sum, q) => sum + (q.points || 0), 0)
-                  .toFixed(2)}
-                đ
-              </span>
-            </div>
-
-            {exam.questions
-              .filter((q) => q.part === 'part_3_short_answer')
-              .map((q) => {
-                const result = scoreReport?.details[q.id];
-                const isFlagged = flaggedQuestionIds.has(q.id);
-                const isHighlighted = highlightedQuestionId === q.id;
-                return (
-                  <div
-                    key={q.id}
-                    id={`question-card-${q.id}`}
-                    className={`bg-white p-6 rounded-3xl border space-y-4 shadow-xs scroll-mt-24 transition-all ${
-                      isHighlighted
-                        ? 'border-amber-500 ring-2 ring-amber-300'
-                        : isFlagged
-                        ? 'border-amber-300 ring-1 ring-amber-200'
-                        : 'border-slate-200'
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="space-y-1">
-                        <span className="text-xs font-bold text-amber-600">Câu {q.questionNumber}:</span>
-                        <div className="text-sm font-semibold text-slate-900 leading-relaxed">
-                          <MathView math={q.prompt} />
-                        </div>
-                        {q.latex && <MathView math={q.latex} block />}
-                      </div>
-
-                      <div className="flex items-center gap-2 shrink-0">
-                        {!isSubmitted && isExamTimeActive && !isMaxAttemptsReached && (
-                          <button
-                            type="button"
-                            onClick={() => toggleFlagQuestion(q.id)}
-                            className={`px-2.5 py-1 rounded-xl text-[11px] font-bold border flex items-center gap-1 transition-colors cursor-pointer ${
-                              isFlagged
-                                ? 'bg-amber-100 text-amber-800 border-amber-300'
-                                : 'bg-slate-50 text-slate-500 border-slate-200 hover:bg-amber-50 hover:text-amber-700 hover:border-amber-200'
-                            }`}
-                            title={isFlagged ? 'Bỏ đánh dấu câu này' : 'Đánh dấu câu này để xem lại'}
-                          >
-                            <Flag size={12} className={isFlagged ? 'fill-amber-500 text-amber-600' : ''} />
-                            <span className="hidden sm:inline">{isFlagged ? 'Đã đánh dấu' : 'Đánh dấu'}</span>
-                          </button>
-                        )}
-                        <span className="text-xs font-mono font-bold text-slate-400">({q.points}đ)</span>
-                        {isSubmitted && canViewScore && result && (
-                          <span
-                            className={`px-2.5 py-1 rounded-lg text-xs font-bold ${
-                              result.isCorrect ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-800'
-                            }`}
-                          >
-                            {result.isCorrect ? `+${q.points}đ` : '0đ'}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Ảnh đính kèm */}
-                    {(q.pdfAttachmentUrl || q.imageAttachment) && (
-                      <div className="p-2 bg-slate-50 rounded-2xl border border-slate-200 inline-block max-w-full">
-                        <div className="relative group cursor-pointer" onClick={() => setZoomedImage((q.pdfAttachmentUrl || q.imageAttachment)!)}>
-                          <ExamImage
-                            src={q.pdfAttachmentUrl || q.imageAttachment}
-                            alt="Hình vẽ đính kèm đề bài"
-                            className="max-h-56 max-w-full w-auto rounded-xl object-contain bg-white"
-                          />
-                          <div className="absolute inset-0 bg-slate-900/30 opacity-0 group-hover:opacity-100 rounded-xl flex items-center justify-center text-white text-xs font-bold transition-opacity">
-                            <ZoomIn size={16} className="mr-1" /> Phóng to hình ảnh
-                          </div>
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Ảnh khối đáp án / lời giải nếu có */}
-                    {q.optionsAttachmentUrl && (
-                      <div
-                        className="p-2 bg-slate-50 rounded-2xl border border-slate-200 inline-block max-w-full my-2 cursor-pointer relative group"
-                        onClick={() => setZoomedImage(q.optionsAttachmentUrl!)}
-                      >
-                        <ExamImage src={q.optionsAttachmentUrl} alt="Đáp án/lời giải đính kèm" className="max-h-56 max-w-full w-auto rounded-xl object-contain bg-white" />
-                        <div className="absolute inset-0 bg-slate-900/30 opacity-0 group-hover:opacity-100 rounded-xl flex items-center justify-center text-white text-xs font-bold transition-opacity">
-                          <ZoomIn size={16} className="mr-1" /> Phóng to hình ảnh
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Tài liệu đính kèm */}
-                    {q.pdfAttachmentName && (
-                      <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 text-amber-700 border border-amber-200 font-semibold text-xs">
-                        <Paperclip size={13} />
-                        <span>Tài liệu đính kèm: {q.pdfAttachmentName}</span>
-                      </div>
-                    )}
-
-                    {/* Mô phỏng 3D / Thí nghiệm tương tác nếu có */}
-                    {q.interactiveEmbed && (
-                      <div className="pt-1">
-                        <InteractiveEmbedButton
-                          embed={q.interactiveEmbed}
-                          onOpen={setActiveEmbedModal}
-                        />
-                      </div>
-                    )}
-
-                    {/* Input trả lời ngắn */}
-                    <div className="pt-2">
-                      <label className="text-xs font-semibold text-slate-600 block mb-1.5">
-                        Đáp án của bạn (Tối đa 4 ký tự: số, dấu âm, dấu phẩy, phân số):
-                      </label>
-                      <input
-                        type="text"
-                        maxLength={4}
-                        disabled={isSubmitted || isMaxAttemptsReached || !isExamTimeActive}
-                        value={answers[q.id] || ''}
-                        onChange={(e) => setAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))}
-                        placeholder="VD: 4, -0.5, 2/3"
-                        className="w-full sm:w-64 h-11 px-4 rounded-xl border border-slate-300 font-mono font-bold text-base focus:border-amber-500 focus:outline-none"
-                      />
-                    </div>
-
-                    {isSubmitted && canViewScore && (exam.allowViewAnswersAfterSubmit !== false) && showDetailedAnswers && (
-                      <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 text-xs text-slate-700 space-y-1">
-                        <span className="font-bold text-amber-700 block">
-                          Đáp án chuẩn: <span className="font-mono">{q.correctAnswer}</span>
-                        </span>
-                        {q.explanation && (
-                          <div className="leading-relaxed mt-1">
-                            <MathView math={q.explanation} />
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
+                  .map((q) => renderQuestionCard(q))}
+              </div>
+            )}
           </div>
-        )}
-      </div>
+        );
+      })()}
 
       {/* Bottom Submission Action Bar */}
       {!isSubmitted && isExamTimeActive && !isMaxAttemptsReached && (
@@ -1612,6 +1647,7 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
                       const flagged = flaggedQuestionIds.has(q.id);
                       const subCount = part === 'part_2_true_false' ? getPart2AnsweredSubCount(q) : 0;
                       const result = scoreReport?.details[q.id];
+                      const isCurrentOneByOne = isOneByOneMode && activeOneByOneQuestion?.id === q.id;
 
                       let btnStyle = 'bg-white text-slate-700 border-slate-300 hover:border-blue-400 hover:bg-blue-50';
                       if (isSubmitted && canViewScore && result) {
@@ -1640,7 +1676,9 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
                           type="button"
                           onClick={() => scrollToQuestion(q.id)}
                           title={`Câu ${q.questionNumber}${answered ? (part === 'part_2_true_false' && subCount < 4 ? ` (Đã làm ${subCount}/4 ý)` : ' (Đã làm)') : ' (Chưa làm)'}${flagged ? ' · Đã đánh dấu' : ''}`}
-                          className={`relative h-9 rounded-xl border text-xs font-extrabold flex items-center justify-center transition-all cursor-pointer ${btnStyle}`}
+                          className={`relative h-9 rounded-xl border text-xs font-extrabold flex items-center justify-center transition-all cursor-pointer ${btnStyle} ${
+                            isCurrentOneByOne ? 'ring-2 ring-indigo-600 ring-offset-1' : ''
+                          }`}
                         >
                           <span>{q.questionNumber}</span>
                           {flagged && (
