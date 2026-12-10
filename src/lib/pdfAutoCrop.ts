@@ -1,5 +1,10 @@
 import { Question, QuestionPart1MCQ, QuestionPart2TrueFalse, QuestionPart3ShortAnswer } from '../types/math';
-import { extractAnswerKeysFromTable, extractExamMetadataFromHeader } from './latexExamParser';
+import {
+  extractAnswerKeysFromTable,
+  extractExamMetadataFromHeader,
+  extractTfAnswersFromExplanation,
+  parseTfAnswerSequence,
+} from './latexExamParser';
 import { cleanQuestionStemPrefix, extractStructuredQuestionContent } from './questionTextExtractor';
 
 export type AutoCropMode = 'image_crop' | 'extract_text';
@@ -590,6 +595,37 @@ function extractPositionedSegments(
 }
 
 /**
+ * Gom các segment cùng hàng ngang thành một chuỗi phân tách bởi " | " để giữ nguyên cấu trúc bảng đáp án PDF
+ * (VD: bảng BGD 2025 dạng lưới Câu 1..4 và hàng a), b), c), d) Đ/S).
+ */
+function buildRowJoinedLinesFromSegments(segments: PdfTextSegment[]): string[] {
+  if (!segments || segments.length === 0) return [];
+  const sorted = [...segments].sort((a, b) => a.yTop - b.yTop || a.xMin - b.xMin);
+  const rows: PdfTextSegment[][] = [];
+  for (const seg of sorted) {
+    const lastRow = rows[rows.length - 1];
+    if (lastRow) {
+      const refSeg = lastRow[0];
+      const tol = Math.max(10, Math.min(20, (refSeg.yBottom - refSeg.yTop) * 0.65));
+      if (Math.abs(seg.yTop - refSeg.yTop) <= tol) {
+        lastRow.push(seg);
+        continue;
+      }
+    }
+    rows.push([seg]);
+  }
+  return rows
+    .map((row) => {
+      row.sort((a, b) => a.xMin - b.xMin);
+      return row
+        .map((s) => s.text.trim())
+        .filter(Boolean)
+        .join(' | ');
+    })
+    .filter(Boolean);
+}
+
+/**
  * Quét xuống phía dưới dòng chữ cuối cùng của câu hỏi để giữ trọn hình vẽ/đồ thị đi kèm
  * mà không ôm thừa khoảng trắng trống hoặc chân trang bên dưới.
  */
@@ -960,9 +996,26 @@ function finalizeQuestionsFromRaw(
   structuredEntries: VisionAnswerKeyEntry[] = [],
   cropMode: AutoCropMode = 'extract_text'
 ): Question[] {
-  const parsedKeys = answerKeyText
-    ? extractAnswerKeysFromTable(answerKeyText, true)
-    : extractAnswerKeysFromTable(fullDocumentText, false);
+  // Hợp nhất đáp án từ toàn bộ văn bản trước, sau đó phủ kết quả từ phần answerKeyText chuyên biệt (tránh bỏ sót Đúng/Sai khi answerKeyText chỉ có 1 phần)
+  const docKeys = fullDocumentText ? extractAnswerKeysFromTable(fullDocumentText, false) : extractAnswerKeysFromTable('', false);
+  const ansKeys = answerKeyText ? extractAnswerKeysFromTable(answerKeyText, true) : null;
+
+  const parsedKeys = {
+    mcqAnswers: { ...docKeys.mcqAnswers, ...(ansKeys?.mcqAnswers || {}) },
+    tfAnswers: { ...docKeys.tfAnswers, ...(ansKeys?.tfAnswers || {}) },
+    shortAnswers: { ...docKeys.shortAnswers, ...(ansKeys?.shortAnswers || {}) },
+    byPart: {
+      part_1_mcq: { ...(docKeys.byPart?.part_1_mcq || {}), ...(ansKeys?.byPart?.part_1_mcq || {}) },
+      part_2_true_false: {
+        ...(docKeys.byPart?.part_2_true_false || {}),
+        ...(ansKeys?.byPart?.part_2_true_false || {}),
+      },
+      part_3_short_answer: {
+        ...(docKeys.byPart?.part_3_short_answer || {}),
+        ...(ansKeys?.byPart?.part_3_short_answer || {}),
+      },
+    },
+  };
 
   // Hợp nhất bảng đáp án có cấu trúc trực tiếp từ AI Vision (ưu tiên cao hơn regex)
   for (const entry of structuredEntries) {
@@ -1138,20 +1191,29 @@ function finalizeQuestionsFromRaw(
     if (finalPart === 'part_2_true_false') {
       let tfKey: Record<string, boolean> | undefined;
       if (item.presetCorrectAnswer) {
-        const parts = item.presetCorrectAnswer.match(/[ĐSđsTF]/gi);
-        if (parts && parts.length >= 2) {
-          tfKey = {};
-          ['a', 'b', 'c', 'd'].forEach((k, idx) => {
-            if (parts[idx]) tfKey![k] = parts[idx].toLowerCase().startsWith('đ') || parts[idx].toLowerCase().startsWith('t');
-          });
+        const parsedPreset = parseTfAnswerSequence(item.presetCorrectAnswer, true);
+        if (parsedPreset) {
+          tfKey = parsedPreset;
         }
       }
       if (!tfKey) {
         for (const n of numCandidates) {
-          tfKey = parsedKeys.byPart?.part_2_true_false?.[n] || parsedKeys.tfAnswers[n];
-          if (tfKey) break;
+          if (parsedKeys.byPart?.part_2_true_false?.[n]) {
+            tfKey = parsedKeys.byPart.part_2_true_false[n];
+            break;
+          }
         }
       }
+      if (!tfKey) {
+        for (const n of numCandidates) {
+          if (parsedKeys.tfAnswers[n]) {
+            tfKey = parsedKeys.tfAnswers[n];
+            break;
+          }
+        }
+      }
+
+      const explTfKey = extractTfAnswersFromExplanation(fullExpl);
 
       const qObj: QuestionPart2TrueFalse = {
         id: `${idPrefix}_${baseTs}_${seqNum}`,
@@ -1166,10 +1228,12 @@ function finalizeQuestionsFromRaw(
           const resolvedCorrect =
             tfKey && tfKey[sk] !== undefined
               ? tfKey[sk]
-              : typeof visionIt?.isCorrect === 'boolean'
-              ? visionIt.isCorrect
               : typeof parsedIt?.isCorrect === 'boolean'
               ? parsedIt.isCorrect
+              : explTfKey && explTfKey[sk] !== undefined
+              ? explTfKey[sk]!
+              : typeof visionIt?.isCorrect === 'boolean'
+              ? visionIt.isCorrect
               : sk === 'a' || sk === 'b';
           return {
             id: `tf_${sk}_${baseTs}_${i}`,
@@ -2648,7 +2712,7 @@ function runPdfCoordinateCrop(
     if (segs.length === 0) continue;
 
     if (inAnswerSection) {
-      segs.forEach((s) => answerKeyLines.push(s.text));
+      answerKeyLines.push(...buildRowJoinedLinesFromSegments(segs));
       continue;
     }
 
@@ -2777,7 +2841,7 @@ function runPdfCoordinateCrop(
 
       if (anchor.kind === 'answer') {
         inAnswerSection = true;
-        segs.slice(anchor.segIdx).forEach((s) => answerKeyLines.push(s.text));
+        answerKeyLines.push(...buildRowJoinedLinesFromSegments(segs.slice(anchor.segIdx)));
         break;
       }
 
@@ -2993,6 +3057,19 @@ export async function autoCropPdfDocument(
   const fullExtractedText = allTextLines.join('\n').trim();
   const quality = analyzePdfTextUsability(fullExtractedText, allTextLines, numPages);
 
+  // Giữ nguyên cấu trúc hàng bảng đáp án (nối cell cùng hàng bằng " | ") cho các trang chứa tiêu đề đáp án hoặc cuối đề
+  const rowJoinedAnswerPages = pageSegmentsList
+    .map((segs, idx) => {
+      const joined = buildRowJoinedLinesFromSegments(segs).join('\n');
+      const isTrailing = idx >= Math.max(0, numPages - 3);
+      const hasAnsHeader = /(?:BẢNG\s+ĐÁP\s+ÁN|ĐÁP\s+ÁN\s*(?:CHI\s+TIẾT|THAM\s+KHẢO|ĐỀ\s+THI|CHÍNH\s+THỨC)?|HƯỚNG\s+DẪN\s+CHẤM|PHẦN\s*II|ĐÚNG\s*[-–—]?\s*SAI)/i.test(joined);
+      return isTrailing || hasAnsHeader ? joined : '';
+    })
+    .filter(Boolean)
+    .join('\n\n')
+    .trim();
+  const fullTextWithAnswerRows = [fullExtractedText, rowJoinedAnswerPages].filter(Boolean).join('\n\n').trim();
+
   // Hợp nhất AI Vision + Neo tọa độ PDF (kèm dự phòng tọa độ nhanh cho đề > 12 trang có text sạch)
   const shouldUseVisionHybrid =
     quality.isScanOrEmpty ||
@@ -3010,7 +3087,7 @@ export async function autoCropPdfDocument(
     const hasUsableDigitalText = !quality.isScanOrEmpty && !quality.isGarbledFont && quality.cauHits >= 2;
     const visionResult = await autoCropPageCanvasesWithVision(pageCanvases, {
       onProgress,
-      initialExtractedText: fullExtractedText,
+      initialExtractedText: fullTextWithAnswerRows,
       pageTexts,
       pageSegmentsList,
       skipLocalLayoutFallback: hasUsableDigitalText,
@@ -3027,7 +3104,7 @@ export async function autoCropPdfDocument(
       const coordFallback = runPdfCoordinateCrop(
         pageCanvases,
         pageSegmentsList,
-        fullExtractedText,
+        fullTextWithAnswerRows,
         quality.cauHits,
         onProgress,
         cropMode
@@ -3048,7 +3125,7 @@ export async function autoCropPdfDocument(
 
     return autoCropPageCanvasesByLayout(pageCanvases, {
       onProgress,
-      initialExtractedText: fullExtractedText,
+      initialExtractedText: fullTextWithAnswerRows,
       visionErrorReason: visionResult.errorMessage,
       cropMode,
     });
@@ -3058,7 +3135,7 @@ export async function autoCropPdfDocument(
   const coordResult = runPdfCoordinateCrop(
     pageCanvases,
     pageSegmentsList,
-    fullExtractedText,
+    fullTextWithAnswerRows,
     quality.cauHits,
     onProgress,
     cropMode

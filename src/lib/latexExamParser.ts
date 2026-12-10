@@ -402,6 +402,109 @@ export interface ExtractedAnswerKeys {
   };
 }
 
+function isTfTrueToken(tok: string): boolean {
+  const t = tok.trim().toLowerCase();
+  return t === 'đ' || t === 'd' || t === 't' || t === 'đúng' || t === 'dung' || t === 'true' || t === '1' || t === '✓';
+}
+
+export function parseTfAnswerSequence(raw: string, allowAsciiD: boolean = false): Record<'a' | 'b' | 'c' | 'd', boolean> | null {
+  const s = (raw || '').trim();
+  if (!s) return null;
+  const hasUnambiguousTfSignal =
+    allowAsciiD || /[ĐđS]|đúng|sai|true|false|✓|\b[tf]\b/i.test(s) || /^[ĐSTFD]{4}$/i.test(s.replace(/\s+/g, '')) && /[ĐSTF]/i.test(s);
+
+  // 1. Dạng có nhãn a, b, c, d viết thường: "a-Đ, b-S, c-Đ, d-S" hoặc "a) Đúng b) Sai..."
+  // (Chỉ nhận nhãn chữ thường a-d để tránh nhầm chữ hoa "D" trong "D - S - D - S" thành ý d)
+  const labeledMatches = Array.from(
+    s.matchAll(/\b([a-d])\s*[\)\.\:\-–—=]*\s*(Đúng|Sai|True|False|[ĐSTF]|D(?=\b|[,;\s|]))(?![a-zA-ZÀ-ỹ])/gi)
+  ).filter((m) => /^[a-d]$/.test(m[1]));
+  if (labeledMatches.length >= 2) {
+    const out: Partial<Record<'a' | 'b' | 'c' | 'd', boolean>> = {};
+    for (const m of labeledMatches) {
+      const valTok = m[2];
+      if (valTok.toUpperCase() === 'D' && !hasUnambiguousTfSignal) continue;
+      out[m[1] as 'a' | 'b' | 'c' | 'd'] = isTfTrueToken(valTok);
+    }
+    if (Object.keys(out).length >= 2) {
+      return {
+        a: out.a ?? false,
+        b: out.b ?? false,
+        c: out.c ?? false,
+        d: out.d ?? false,
+      };
+    }
+  }
+
+  // 2. Dạng 4 chữ cái viết liền: "ĐSĐS", "TFTF", "DSDS" (chỉ nhận D nếu có S hoặc allowAsciiD)
+  const compact = s.replace(/[\s,;|\/\-–—]+/g, '');
+  if (/^[ĐSTFD]{4}$/i.test(compact) && (allowAsciiD || /[ĐSTF]/i.test(compact))) {
+    const chars = compact.split('');
+    return {
+      a: isTfTrueToken(chars[0]),
+      b: isTfTrueToken(chars[1]),
+      c: isTfTrueToken(chars[2]),
+      d: isTfTrueToken(chars[3]),
+    };
+  }
+
+  // 3. Dạng 4 từ/ký hiệu rời nhau: "Đúng, Sai, Đúng, Sai", "True - False - True - False", "D - S - D - S"
+  const tokenPattern = /(?:^|[\s,;|\/\-–—&:\.\)\(])(Đúng|Sai|True|False|[ĐSTFD])(?=$|[\s,;|\/\-–—&:\.\)\(])/gi;
+  const toks: string[] = [];
+  let tm: RegExpExecArray | null;
+  while ((tm = tokenPattern.exec(s)) !== null) {
+    toks.push(tm[1]);
+  }
+  if (toks.length >= 2 && toks.length <= 4 && (allowAsciiD || toks.some((t) => /^(?:Đúng|Sai|True|False|[ĐSTF])$/i.test(t)))) {
+    return {
+      a: isTfTrueToken(toks[0]),
+      b: isTfTrueToken(toks[1]),
+      c: toks[2] ? isTfTrueToken(toks[2]) : false,
+      d: toks[3] ? isTfTrueToken(toks[3]) : false,
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Trích xuất đáp án Đúng/Sai a, b, c, d từ phần Lời giải / Hướng dẫn giải (\loigiai{...} hoặc Lời giải: ...)
+ */
+export function extractTfAnswersFromExplanation(rawExpl: string): Partial<Record<'a' | 'b' | 'c' | 'd', boolean>> | null {
+  if (!rawExpl || !rawExpl.trim()) return null;
+  const cleaned = rawExpl
+    .replace(/\\(?:textbf|textit|emph|underline|indam)\{([^{}]*)\}/gi, '$1')
+    .replace(/\{\\(?:bf|it)\s+([^{}]*)\}/gi, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1');
+
+  // 1. Dạng dòng tổng kết ngắn trong lời giải: "Đáp án: a-Đ, b-S, c-Đ, d-S" hoặc "Chọn Đ S Đ S"
+  const inlineSummaryMatch = cleaned.match(/(?:Đáp\s*án|Chọn|Kết\s*quả|Bảng\s*đáp\s*án)\s*[:\.]?\s*([^\n\r]{4,80})/i);
+  if (inlineSummaryMatch) {
+    const seq = parseTfAnswerSequence(inlineSummaryMatch[1], false);
+    if (seq) return seq;
+  }
+
+  // 2. Dạng liệt kê từng ý trong lời giải: "a) Đúng. ...", "b) Sai vì ...", "- Ý c) Đúng..."
+  const result: Partial<Record<'a' | 'b' | 'c' | 'd', boolean>> = {};
+  const lines = cleaned.split(/\r?\n|\\\\/);
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const itemMatch = line.match(
+      /^(?:[-+*•]|\\item(?:\s*\[[^\]]*\])?|(?:Ý|Mệnh\s*đề)\s*)?\s*(?:\(\s*([a-d])\s*\)|([a-d])\s*[\)\.\:\-–—])\s*(?:(?:Mệnh\s*đề|Phát\s*biểu|Khẳng\s*định|Câu)?\s*(?:này\s+)?(?:là\s+)?)?(Đúng|Sai|True|False|Đ\b|S\b)(?=$|[\s.,;:!\-–—\)])/i
+    );
+    if (itemMatch) {
+      const sk = (itemMatch[1] || itemMatch[2]).toLowerCase() as 'a' | 'b' | 'c' | 'd';
+      result[sk] = isTfTrueToken(itemMatch[3]);
+    }
+  }
+
+  if (Object.keys(result).length >= 2) {
+    return result;
+  }
+
+  return null;
+}
+
 // Bóc tách bảng đáp án (Answer Key Table) ở cuối tài liệu hoặc từ đoạn text bảng đáp án
 export function extractAnswerKeysFromTable(fullText: string, forceTreatAsAnswerSection: boolean = false): ExtractedAnswerKeys {
   const mcqAnswers: Record<number, 'A' | 'B' | 'C' | 'D'> = {};
@@ -424,7 +527,7 @@ export function extractAnswerKeysFromTable(fullText: string, forceTreatAsAnswerS
   if (!forceTreatAsAnswerSection) {
     // Tìm vùng bảng đáp án (thường nằm ở cuối file)
     const answerSectionMatch = fullText.match(
-      /(?:BẢNG\s+ĐÁP\s+ÁN|ĐÁP\s+ÁN\s*(?:CHI\s+TIẾT|THAM\s+KHẢO|ĐỀ\s+THI)?|HƯỚNG\s+DẪN\s+CHẤM|BẢNG\s+TRẢ\s+LỜI)[\s\S]*$/i
+      /(?:BẢNG\s+ĐÁP\s+ÁN|ĐÁP\s+ÁN\s*(?:CHI\s+TIẾT|THAM\s+KHẢO|ĐỀ\s+THI|CHÍNH\s+THỨC)?|HƯỚNG\s+DẪN\s+CHẤM|BẢNG\s+TRẢ\s+LỜI)[\s\S]*$/i
     );
     if (!answerSectionMatch) {
       return {
@@ -442,7 +545,7 @@ export function extractAnswerKeysFromTable(fullText: string, forceTreatAsAnswerS
     .replace(/\\end\{tabular\}/gi, '\n')
     .replace(/\\hline|\\cline\{[^}]*\}/gi, '\n')
     .replace(/\\\\/g, '\n')
-    .replace(/\\textbf\{([^}]*)\}/gi, '$1');
+    .replace(/\\(?:textbf|textit|emph|indam)\{([^}]*)\}/gi, '$1');
 
   const lines = answerText.split(/\r?\n/);
   let currentPart: 'unknown' | 'p1' | 'p2' | 'p3' = 'unknown';
@@ -451,21 +554,65 @@ export function extractAnswerKeysFromTable(fullText: string, forceTreatAsAnswerS
 
   const flushActiveTf = () => {
     if (activeTfQuestionNum !== null && Object.keys(activeTfBuffer).length >= 2) {
-      tfAnswers[activeTfQuestionNum] = { ...activeTfBuffer };
-      part2Map[activeTfQuestionNum] = { ...activeTfBuffer };
+      const merged = {
+        ...(tfAnswers[activeTfQuestionNum] || {}),
+        ...activeTfBuffer,
+      };
+      tfAnswers[activeTfQuestionNum] = merged;
+      part2Map[activeTfQuestionNum] = merged;
     }
     activeTfQuestionNum = null;
     activeTfBuffer = {};
   };
 
-  const parseLineTokensForTables = (lineIdx: number) => {
+  const commitTfMap = (qNum: number, map: Record<string, boolean>) => {
+    const merged = { ...(part2Map[qNum] || {}), ...map };
+    tfAnswers[qNum] = merged;
+    part2Map[qNum] = merged;
+  };
+
+  const splitRowCells = (rowStr: string): string[] => {
+    if (/[|&\t]/.test(rowStr)) {
+      return rowStr
+        .split(/[|&\t]+/)
+        .map((c) => c.trim())
+        .filter(Boolean);
+    }
+    return rowStr
+      .split(/\s{2,}|\s+/)
+      .map((c) => c.trim())
+      .filter(Boolean);
+  };
+
+  // Trả về số dòng phụ đã tiêu thụ (0 nếu không khớp bảng ngang)
+  const parseLineTokensForTables = (lineIdx: number): number => {
     const line = lines[lineIdx].trim();
     const nextLine = (lines[lineIdx + 1] || '').trim();
-    if (!line || !nextLine) return false;
+    if (!line || !nextLine) return 0;
 
-    // Dạng bảng ngang 2 dòng:
-    // Dòng 1: "Câu | 1 | 2 | 3 | 4" hoặc "Câu & 1 & 2 & 3" hoặc "1. 2. 3."
-    // Dòng 2: "Đáp án | A | B | C | D" hoặc "Đáp án & A & B & C & D"
+    // A. Bảng ngang theo từng ý con: "Câu | 1a | 1b | 1c | 1d | 2a | 2b..." / "Đáp án | Đ | S | Đ | S..."
+    const subKeyHeaderCells = splitRowCells(line.replace(/^(?:Câu|Bài|STT|Ý)\s*[:\|&]?\s*/i, ''))
+      .map((t) => {
+        const m = t.match(/^(?:Câu\s*)?(\d{1,2})\s*[\.\-]?\s*([a-d])[\)\.\:]?$/i);
+        return m ? { qNum: parseInt(m[1], 10), subKey: m[2].toLowerCase() } : null;
+      });
+    const validSubKeyHeaders = subKeyHeaderCells.filter(Boolean) as Array<{ qNum: number; subKey: string }>;
+    if (validSubKeyHeaders.length >= 2 && validSubKeyHeaders.length === subKeyHeaderCells.length) {
+      const valCells = splitRowCells(nextLine.replace(/^(?:Đáp\s*án|Đ\.?\s*án|ĐA|Chọn|Kết\s*quả|KQ)\s*[:\|&]?\s*/i, ''));
+      const isTfRow =
+        valCells.length >= validSubKeyHeaders.length &&
+        valCells
+          .slice(0, validSubKeyHeaders.length)
+          .every((t) => /^(?:Đúng|Sai|True|False|[ĐSTFD])$/i.test(t));
+      if (isTfRow && (currentPart === 'p2' || currentPart === 'unknown' || valCells.some((t) => /[ĐSđs]|Đúng|Sai/i.test(t)))) {
+        validSubKeyHeaders.forEach((h, idx) => {
+          commitTfMap(h.qNum, { [h.subKey]: isTfTrueToken(valCells[idx]) });
+        });
+        return 1;
+      }
+    }
+
+    // B. Bảng ngang chuẩn với tiêu đề số câu: "Câu | 1 | 2 | 3 | 4"
     const numTokens = line
       .replace(/^(?:Câu|Bài|STT)\s*[:\|&]?\s*/i, '')
       .split(/[\s\|\t,;&]+/)
@@ -474,53 +621,85 @@ export function extractAnswerKeysFromTable(fullText: string, forceTreatAsAnswerS
       .map((t) => parseInt(t, 10));
 
     if (numTokens.length >= 2) {
-      const nextTokens = nextLine
-        .replace(/^(?:Đáp\s*án|Đ\.?\s*án|ĐA|Chọn|Kết\s*quả|KQ)\s*[:\|&]?\s*/i, '')
-        .split(/[\s\|\t,;&]+/)
-        .map((t) => t.trim())
-        .filter(Boolean);
+      // B1. Kiểm tra bảng Đúng/Sai nhiều dòng (mỗi hàng là 1 ý a, b, c, d):
+      // Row 0: Câu | 1 | 2 | 3 | 4
+      // Row 1: a)  | Đ | S | Đ | S
+      // Row 2: b)  | S | Đ | Đ | S ...
+      let consumedTfRows = 0;
+      const collectedSubRows: Array<{ subKey: 'a' | 'b' | 'c' | 'd'; vals: boolean[] }> = [];
+      for (let r = 1; r <= 4 && lineIdx + r < lines.length; r++) {
+        const subLine = lines[lineIdx + r].trim();
+        if (!subLine) break;
+        const subRowMatch = subLine.match(/^(?:(?:Ý|Mệnh\s*đề)\s*)?\(?\s*([a-d])\s*[\)\.\:\|&]?\s*(.*)$/i);
+        if (!subRowMatch) break;
+        const sk = subRowMatch[1].toLowerCase() as 'a' | 'b' | 'c' | 'd';
+        const rowCells = splitRowCells(subRowMatch[2]);
+        if (
+          rowCells.length >= numTokens.length &&
+          rowCells.slice(0, numTokens.length).every((t) => /^(?:Đúng|Sai|True|False|[ĐSTFD])$/i.test(t))
+        ) {
+          collectedSubRows.push({
+            subKey: sk,
+            vals: rowCells.slice(0, numTokens.length).map(isTfTrueToken),
+          });
+          consumedTfRows = r;
+        } else {
+          break;
+        }
+      }
+      if (collectedSubRows.length >= 2) {
+        numTokens.forEach((qNum, colIdx) => {
+          const map: Record<string, boolean> = {};
+          collectedSubRows.forEach((sr) => {
+            map[sr.subKey] = sr.vals[colIdx];
+          });
+          commitTfMap(qNum, map);
+        });
+        return consumedTfRows;
+      }
 
-      if (nextTokens.length >= numTokens.length) {
-        const looksLikeMcqRow = nextTokens.slice(0, numTokens.length).every((t) => /^[A-D]$/i.test(t));
-        const looksLikeTfCompactRow =
-          !looksLikeMcqRow &&
-          nextTokens.slice(0, numTokens.length).every((t) => /^[ĐSTFđstf]{4}$/i.test(t));
+      // B2. Kiểm tra bảng ngang 2 dòng (MCQ, Đ/S viết liền/cách dấu gạch, hoặc TLN)
+      const cleanedNext = nextLine.replace(/^(?:Đáp\s*án|Đ\.?\s*án|ĐA|Chọn|Kết\s*quả|KQ)\s*[:\|&]?\s*/i, '');
+      const hasExplicitColSep = /[|&\t]/.test(cleanedNext);
+      const nextCells = hasExplicitColSep
+        ? splitRowCells(cleanedNext)
+        : cleanedNext
+            .split(/[\s,;]+/)
+            .map((t) => t.trim())
+            .filter(Boolean);
+
+      if (nextCells.length >= numTokens.length) {
+        const slice = nextCells.slice(0, numTokens.length);
+        const tfParsedCells = slice.map((cell) => parseTfAnswerSequence(cell, currentPart === 'p2'));
+        const looksLikeTfRow = tfParsedCells.every(Boolean);
+        const looksLikeMcqRow = !looksLikeTfRow && slice.every((t) => /^[A-D]$/i.test(t));
         const looksLikeShortRow =
-          !looksLikeMcqRow &&
-          !looksLikeTfCompactRow &&
-          nextTokens.slice(0, numTokens.length).every((t) => /^[-+]?\d+(?:[.,\/]\d+)?$/.test(t));
+          !looksLikeTfRow && !looksLikeMcqRow && slice.every((t) => /^[-+]?\d+(?:[.,\/]\d+)?$/.test(t));
 
-        if (looksLikeMcqRow && (currentPart === 'unknown' || currentPart === 'p1')) {
-          numTokens.forEach((qNum, i) => {
-            const ans = nextTokens[i].toUpperCase() as 'A' | 'B' | 'C' | 'D';
+        if (looksLikeTfRow && (currentPart === 'unknown' || currentPart === 'p2')) {
+          numTokens.forEach((qNum, idx) => {
+            const parsedMap = tfParsedCells[idx];
+            if (parsedMap) commitTfMap(qNum, parsedMap);
+          });
+          return 1;
+        } else if (looksLikeMcqRow && (currentPart === 'unknown' || currentPart === 'p1')) {
+          numTokens.forEach((qNum, idx) => {
+            const ans = slice[idx].toUpperCase() as 'A' | 'B' | 'C' | 'D';
             mcqAnswers[qNum] = ans;
             part1Map[qNum] = ans;
           });
-          return true;
-        } else if (looksLikeTfCompactRow && (currentPart === 'unknown' || currentPart === 'p2')) {
-          numTokens.forEach((qNum, i) => {
-            const chars = nextTokens[i].toUpperCase().split('');
-            const itemsMap: Record<string, boolean> = {
-              a: chars[0] === 'Đ' || chars[0] === 'T',
-              b: chars[1] === 'Đ' || chars[1] === 'T',
-              c: chars[2] === 'Đ' || chars[2] === 'T',
-              d: chars[3] === 'Đ' || chars[3] === 'T',
-            };
-            tfAnswers[qNum] = itemsMap;
-            part2Map[qNum] = itemsMap;
-          });
-          return true;
+          return 1;
         } else if (looksLikeShortRow && (currentPart === 'unknown' || currentPart === 'p3')) {
-          numTokens.forEach((qNum, i) => {
-            const ans = nextTokens[i].replace(',', '.').slice(0, 10);
+          numTokens.forEach((qNum, idx) => {
+            const ans = slice[idx].replace(',', '.').slice(0, 10);
             shortAnswers[qNum] = ans;
             part3Map[qNum] = ans;
           });
-          return true;
+          return 1;
         }
       }
     }
-    return false;
+    return 0;
   };
 
   for (let i = 0; i < lines.length; i++) {
@@ -531,83 +710,124 @@ export function extractAnswerKeysFromTable(fullText: string, forceTreatAsAnswerS
     }
     const lower = line.toLowerCase();
 
-    if (/phần\s*(?:iii|3)|trả\s+lời\s+ngắn|điền\s+đáp/i.test(lower)) {
+    if (/phần\s*(?:iii|3)\b|(?:^|\b)iii\s*[\.\:]|trả\s+lời\s+ngắn|điền\s+đáp/i.test(lower)) {
       flushActiveTf();
       currentPart = 'p3';
-    } else if (/phần\s*(?:ii|2)|đúng\s*\/?\s*sai|trắc\s+nghiệm\s+đúng/i.test(lower)) {
+    } else if (/phần\s*(?:ii|2)\b|(?:^|\b)ii\s*[\.\:]|đúng\s*[\/\-–—,&]*\s*sai|trắc\s+nghiệm\s+đúng/i.test(lower)) {
       flushActiveTf();
       currentPart = 'p2';
-    } else if (/phần\s*(?:i|1)(?!i)|nhiều\s+phương\s+án|trắc\s+nghiệm\s+4/i.test(lower)) {
+    } else if (/phần\s*(?:i|1)(?!i)\b|(?:^|\b)i\s*[\.\:]|nhiều\s+phương\s+án|trắc\s+nghiệm\s+4/i.test(lower)) {
       flushActiveTf();
       currentPart = 'p1';
     }
 
-    if (parseLineTokensForTables(i)) {
-      i++;
+    const tableConsumed = parseLineTokensForTables(i);
+    if (tableConsumed > 0) {
+      flushActiveTf();
+      i += tableConsumed;
       continue;
     }
 
-    // 1. Quét đáp án Đúng/Sai dạng tường minh: "Câu 1: a-Đ, b-S, c-Đ, d-S" hoặc "1. aĐ bS cĐ dS"
-    const tfExplicitRegex = /(?:Câu\s*)?(\d+)\s*[:\.\|\-\)\s&]+((?:[a-d]\s*[:\.\-–—\)]*\s*(?:Đúng|Sai|True|False|[ĐS])\s*[,;\|\s&]*){2,4})/gi;
+    // 1A. Dạng gắn số câu vào từng ý: "1a-Đ, 1b-S, 1c-Đ, 1d-S" hoặc "Câu 1a: Đúng..." (nhãn ý phải là chữ thường a-d)
+    const perSubPairMatches = Array.from(
+      line.matchAll(/(?:^|[\s,;|&\t])(?:Câu\s*)?(\d{1,2})\s*[\.\-]?\s*([a-d])\s*[:\.\-–—\)]*\s*(Đúng|Sai|True|False|[ĐSTF]|D(?=$|[\s,;|&\t]))(?![a-zA-ZÀ-ỹ])/gi)
+    ).filter((pm) => /^[a-d]$/.test(pm[2]));
+    const hasTfSubSignalOnLine =
+      currentPart === 'p2' || /[ĐSđs]|Đúng|Sai|True|False|\b[TF]\b/i.test(line);
+    if (perSubPairMatches.length >= 2 || (perSubPairMatches.length === 1 && hasTfSubSignalOnLine)) {
+      const groupedByQ: Record<number, Record<string, boolean>> = {};
+      for (const pm of perSubPairMatches) {
+        const qNum = parseInt(pm[1], 10);
+        const sk = pm[2];
+        const val = pm[3];
+        if (val.toUpperCase() === 'D' && !hasTfSubSignalOnLine) continue;
+        if (!groupedByQ[qNum]) groupedByQ[qNum] = {};
+        groupedByQ[qNum][sk] = isTfTrueToken(val);
+      }
+      const matchedNums = Object.keys(groupedByQ).map(Number);
+      if (matchedNums.length > 0) {
+        flushActiveTf();
+        for (const qNum of matchedNums) {
+          const map = groupedByQ[qNum];
+          if (Object.keys(map).length >= 2) {
+            commitTfMap(qNum, map);
+          } else {
+            activeTfQuestionNum = qNum;
+            activeTfBuffer = { ...activeTfBuffer, ...map };
+          }
+        }
+        continue;
+      }
+    }
+
+    // 1B. Quét đáp án Đúng/Sai dạng tường minh: "Câu 1: a-Đ, b-S, c-Đ, d-S" hoặc "Câu 1. Đáp án: a) Đúng..."
+    const tfExplicitRegex = /(?:Câu\s*)?(\d+)\s*(?:[:\.\|\-\)\s&]|Đáp\s*án|Chọn|KQ)+((?:[a-d]\s*[:\.\-–—\)]*\s*(?:Đúng|Sai|True|False|[ĐSTF]|D(?=$|[\s,;|&\t]))\s*[,;\|\s&]*){2,4})/gi;
     let tfMatch;
     let matchedTfOnLine = false;
     while ((tfMatch = tfExplicitRegex.exec(line)) !== null) {
-      const qNum = parseInt(tfMatch[1], 10);
-      const itemMatches = tfMatch[2].matchAll(/([a-d])\s*[:\.\-–—\)]*\s*(Đúng|Sai|True|False|[ĐS])/gi);
-      const itemsMap: Record<string, boolean> = {};
-      for (const im of itemMatches) {
-        const k = im[1].toLowerCase();
-        const val = im[2].toLowerCase();
-        itemsMap[k] = val.startsWith('đ') || val.startsWith('t');
-      }
-      if (Object.keys(itemsMap).length >= 2) {
-        tfAnswers[qNum] = itemsMap;
-        part2Map[qNum] = itemsMap;
-        matchedTfOnLine = true;
-      }
-    }
-    if (matchedTfOnLine) {
-      flushActiveTf();
-      continue;
-    }
-
-    // Dạng gọn 4 ký tự Đ/S: "1 | Đ | S | Đ | S" hoặc "Câu 1: Đ - S - Đ - Đ" hoặc "1. ĐSĐS"
-    const tfCompactRegex = /(?:Câu\s*)?(\d+)\s*[:\.\|\-\)\s&]+([ĐSTF])\s*[-–,\|\s&]*([ĐSTF])\s*[-–,\|\s&]*([ĐSTF])\s*[-–,\|\s&]*([ĐSTF])(?![a-zA-ZÀ-ỹ])/gi;
-    let tfCompactMatch;
-    while ((tfCompactMatch = tfCompactRegex.exec(line)) !== null) {
-      if (currentPart === 'p2' || currentPart === 'unknown') {
-        const qNum = parseInt(tfCompactMatch[1], 10);
-        const isTrueChar = (c: string) => c.toUpperCase() === 'Đ' || c.toUpperCase() === 'T';
-        const itemsMap: Record<string, boolean> = {
-          a: isTrueChar(tfCompactMatch[2]),
-          b: isTrueChar(tfCompactMatch[3]),
-          c: isTrueChar(tfCompactMatch[4]),
-          d: isTrueChar(tfCompactMatch[5]),
-        };
-        tfAnswers[qNum] = itemsMap;
-        part2Map[qNum] = itemsMap;
-        matchedTfOnLine = true;
-      }
-    }
-    if (matchedTfOnLine) {
-      flushActiveTf();
-      continue;
-    }
-
-    // Dạng Đúng/Sai xuống dòng:
-    // "Câu 1:" hoặc "Câu 1." rồi các dòng sau là "a) Đúng" / "b) Sai" / "c) Đ" ...
-    if (currentPart === 'p2' || activeTfQuestionNum !== null) {
-      const tfHeaderOnly = line.match(/^(?:Câu|Bài)\s*(\d+)\s*[:\.\-\|\)]?\s*$/i);
-      if (tfHeaderOnly) {
-        flushActiveTf();
-        activeTfQuestionNum = parseInt(tfHeaderOnly[1], 10);
+      const bodyStr = tfMatch[2];
+      // Chỉ xử lý dạng tường minh khi có ít nhất 2 nhãn chữ thường a-d thực sự (tránh bắt nhầm "2. D - S - D - S")
+      if ((bodyStr.match(/\b[a-d]\b/g) || []).length < 2 && !/[a-d]\s*[:\.\-–—\)]/g.test(bodyStr)) {
         continue;
       }
-      const singleTfItem = line.match(/^([a-d])\s*[\)\.\:\-–—\s]+\s*(Đúng|Sai|True|False|[ĐSTF])(?:\b|$|\s)/i);
+      const allowD = currentPart === 'p2' || /[ĐSđs]|Đúng|Sai|True|False/i.test(bodyStr);
+      const parsedSeq = parseTfAnswerSequence(bodyStr, allowD);
+      if (parsedSeq) {
+        commitTfMap(parseInt(tfMatch[1], 10), parsedSeq);
+        matchedTfOnLine = true;
+      }
+    }
+    if (matchedTfOnLine) {
+      flushActiveTf();
+      continue;
+    }
+
+    // 1C. Dạng 4 giá trị Đ/S liên tiếp: "Câu 1: Đ - S - Đ - S", "1 | Đúng | Sai | Đúng | Sai", "1. D - S - D - S", "1. ĐSĐS"
+    const tfWordTupleRegex = /(?:Câu\s*)?(\d+)\s*(?:[:\.\|\-\)\s&]|Đáp\s*án|Chọn|KQ)+((?:Đúng|Sai|True|False)(?:\s*[-–,|\/&\s]+\s*(?:Đúng|Sai|True|False)){3}|(?:[ĐSTFD])\s*[-–,|\/&\s]*([ĐSTFD])\s*[-–,|\/&\s]*([ĐSTFD])\s*[-–,|\/&\s]*([ĐSTFD]))(?![a-zA-ZÀ-ỹ])/gi;
+    let tfWordMatch;
+    while ((tfWordMatch = tfWordTupleRegex.exec(line)) !== null) {
+      const tupleStr = tfWordMatch[2];
+      const allowD = currentPart === 'p2' || /[ĐSđsTF]|Đúng|Sai|True|False/i.test(tupleStr);
+      if (currentPart === 'p2' || currentPart === 'unknown') {
+        const parsedSeq = parseTfAnswerSequence(tupleStr, allowD);
+        if (parsedSeq) {
+          commitTfMap(parseInt(tfWordMatch[1], 10), parsedSeq);
+          matchedTfOnLine = true;
+        }
+      }
+    }
+    if (matchedTfOnLine) {
+      flushActiveTf();
+      continue;
+    }
+
+    // 1D. Dạng Đúng/Sai xuống dòng hoặc khởi đầu bằng "Câu 1: a) Đ" rồi dòng sau "b) S", "c) Đ", "d) S"
+    const tfHeaderWithFirstItem = line.match(
+      /^(?:Câu|Bài)\s*(\d+)\s*[:\.\-\|\)&]+\s*(?:\(?\s*([a-d])\s*[\)\.\:\-–—\s]+\s*(Đúng|Sai|True|False|[ĐSTF]|D(?=$|[\s,;|&\t]))\s*)?$/i
+    );
+    if (
+      tfHeaderWithFirstItem &&
+      (currentPart === 'p2' || activeTfQuestionNum !== null || Boolean(tfHeaderWithFirstItem[2]) || /^(?:Đúng|Sai|Đ|S)/i.test(lines[i + 1]?.trim().replace(/^\(?[a-d]\)?[\)\.\:\-–—\s]+/i, '') || ''))
+    ) {
+      const nextPreview = (lines[i + 1] || '').trim();
+      const nextIsSubTf = /^\(?[a-d]\)?[\)\.\:\-–—\s]+(?:Đúng|Sai|True|False|[ĐSTFD])\b/i.test(nextPreview);
+      if (currentPart === 'p2' || Boolean(tfHeaderWithFirstItem[2]) || nextIsSubTf) {
+        flushActiveTf();
+        activeTfQuestionNum = parseInt(tfHeaderWithFirstItem[1], 10);
+        if (tfHeaderWithFirstItem[2] && tfHeaderWithFirstItem[3]) {
+          activeTfBuffer[tfHeaderWithFirstItem[2].toLowerCase()] = isTfTrueToken(tfHeaderWithFirstItem[3]);
+        }
+        continue;
+      }
+    }
+
+    if (currentPart === 'p2' || activeTfQuestionNum !== null) {
+      const singleTfItem = line.match(
+        /^(?:[-+*•]|Ý\s*)?\s*\(?\s*([a-d])\s*[\)\.\:\-–—\|\s]+\s*(Đúng|Sai|True|False|[ĐSTFD])(?:\b|$|\s|\.)/i
+      );
       if (singleTfItem && activeTfQuestionNum !== null) {
         const k = singleTfItem[1].toLowerCase();
-        const val = singleTfItem[2].toLowerCase();
-        activeTfBuffer[k] = val.startsWith('đ') || val.startsWith('t');
+        activeTfBuffer[k] = isTfTrueToken(singleTfItem[2]);
         continue;
       }
     }
@@ -1272,16 +1492,31 @@ export function parseExamFromLatexOrText(
       let prompt = '';
       const subItems: any[] = [];
 
+      let hasExplicitTfMarkersInStem = false;
       const resolveTfItemCorrectness = (rawItemsList: string[], itemRaw: string): boolean => {
-        const hasAnyExplicitTrue = rawItemsList.some((x) =>
-          /\\True(?:TF)?(?![a-zA-Z])|\(\s*(?:Đúng|True|Đ)\s*\)|\[\s*(?:Đúng|True|Đ)\s*\]/i.test(x)
-        );
-        const hasItemTrue = /\\True(?:TF)?(?![a-zA-Z])|\(\s*(?:Đúng|True|Đ)\s*\)|\[\s*(?:Đúng|True|Đ)\s*\]/i.test(itemRaw);
-        const hasItemFalse = /\\False(?:TF)?(?![a-zA-Z])|\(\s*(?:Sai|S|False|F)\s*\)|\[\s*(?:Sai|S|False|F)\s*\]/i.test(itemRaw);
+        const trueRe = /\\(?:True|TrueTF|dung)(?![a-zA-Z])|\(\s*(?:Đúng|True|Đ)\s*\)|\[\s*(?:Đúng|True|Đ)\s*\]|\|\s*(?:Đúng|Đ|✓)\s*(?:\||$)|^\s*\*\s*/i;
+        const falseRe = /\\(?:False|FalseTF|sai)(?![a-zA-Z])|\(\s*(?:Sai|S|False|F)\s*\)|\[\s*(?:Sai|S|False|F)\s*\]|\|\s*(?:Sai|S)\s*(?:\||$)/i;
+        const hasAnyExplicitTag = rawItemsList.some((x) => trueRe.test(x) || falseRe.test(x));
+        if (hasAnyExplicitTag) hasExplicitTfMarkersInStem = true;
+        const hasAnyExplicitTrue = rawItemsList.some((x) => trueRe.test(x));
+        const hasItemTrue = trueRe.test(itemRaw);
+        const hasItemFalse = falseRe.test(itemRaw);
         if (hasItemFalse) return false;
         if (hasAnyExplicitTrue) return hasItemTrue;
         return true;
       };
+
+      const cleanTfItemText = (raw: string): string =>
+        unwrapBalancedOuterBraces(
+          raw
+            .replace(/^\s*\*\s*/, '')
+            .replace(/\\(?:True|False|TrueTF|FalseTF|dung|sai)(?![a-zA-Z])/gi, '')
+            .replace(/^(?:[a-d]\s*[\)\.]\s*)/i, '')
+            .replace(/\((?:Đúng|Sai|Đ|S|True|False)\)/gi, '')
+            .replace(/\[(?:Đúng|Sai|Đ|S|True|False)\]/gi, '')
+            .replace(/\|\s*(?:Đúng|Sai|Đ|S|✓)?\s*(?:\||$)/gi, '')
+            .trim()
+        );
 
       if (hasItemChoiceEnv) {
         const icMatch = questionBody.match(/\\begin\{itemchoice\}([\s\S]*?)\\end\{itemchoice\}/i);
@@ -1291,13 +1526,7 @@ export function parseExamFromLatexOrText(
           const subKeys = ['a', 'b', 'c', 'd'];
           icItems.forEach((itemRaw, idx) => {
             const isCorrect = resolveTfItemCorrectness(icItems, itemRaw);
-            let cleanText = itemRaw
-              .replace(/\\(?:True|False|TrueTF|FalseTF)(?![a-zA-Z])/g, '')
-              .replace(/^(?:[a-d]\s*[\)\.]\s*)/i, '')
-              .replace(/\((?:Đúng|Sai|Đ|S|True|False)\)/gi, '')
-              .replace(/\[(?:Đúng|Sai|Đ|S|True|False)\]/gi, '')
-              .trim();
-            cleanText = unwrapBalancedOuterBraces(cleanText);
+            const cleanText = cleanTfItemText(itemRaw);
             subItems.push({
               id: `tf_${subKeys[idx]}_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
               subKey: subKeys[idx],
@@ -1314,13 +1543,7 @@ export function parseExamFromLatexOrText(
         const subKeys = ['a', 'b', 'c', 'd'];
         tfBraces.forEach((bText, idx) => {
           const isCorrect = resolveTfItemCorrectness(tfBraces, bText);
-          let cleanText = bText
-            .replace(/\\(?:True|False|TrueTF|FalseTF)(?![a-zA-Z])/g, '')
-            .replace(/^(?:[a-d]\s*[\)\.]\s*)/i, '')
-            .replace(/\((?:Đúng|Sai|Đ|S|True|False)\)/gi, '')
-            .replace(/\[(?:Đúng|Sai|Đ|S|True|False)\]/gi, '')
-            .trim();
-          cleanText = unwrapBalancedOuterBraces(cleanText);
+          const cleanText = cleanTfItemText(bText);
           subItems.push({
             id: `tf_${subKeys[idx]}_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
             subKey: subKeys[idx],
@@ -1334,13 +1557,7 @@ export function parseExamFromLatexOrText(
         const subKeys = ['a', 'b', 'c', 'd'];
         tfItems.forEach((itemRaw, idx) => {
           const isCorrect = resolveTfItemCorrectness(tfItems, itemRaw);
-          let cleanText = itemRaw
-            .replace(/\\(?:True|False|TrueTF|FalseTF)(?![a-zA-Z])/g, '')
-            .replace(/^(?:[a-d]\s*[\)\.]\s*)/i, '')
-            .replace(/\((?:Đúng|Sai|Đ|S|True|False)\)/gi, '')
-            .replace(/\[(?:Đúng|Sai|Đ|S|True|False)\]/gi, '')
-            .trim();
-          cleanText = unwrapBalancedOuterBraces(cleanText);
+          const cleanText = cleanTfItemText(itemRaw);
           subItems.push({
             id: `tf_${subKeys[idx]}_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
             subKey: subKeys[idx],
@@ -1351,6 +1568,9 @@ export function parseExamFromLatexOrText(
       } else {
         if (quickTfExtract && quickTfExtract.items.length >= 3 && !/\\textbf\{|\\bf\b|<b>|\\item/i.test(questionBody)) {
           prompt = quickTfExtract.prompt;
+          if (quickTfExtract.items.some((it) => it.isCorrect !== undefined)) {
+            hasExplicitTfMarkersInStem = true;
+          }
           quickTfExtract.items.forEach((it) => {
             if (it.text) {
               subItems.push({
@@ -1364,36 +1584,35 @@ export function parseExamFromLatexOrText(
         }
         if (subItems.length < 3) {
           subItems.length = 0;
+          hasExplicitTfMarkersInStem = false;
           // Tách chính xác các ý a), b), c), d) hỗ trợ \textbf{a)}, **a)**, \item a), a., a)...
           const tfSplitRegex = /(?=(?:^|\n|\s{2,}|\t)\s*(?:\\textbf\{|{\\bf\s+|\*\*|<b>|\\item\s*(?:\[[^\]]*\]\s*)?)?\s*(?:[a-d]\s*[\)\.\:\-\/]|\\?[a-d]\s*[\)]|\([a-d]\)|\[[a-d]\]))/;
           const chunks = questionBody.split(tfSplitRegex);
           if (chunks.length > 1) {
             prompt = chunks[0];
-            for (let i = 1; i < chunks.length; i++) {
-              const chunk = chunks[i].trim();
+            const rawChunks = chunks.slice(1).map((c) => c.trim());
+            const anyExplicitTrue = rawChunks.some((c) =>
+              /\\(?:True|TrueTF|dung)(?![a-zA-Z])|\(\s*(?:Đúng|True|Đ)\s*\)|\[\s*(?:Đúng|True|Đ)\s*\]|\|\s*(?:Đúng|Đ|✓)\s*(?:\||$)/i.test(c)
+            );
+            const anyExplicitFalse = rawChunks.some((c) =>
+              /\\(?:False|FalseTF|sai)(?![a-zA-Z])|\(\s*(?:Sai|S|False|F)\s*\)|\[\s*(?:Sai|S|False|F)\s*\]|\|\s*(?:Sai|S)\s*(?:\||$)/i.test(c)
+            );
+            hasExplicitTfMarkersInStem = anyExplicitTrue || anyExplicitFalse;
+
+            for (let i = 0; i < rawChunks.length; i++) {
+              const chunk = rawChunks[i];
               const chunkMatch = chunk.match(/^(?:\\textbf\{|{\\bf\s+|\*\*|<b>|\\item\s*(?:\[[^\]]*\]\s*)?)?\s*(?:([a-d])\s*[\)\.\:\-\/]|\\?([a-d])\s*[\)]|\(([a-d])\)|\[([a-d])\])\s*\}?\s*([\s\S]*)$/);
               if (chunkMatch) {
                 const subKey = (chunkMatch[1] || chunkMatch[2] || chunkMatch[3] || chunkMatch[4]).toLowerCase();
-                let itemText = chunkMatch[5].trim();
-                let isCorrect = true;
+                const rawItemText = chunkMatch[5].trim();
+                const hasTrueTag =
+                  /\\(?:True|TrueTF|dung)(?![a-zA-Z])|\(\s*(?:Đúng|True|Đ)\s*\)|\[\s*(?:Đúng|True|Đ)\s*\]|\|\s*(?:Đúng|Đ|✓)\s*(?:\||$)/i.test(rawItemText);
+                const hasFalseTag =
+                  /\\(?:False|FalseTF|sai)(?![a-zA-Z])|\(\s*(?:Sai|S|False|F)\s*\)|\[\s*(?:Sai|S|False|F)\s*\]|\|\s*(?:Sai|S)\s*(?:\||$)/i.test(rawItemText) ||
+                  /[\-–:\s]\s*(?:Sai)\s*$/i.test(rawItemText);
+                const isCorrect = hasFalseTag ? false : anyExplicitTrue ? hasTrueTag : true;
 
-                // Kiểm tra xem ý này có ghi rõ Đúng hoặc Sai không
-                if (
-                  /(?:\(|\[)\s*(?:Sai|S|False|F)\s*(?:\)|\])/i.test(itemText) ||
-                  itemText.includes('\\False') ||
-                  itemText.includes('\\FalseTF') ||
-                  itemText.toLowerCase().endsWith('sai')
-                ) {
-                  isCorrect = false;
-                }
-
-                itemText = itemText
-                  .replace(/\((?:Đúng|Sai|Đ|S|True|False)\)/gi, '')
-                  .replace(/\[(?:Đúng|Sai|Đ|S|True|False)\]/gi, '')
-                  .replace(/\\(?:True|False|TrueTF|FalseTF)/g, '')
-                  .trim();
-
-                itemText = unwrapBalancedOuterBraces(itemText);
+                const itemText = cleanTfItemText(rawItemText);
 
                 if (itemText) {
                   subItems.push({
@@ -1412,7 +1631,7 @@ export function parseExamFromLatexOrText(
       part2LocalCount++;
       globalCount++;
 
-      // Đối chiếu bảng đáp án Phần II (hỗ trợ cả part2LocalCount 1, 2, 3, 4 và globalCount)
+      // Đối chiếu bảng đáp án Phần II (hỗ trợ cả part2LocalCount 1, 2, 3, 4, globalCount, và lời giải chi tiết \loigiai)
       const activeTfKey =
         tableAnswers.byPart?.part_2_true_false[part2LocalCount] ||
         tableAnswers.tfAnswers[part2LocalCount] ||
@@ -1423,6 +1642,17 @@ export function parseExamFromLatexOrText(
             item.isCorrect = activeTfKey[item.subKey];
           }
         });
+      } else if (!hasExplicitTfMarkersInStem) {
+        const explTfKey =
+          extractTfAnswersFromExplanation(explanationText) ||
+          extractTfAnswersFromExplanation(questionBody);
+        if (explTfKey) {
+          subItems.forEach((item) => {
+            if (explTfKey[item.subKey as 'a' | 'b' | 'c' | 'd'] !== undefined) {
+              item.isCorrect = explTfKey[item.subKey as 'a' | 'b' | 'c' | 'd'];
+            }
+          });
+        }
       }
 
       if (subItems.length > 0) {

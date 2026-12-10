@@ -19,7 +19,12 @@ import {
   where,
   deleteField,
 } from 'firebase/firestore';
-import { parseExamFromLatexOrText } from './src/lib/latexExamParser';
+import {
+  extractAnswerKeysFromTable,
+  extractTfAnswersFromExplanation,
+  parseExamFromLatexOrText,
+  parseTfAnswerSequence,
+} from './src/lib/latexExamParser';
 import { cleanPdfNoiseAndOcr } from './src/lib/ocrNoiseCleaner';
 import {
   cleanQuestionStemPrefix,
@@ -417,42 +422,109 @@ function legacyParseExamFromLatexOrText(rawInput: string, grade: number = 12, du
     if (determinedPart === 'part_2_true_false') {
       let prompt = '';
       const subItems: any[] = [];
+      const explTfKey = extractTfAnswersFromExplanation(explanationText);
+      const docTableKeys = extractAnswerKeysFromTable(text, false);
+      const declaredQNumMatch = questionBody.match(/^(?:Câu|CÂU|Bài)\s*(\d{1,3})/i);
+      const declaredQNum = declaredQNumMatch ? parseInt(declaredQNumMatch[1], 10) : qCounter;
+      const tableTfKey =
+        docTableKeys.byPart?.part_2_true_false?.[declaredQNum] || docTableKeys.tfAnswers?.[declaredQNum];
 
       if (hasChoiceTF) {
         const choiceTfIdx = questionBody.indexOf('\\choiceTF');
         prompt = questionBody.slice(0, choiceTfIdx).replace(/^(?:Câu|CÂU|Bài)\s*\d+[:\.]?\s*/i, '').trim();
         const tfBraces = extractBalancedBraces(questionBody, choiceTfIdx, 4);
-        const subKeys = ['a', 'b', 'c', 'd'];
+        const subKeys = ['a', 'b', 'c', 'd'] as const;
+        const hasAnyExplicitTrue = tfBraces.some(
+          (b) =>
+            /\\(?:True(?:TF)?|true|dung)\b/i.test(b) ||
+            /^\s*(?:\*|✓)/.test(b) ||
+            /\|\s*(?:Đúng|Đ|True|✓)\s*\|?\s*$/i.test(b)
+        );
+        const hasAnyExplicitFalse = tfBraces.some(
+          (b) => /\\(?:False(?:TF)?|false|sai)\b/i.test(b) || /\|\s*(?:Sai|S|False)\s*\|?\s*$/i.test(b)
+        );
+
         tfBraces.forEach((bText, idx) => {
-          let isCorrect = true;
-          let cleanText = bText;
-          if (cleanText.includes('\\False') || cleanText.toLowerCase().includes('sai')) {
+          const sk = subKeys[idx] || 'a';
+          const explicitTrue =
+            /\\(?:True(?:TF)?|true|dung)\b/i.test(bText) ||
+            /^\s*(?:\*|✓)/.test(bText) ||
+            /(?:\(|\[)\s*(?:Đúng|Đ|True|✓)\s*(?:\)|\])/i.test(bText) ||
+            /\|\s*(?:Đúng|Đ|True|✓)\s*\|?\s*$/i.test(bText);
+          const explicitFalse =
+            /\\(?:False(?:TF)?|false|sai)\b/i.test(bText) ||
+            /(?:\(|\[)\s*(?:Sai|S|False)\s*(?:\)|\])/i.test(bText) ||
+            /\|\s*(?:Sai|S|False)\s*\|?\s*$/i.test(bText);
+
+          let isCorrect: boolean;
+          if (explicitTrue && !explicitFalse) {
+            isCorrect = true;
+          } else if (explicitFalse && !explicitTrue) {
             isCorrect = false;
+          } else if (hasAnyExplicitTrue) {
+            // Chuẩn ex_test \choiceTF: chỉ gắn \True cho ý đúng, các ý còn lại là sai
+            isCorrect = false;
+          } else if (hasAnyExplicitFalse) {
+            isCorrect = true;
+          } else if (tableTfKey && tableTfKey[sk] !== undefined) {
+            isCorrect = tableTfKey[sk];
+          } else if (explTfKey && explTfKey[sk] !== undefined) {
+            isCorrect = explTfKey[sk]!;
+          } else {
+            isCorrect = sk === 'a' || sk === 'b';
           }
-          cleanText = cleanText.replace(/\\(?:True|False)/g, '').replace(/\((?:Đúng|Sai|Đ|S)\)/gi, '').trim();
+
+          const cleanText = bText
+            .replace(/\\(?:True(?:TF)?|False(?:TF)?|true|false|dung|sai)\b/gi, '')
+            .replace(/^\s*(?:\*|✓)\s*/, '')
+            .replace(/(?:\(|\[)\s*(?:Đúng|Sai|True|False|Đ|S|✓)\s*(?:\)|\])/gi, '')
+            .replace(/\|\s*(?:Đúng|Sai|True|False|Đ|S|✓)\s*\|?\s*$/gi, '')
+            .trim();
           subItems.push({
-            id: `tf_${subKeys[idx]}_${Date.now()}`,
-            subKey: subKeys[idx],
-            text: cleanText || `Mệnh đề ${subKeys[idx].toUpperCase()}`,
+            id: `tf_${sk}_${Date.now()}_${idx}`,
+            subKey: sk,
+            text: cleanText || `Mệnh đề ${sk.toUpperCase()}`,
             isCorrect,
           });
         });
       } else {
         // Tách a) b) c) d)
         prompt = questionBody.split(/(?=[a-d]\s*[\)\.\:])/i)[0].replace(/^(?:Câu|CÂU|Bài)\s*\d+[:\.]?\s*/i, '').trim();
-        const subMatches = questionBody.matchAll(/([a-d])\s*[\)\.\:]\s*([^a-d\n\r]*?)(?=(?:[a-d]\s*[\)\.\:]|$))/gi);
+        const subMatches = questionBody.matchAll(/([a-d])\s*[\)\.\:]\s*([^\n\r]*?)(?=(?:[a-d]\s*[\)\.\:]|$))/gi);
         for (const sm of subMatches) {
-          const subKey = sm[1].toLowerCase();
+          const subKey = sm[1].toLowerCase() as 'a' | 'b' | 'c' | 'd';
           let itemText = sm[2].trim();
-          let isCorrect = true;
-          if (itemText.toLowerCase().includes('sai') || itemText.includes('\\False') || itemText.includes('(S)')) {
-            isCorrect = false;
-          }
-          itemText = itemText.replace(/\((?:Đúng|Sai|Đ|S)\)/gi, '').replace(/\\(?:True|False)/g, '').trim();
+          const explicitTrue =
+            /\\(?:True(?:TF)?|true|dung)\b/i.test(itemText) ||
+            /^\s*(?:\*|✓)/.test(itemText) ||
+            /(?:\(|\[)\s*(?:Đúng|Đ|True|✓)\s*(?:\)|\])/i.test(itemText) ||
+            /\|\s*(?:Đúng|Đ|True|✓)\s*\|?\s*$/i.test(itemText);
+          const explicitFalse =
+            /\\(?:False(?:TF)?|false|sai)\b/i.test(itemText) ||
+            /(?:\(|\[)\s*(?:Sai|S|False)\s*(?:\)|\])/i.test(itemText) ||
+            /\|\s*(?:Sai|S|False)\s*\|?\s*$/i.test(itemText);
+
+          const isCorrect =
+            explicitTrue && !explicitFalse
+              ? true
+              : explicitFalse && !explicitTrue
+              ? false
+              : tableTfKey && tableTfKey[subKey] !== undefined
+              ? tableTfKey[subKey]
+              : explTfKey && explTfKey[subKey] !== undefined
+              ? explTfKey[subKey]!
+              : subKey === 'a' || subKey === 'b';
+
+          itemText = itemText
+            .replace(/\\(?:True(?:TF)?|False(?:TF)?|true|false|dung|sai)\b/gi, '')
+            .replace(/^\s*(?:\*|✓)\s*/, '')
+            .replace(/(?:\(|\[)\s*(?:Đúng|Sai|True|False|Đ|S|✓)\s*(?:\)|\])/gi, '')
+            .replace(/\|\s*(?:Đúng|Sai|True|False|Đ|S|✓)\s*\|?\s*$/gi, '')
+            .trim();
           if (itemText) {
             subItems.push({
               id: `tf_${subKey}_${Date.now()}`,
-              subKey: subKey as any,
+              subKey,
               text: itemText,
               isCorrect,
             });
@@ -462,13 +534,19 @@ function legacyParseExamFromLatexOrText(rawInput: string, grade: number = 12, du
 
       if (prompt && subItems.length > 0) {
         const presentKeys = subItems.map((s) => s.subKey);
-        ['a', 'b', 'c', 'd'].forEach((k) => {
+        (['a', 'b', 'c', 'd'] as const).forEach((k) => {
           if (!presentKeys.includes(k)) {
+            const fallbackCorrect =
+              tableTfKey && tableTfKey[k] !== undefined
+                ? tableTfKey[k]
+                : explTfKey && explTfKey[k] !== undefined
+                ? explTfKey[k]!
+                : k === 'a' || k === 'b';
             subItems.push({
               id: `tf_${k}_${Date.now()}`,
-              subKey: k as any,
+              subKey: k,
               text: `Mệnh đề toán học liên quan đến giả thiết câu hỏi (${k.toUpperCase()}).`,
-              isCorrect: k === 'a' || k === 'b',
+              isCorrect: fallbackCorrect,
             });
           }
         });
@@ -1105,7 +1183,7 @@ ${
 
 7. TRÀN TRANG & BẢNG ĐÁP ÁN:
    - Nếu đầu trang có phần tiếp nối của câu cuối trang trước (trước khi tới Câu đầu tiên của trang này): đặt hasTopContinuation = true, continuationBox = { ymin, xmin, ymax, xmax }, và KHÔNG đưa vùng continuationBox này vào "questions".
-   - Nếu trang chứa BẢNG ĐÁP ÁN / HƯỚNG DẪN CHẤM: trích xuất toàn bộ các đáp án vào mảng "answerKeyEntries" (theo từng phần part_1_mcq, part_2_true_false, part_3_short_answer) VÀ chuỗi "rawAnswerKeyText". Nếu cả trang chỉ là bảng đáp án thì đặt isAnswerKeyPage = true và questions = [].${textHintBlock}`;
+   - Nếu trang chứa BẢNG ĐÁP ÁN / HƯỚNG DẪN CHẤM: trích xuất toàn bộ các đáp án vào mảng "answerKeyEntries" (theo từng phần part_1_mcq, part_2_true_false, part_3_short_answer) VÀ chuỗi "rawAnswerKeyText". Đặc biệt với bảng Đúng/Sai kiểu lưới 2 chiều (cột là số Câu 1, 2, 3, 4; hàng là a, b, c, d), PHẢI ĐỌC DỌC THEO TỪNG CỘT CÂU HỎI để điền đúng 4 giá trị [a, b, c, d] vào "tfAnswers", tuyệt đối không đọc nhầm ngang hàng a thành 1 câu. Nếu cả trang chỉ là bảng đáp án thì đặt isAnswerKeyPage = true và questions = [].${textHintBlock}`;
 
     const boxSchema = {
       type: Type.OBJECT,
@@ -1398,8 +1476,9 @@ Nhiệm vụ của bạn: Đọc thật chính xác TẤT CẢ đáp án xuất 
 QUY TẮC BÓC TÁCH BẮT BUỘC:
 1. PHÂN LOẠI CHÍNH XÁC 3 PHẦN:
    - "part_1_mcq": Trắc nghiệm 4 lựa chọn -> "mcqAnswer" CHỈ là 1 trong "A", "B", "C", "D".
-   - "part_2_true_false": Trắc nghiệm Đúng/Sai 4 mệnh đề (a, b, c, d) -> "tfAnswers" là mảng đúng 4 boolean [a, b, c, d] (true = Đúng/Đ/T, false = Sai/S/F).
-     * Ví dụ: "Đ S Đ S", "ĐSĐS", "a-Đ, b-S, c-Đ, d-Đ", hoặc bảng có 4 cột a, b, c, d đánh dấu Đ/S hoặc X.
+   - "part_2_true_false": Trắc nghiệm Đúng/Sai 4 mệnh đề (a, b, c, d) -> "tfAnswers" BẮT BUỘC là mảng đúng 4 boolean [a, b, c, d] (true = Đúng/Đ/D/T/✓, false = Sai/S/F).
+     * Ví dụ: "Đ S Đ S", "ĐSĐS", "D - S - D - S", "a-Đ, b-S, c-Đ, d-Đ", hoặc bảng lưới BGD 2025.
+     * QUAN TRỌNG CHO BẢNG LƯỚI 2 CHIỀU ĐÚNG/SAI: Nếu bảng có hàng tiêu đề là số câu ("Câu | 1 | 2 | 3 | 4") và 4 hàng bên dưới là các ý ("a) | Đ | S | Đ | S", "b) | ...", "c) | ...", "d) | ..."), thì PHẢI ĐỌC DỌC THEO TỪNG CỘT của Câu 1, Câu 2, Câu 3, Câu 4 để tạo mảng [a, b, c, d] cho từng câu — TUYỆT ĐỐI KHÔNG đọc ngang cả hàng a) thành một câu. Nếu bảng đánh cột "1a | 1b | 1c | 1d | 2a ...", gom 4 cột a, b, c, d của cùng một câu lại thành mảng [a, b, c, d].
    - "part_3_short_answer": Trả lời ngắn điền kết quả -> "shortAnswer" chuẩn hóa về số hoặc phân số gọn (dùng dấu chấm "." cho số thập phân nếu có, ví dụ "12", "-3.5", "0.25", "3/4", KHÔNG ghi đơn vị thừa trừ khi cần).
 2. CHỐNG LỆCH CỘT & LỆCH HÀNG TRONG BẢNG:
    - Đọc cẩn thận từng cặp (Số câu <-> Đáp án) theo đúng cột hoặc từng dòng trong bảng lưới. Nếu có nhiều Mã đề trên cùng trang (ví dụ Mã đề 101, 102...), ưu tiên mã đề đầu tiên trừ khi chỉ có một bảng duy nhất, và ghi chú lại trong "detectedFormatNote".
@@ -1478,16 +1557,29 @@ ${combinedText ? `\nVĂN BẢN ĐẦU VÀO:\n${combinedText.slice(0, 60000)}` : 
 
     const normalizedEntries = parsed.entries
       .map((entry: any) => {
-        const part =
-          entry?.part === 'part_2_true_false' || entry?.part === 'part_3_short_answer'
-            ? entry.part
-            : 'part_1_mcq';
         const qNum = Number(entry?.questionNumber || 0);
         if (!Number.isFinite(qNum) || qNum <= 0) return null;
 
+        const hasTfArray = Array.isArray(entry?.tfAnswers) && entry.tfAnswers.length >= 2;
+        const fallbackTfSource = String(
+          entry?.part === 'part_2_true_false'
+            ? entry?.shortAnswer || entry?.mcqAnswer || ''
+            : entry?.mcqAnswer && !/^[A-D]$/i.test(String(entry.mcqAnswer).trim())
+            ? entry.mcqAnswer
+            : ''
+        ).trim();
+        const parsedFallbackTf = fallbackTfSource ? parseTfAnswerSequence(fallbackTfSource, true) : null;
+
+        const part =
+          entry?.part === 'part_2_true_false' || hasTfArray || parsedFallbackTf
+            ? 'part_2_true_false'
+            : entry?.part === 'part_3_short_answer'
+            ? 'part_3_short_answer'
+            : 'part_1_mcq';
+
         if (part === 'part_1_mcq') {
           const rawAns = String(entry?.mcqAnswer || '').trim().toUpperCase();
-          const letter = rawAns.match(/[A-D]/)?.[0];
+          const letter = rawAns.match(/^[A-D]$/)?.[0] || rawAns.match(/\b([A-D])\b/)?.[1];
           if (!letter) return null;
           return {
             part,
@@ -1498,17 +1590,28 @@ ${combinedText ? `\nVĂN BẢN ĐẦU VÀO:\n${combinedText.slice(0, 60000)}` : 
         }
 
         if (part === 'part_2_true_false') {
-          const tfArr = Array.isArray(entry?.tfAnswers)
+          const tfArr: boolean[] = hasTfArray
             ? entry.tfAnswers.slice(0, 4).map((val: any) => {
                 if (typeof val === 'boolean') return val;
                 const s = String(val ?? '').trim().toLowerCase();
-                return s === 'true' || s === '1' || s === 'đ' || s === 'đúng' || s === 't';
+                return (
+                  s === 'true' ||
+                  s === '1' ||
+                  s === 'đ' ||
+                  s === 'd' ||
+                  s === 'đúng' ||
+                  s === 'dung' ||
+                  s === 't' ||
+                  s === '✓'
+                );
               })
+            : parsedFallbackTf
+            ? [parsedFallbackTf.a, parsedFallbackTf.b, parsedFallbackTf.c, parsedFallbackTf.d]
             : [];
           if (tfArr.length < 2) return null;
           while (tfArr.length < 4) tfArr.push(false);
           return {
-            part,
+            part: 'part_2_true_false' as const,
             questionNumber: qNum,
             tfAnswers: tfArr,
             explanation: typeof entry?.explanation === 'string' ? entry.explanation.trim() : '',

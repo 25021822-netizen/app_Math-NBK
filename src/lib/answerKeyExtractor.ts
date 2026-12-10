@@ -1,7 +1,7 @@
 import JSZip from 'jszip';
 import * as XLSX from 'xlsx';
 import { ExamPartType, Question, QuestionPart1MCQ, QuestionPart2TrueFalse, QuestionPart3ShortAnswer } from '../types/math';
-import { ExtractedAnswerKeys, extractAnswerKeysFromTable } from './latexExamParser';
+import { ExtractedAnswerKeys, extractAnswerKeysFromTable, parseTfAnswerSequence } from './latexExamParser';
 import type { CropDocumentData } from '../components/teacher/QuestionCropStudioView';
 
 export interface RecognizedAnswerEntry {
@@ -134,6 +134,7 @@ export function parseAnswerKeysLocally(
   let entries = convertExtractedKeysToEntries(extracted);
 
   // Hỗ trợ thêm dạng giáo viên dán một dãy chữ đáp án liền hoặc cách khoảng trắng (VD: "A B C D A C..." hoặc "ABCDAB")
+  // cũng như chuỗi/dòng đáp án Đúng/Sai không đánh số (VD: "Đ S Đ S", "ĐSĐS", "Đúng - Sai - Đúng - Sai")
   if (entries.length === 0) {
     const tokens = cleaned
       .replace(/[,;|\t\r\n]+/g, ' ')
@@ -146,6 +147,21 @@ export function parseAnswerKeysLocally(
         questionNumber: i + 1,
         mcqAnswer: t.toUpperCase() as 'A' | 'B' | 'C' | 'D',
       }));
+    } else if (
+      tokens.length >= 2 &&
+      tokens.every((t) => /^[ĐSTFD]{4}$/i.test(t) && /[ĐSTF]/i.test(t))
+    ) {
+      entries = tokens
+        .map((t, i) => {
+          const seq = parseTfAnswerSequence(t, true);
+          if (!seq) return null;
+          return {
+            part: 'part_2_true_false' as const,
+            questionNumber: i + 1,
+            tfAnswers: [seq.a, seq.b, seq.c, seq.d],
+          };
+        })
+        .filter(Boolean) as RecognizedAnswerEntry[];
     } else {
       const compactLetters = cleaned.replace(/\s+/g, '');
       if (compactLetters.length >= 4 && compactLetters.length <= 60 && /^[A-D]+$/i.test(compactLetters)) {
@@ -154,6 +170,22 @@ export function parseAnswerKeysLocally(
           questionNumber: i + 1,
           mcqAnswer: ch.toUpperCase() as 'A' | 'B' | 'C' | 'D',
         }));
+      } else {
+        // Thử tách theo từng dòng cho Đúng/Sai không ghi "Câu 1, Câu 2..."
+        const rawLines = cleaned
+          .split(/\r?\n|;/)
+          .map((l) => l.trim())
+          .filter(Boolean);
+        if (rawLines.length >= 1) {
+          const parsedTfLines = rawLines.map((line) => parseTfAnswerSequence(line, true));
+          if (parsedTfLines.every(Boolean)) {
+            entries = parsedTfLines.map((seq, i) => ({
+              part: 'part_2_true_false' as const,
+              questionNumber: i + 1,
+              tfAnswers: [seq!.a, seq!.b, seq!.c, seq!.d],
+            }));
+          }
+        }
       }
     }
   }
@@ -436,22 +468,36 @@ async function extractPdfAnswerPagesAndText(
     onProgress?.(`Đang kiểm tra văn bản trang ${p}/${numPages}...`);
     const page = await pdf.getPage(p);
     const tc = await page.getTextContent();
-    const lines: string[] = [];
-    let curLine = '';
-    let lastY: number | null = null;
+    const rowBuckets: Array<{ y: number; items: Array<{ x: number; str: string }> }> = [];
     for (const item of tc.items as any[]) {
       const str = String(item?.str || '');
-      if (!str) continue;
-      const y = Array.isArray(item?.transform) ? item.transform[5] : null;
-      if (lastY !== null && y !== null && Math.abs(y - lastY) > 4) {
-        if (curLine.trim()) lines.push(curLine.trim());
-        curLine = str;
+      if (!str.trim()) continue;
+      const x = Array.isArray(item?.transform) ? Number(item.transform[4] || 0) : 0;
+      const y = Array.isArray(item?.transform) ? Number(item.transform[5] || 0) : 0;
+      const existingRow = rowBuckets.find((r) => Math.abs(r.y - y) <= 4.5);
+      if (existingRow) {
+        existingRow.items.push({ x, str });
       } else {
-        curLine += (curLine && !curLine.endsWith(' ') && !str.startsWith(' ') ? ' ' : '') + str;
+        rowBuckets.push({ y, items: [{ x, str }] });
       }
-      if (y !== null) lastY = y;
     }
-    if (curLine.trim()) lines.push(curLine.trim());
+    rowBuckets.sort((a, b) => b.y - a.y);
+    const lines = rowBuckets
+      .map((row) => {
+        row.items.sort((a, b) => a.x - b.x);
+        let line = '';
+        let prevX = -Infinity;
+        for (const it of row.items) {
+          const s = it.str;
+          if (line && !line.endsWith(' ') && !s.startsWith(' ')) {
+            line += prevX !== -Infinity && it.x - prevX > 36 ? ' | ' : ' ';
+          }
+          line += s;
+          prevX = it.x + s.length * 4;
+        }
+        return line.replace(/\s+/g, ' ').trim();
+      })
+      .filter(Boolean);
     pageTexts.push(lines.join('\n'));
   }
 
@@ -466,12 +512,12 @@ async function extractPdfAnswerPagesAndText(
     for (let p = firstAnswerHeadingIdx + 1; p <= numPages; p++) {
       candidatePageNums.push(p);
     }
-    // Với file đáp án riêng, bảng đáp án nằm ngay từ trang chứa tiêu đề (slice đầu 6 trang từ tiêu đề)
+    // Với file đáp án riêng, lấy 6 trang đầu kể từ tiêu đề; với đề thi có cả lời giải dài phía sau, giữ 3 trang đầu (chứa bảng tổng hợp đáp án) + 3 trang cuối
     if (candidatePageNums.length > 6) {
       candidatePageNums =
         mode === 'standalone_answer_file'
           ? candidatePageNums.slice(0, 6)
-          : candidatePageNums.slice(-6);
+          : [...candidatePageNums.slice(0, 3), ...candidatePageNums.slice(-3)];
     }
   } else if (numPages <= 6) {
     for (let p = 1; p <= numPages; p++) {
@@ -934,11 +980,12 @@ export function applyAnswerKeysToQuestions(
       ];
       const newItems = (['a', 'b', 'c', 'd'] as const).map((sk, itemIdx) => {
         const existing = baseItems.find((it) => it.subKey === sk) || baseItems[itemIdx];
+        const entryVal = entry.tfAnswers?.[itemIdx];
         return {
           id: existing?.id || `tf_${sk}_${q.id}`,
           subKey: sk,
           text: existing?.text || '',
-          isCorrect: Boolean(entry.tfAnswers?.[itemIdx]),
+          isCorrect: typeof entryVal === 'boolean' ? entryVal : Boolean(existing?.isCorrect),
           ...(existing?.latex ? { latex: existing.latex } : {}),
           ...(existing?.imageUrl ? { imageUrl: existing.imageUrl } : {}),
         };

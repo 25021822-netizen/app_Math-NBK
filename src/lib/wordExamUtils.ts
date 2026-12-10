@@ -4,7 +4,11 @@ import * as mammoth from 'mammoth';
 import html2canvas from 'html2canvas';
 import katex from 'katex';
 import { Question, QuestionPart1MCQ, QuestionPart2TrueFalse, QuestionPart3ShortAnswer } from '../types/math';
-import { extractAnswerKeysFromTable, extractExamMetadataFromHeader } from './latexExamParser';
+import {
+  extractAnswerKeysFromTable,
+  extractExamMetadataFromHeader,
+  extractTfAnswersFromExplanation,
+} from './latexExamParser';
 import { extractStructuredQuestionContent } from './questionTextExtractor';
 
 /**
@@ -1707,9 +1711,20 @@ export async function autoCropWordDocxToQuestions(
       if (finalPart === 'part_2_true_false') {
         let tfKey: Record<string, boolean> | undefined;
         for (const n of numCandidates) {
-          tfKey = parsedKeys.byPart?.part_2_true_false?.[n] || parsedKeys.tfAnswers[n];
-          if (tfKey) break;
+          if (parsedKeys.byPart?.part_2_true_false?.[n]) {
+            tfKey = parsedKeys.byPart.part_2_true_false[n];
+            break;
+          }
         }
+        if (!tfKey) {
+          for (const n of numCandidates) {
+            if (parsedKeys.tfAnswers[n]) {
+              tfKey = parsedKeys.tfAnswers[n];
+              break;
+            }
+          }
+        }
+        const explTfKey = extractTfAnswersFromExplanation(fullExplText);
         const items = resolvedTfItems.map(({ sk, parsedIt, text: itemText }) => {
           return {
             id: `tf_${sk}_${baseTs}_${idx}`,
@@ -1720,6 +1735,8 @@ export async function autoCropWordDocxToQuestions(
                 ? tfKey[sk]
                 : typeof parsedIt?.isCorrect === 'boolean'
                 ? parsedIt.isCorrect
+                : explTfKey && explTfKey[sk] !== undefined
+                ? explTfKey[sk]!
                 : sk === 'a' || sk === 'b',
           };
         });
