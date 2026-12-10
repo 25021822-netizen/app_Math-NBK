@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import {
   Exam,
   Question,
@@ -59,9 +59,11 @@ import {
   Search,
   ChevronsDownUp,
   ChevronsUpDown,
+  Wand2,
 } from 'lucide-react';
 import { DeleteConfirmationModal } from '../common/DeleteConfirmationModal';
 import { parseExamFromLatexOrText } from '../../lib/latexExamParser';
+import { normalizeLatexExamSource } from '../../lib/ocrNoiseCleaner';
 import { QuestionCropStudioView } from './QuestionCropStudioView';
 import { QuestionBankPanel } from './QuestionBankPanel';
 import { InteractiveEmbedPicker } from '../common/InteractiveEmbedModal';
@@ -373,6 +375,33 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
     setAiScanError(null);
   };
 
+  // Chuẩn hóa nhanh ký hiệu Unicode & công thức trần trong mã LaTeX
+  const handleNormalizeLatexSource = () => {
+    if (!aiLatexText.trim()) return;
+    const normalized = normalizeLatexExamSource(aiLatexText);
+    setAiLatexText(normalized);
+    setAiScanError(null);
+    setPublishSuccessMessage('Đã chuẩn hóa các ký hiệu toán Unicode và công thức LaTeX!');
+    setTimeout(() => setPublishSuccessMessage(null), 3200);
+  };
+
+  // Phân tích nhanh cấu trúc & lỗi cú pháp ngay khi giáo viên nhập mã LaTeX
+  const latexLiveDiag = useMemo(() => {
+    if (aiInputMethod !== 'latex' || !aiLatexText.trim()) {
+      return { total: 0, p1: 0, p2: 0, p3: 0, issues: [] as string[] };
+    }
+    const issues = validateLatexSyntax(aiLatexText);
+    try {
+      const quick = parseExamFromLatexOrText(aiLatexText, aiGrade, Math.max(1, Number(aiDuration) || 90));
+      const p1 = quick.questions.filter((q) => q.part === 'part_1_mcq').length;
+      const p2 = quick.questions.filter((q) => q.part === 'part_2_true_false').length;
+      const p3 = quick.questions.filter((q) => q.part === 'part_3_short_answer').length;
+      return { total: quick.questions.length, p1, p2, p3, issues };
+    } catch {
+      return { total: 0, p1: 0, p2: 0, p3: 0, issues };
+    }
+  }, [aiInputMethod, aiLatexText, aiGrade, aiDuration]);
+
   // Xử lý dán mã nguồn LaTeX nhanh từ bộ nhớ tạm (Clipboard)
   const handlePasteClipboardToLatex = async () => {
     try {
@@ -608,7 +637,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
       const safeAiDuration = Math.max(1, Number(aiDuration) || 90);
       const hasStructuredLatexCommands =
         aiInputMethod === 'latex' &&
-        /\\begin\{(?:ex|bt|vd|cau|exercise|question)\}|\\choice|\\choiceTF|\\shortans|\\loigiai/i.test(aiLatexText);
+        /\\begin\{(?:ex|bt|vd|cau|exercise|question|tasks|listEX)\}|\\choice|\\choiceTFt?|\\choicetf|\\shortans|\\loigiai|\\immini/i.test(aiLatexText);
 
       // Bước 1a: Nếu người dùng nhập mã LaTeX có cấu trúc chuẩn (\begin{ex}, \choice, \choiceTF, \shortans),
       // ưu tiên bộ giải mã LaTeX chuẩn xác tức thì trước khi nhờ AI (tránh sai lệch công thức).
@@ -2418,6 +2447,17 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                       <ClipboardPaste size={13} className="text-indigo-600" />
                       <span>Dán Từ Bộ Nhớ Tạm</span>
                     </button>
+                    {aiLatexText && (
+                      <button
+                        type="button"
+                        onClick={handleNormalizeLatexSource}
+                        className="px-3 py-1 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-bold flex items-center gap-1.5 transition-colors shadow-2xs"
+                        title="Tự động chuyển ký hiệu toán Unicode (≤, ≥, ℝ, x², √...) và công thức trần sang $...$ chuẩn KaTeX"
+                      >
+                        <Wand2 size={13} className="text-emerald-600" />
+                        <span>Chuẩn Hóa LaTeX</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={handleLoadSampleLatex}
@@ -2458,12 +2498,21 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
 
                 <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
                   <span>
-                    Quy ước: bọc công thức trong câu bằng <code className="px-1 py-0.5 rounded bg-slate-100 text-slate-700 font-mono">$...$</code> hoặc <code className="px-1 py-0.5 rounded bg-slate-100 text-slate-700 font-mono">$$...$$</code>; dùng <code className="px-1 py-0.5 rounded bg-slate-100 text-slate-700 font-mono">\True</code> để đánh dấu đáp án đúng.
+                    Quy ước: hỗ trợ <code className="px-1 py-0.5 rounded bg-slate-100 text-slate-700 font-mono">$...$</code>, <code className="px-1 py-0.5 rounded bg-slate-100 text-slate-700 font-mono">\(...\)</code>, <code className="px-1 py-0.5 rounded bg-slate-100 text-slate-700 font-mono">\immini</code>, <code className="px-1 py-0.5 rounded bg-slate-100 text-slate-700 font-mono">\heva</code>, <code className="px-1 py-0.5 rounded bg-slate-100 text-slate-700 font-mono">\hoac</code> và tự nhận diện công thức trần.
                   </span>
-                  {aiLatexText && validateLatexSyntax(aiLatexText).length > 0 && (
-                    <span className="text-amber-700 font-semibold">
-                      Lưu ý cú pháp: {validateLatexSyntax(aiLatexText)[0]}
-                    </span>
+                  {aiLatexText && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      {latexLiveDiag.total > 0 && (
+                        <span className="px-2 py-0.5 rounded-lg bg-blue-50 text-blue-800 border border-blue-200 font-bold">
+                          Nhận diện sơ bộ: {latexLiveDiag.total} câu (P1: {latexLiveDiag.p1} · P2: {latexLiveDiag.p2} · P3: {latexLiveDiag.p3})
+                        </span>
+                      )}
+                      {latexLiveDiag.issues.length > 0 && (
+                        <span className="px-2 py-0.5 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 font-semibold">
+                          Lưu ý cú pháp ({latexLiveDiag.issues.length}): {latexLiveDiag.issues[0]}
+                        </span>
+                      )}
+                    </div>
                   )}
                 </div>
               </div>

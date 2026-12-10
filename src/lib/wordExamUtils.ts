@@ -42,6 +42,72 @@ function getAttrVal(el: Element | null, attrName = 'val'): string {
   );
 }
 
+const OMML_UNICODE_TO_LATEX: Record<string, string> = {
+  '≤': '\\le ',
+  '≥': '\\ge ',
+  '≠': '\\neq ',
+  '≈': '\\approx ',
+  '≡': '\\equiv ',
+  '±': '\\pm ',
+  '∓': '\\mp ',
+  '×': '\\times ',
+  '÷': '\\div ',
+  '·': '\\cdot ',
+  '∞': '\\infty ',
+  '∈': '\\in ',
+  '∉': '\\notin ',
+  '⊂': '\\subset ',
+  '⊆': '\\subseteq ',
+  '⊃': '\\supset ',
+  '⊇': '\\supseteq ',
+  '∪': '\\cup ',
+  '∩': '\\cap ',
+  '∅': '\\emptyset ',
+  '∀': '\\forall ',
+  '∃': '\\exists ',
+  '⇒': '\\Rightarrow ',
+  '⇔': '\\Leftrightarrow ',
+  '→': '\\to ',
+  '←': '\\leftarrow ',
+  '↔': '\\leftrightarrow ',
+  '⊥': '\\perp ',
+  '∥': '\\parallel ',
+  '△': '\\triangle ',
+  '∠': '\\angle ',
+  '°': '^\\circ ',
+  'ℝ': '\\mathbb{R}',
+  'ℕ': '\\mathbb{N}',
+  'ℤ': '\\mathbb{Z}',
+  'ℚ': '\\mathbb{Q}',
+  'ℂ': '\\mathbb{C}',
+  'π': '\\pi ',
+  'α': '\\alpha ',
+  'β': '\\beta ',
+  'γ': '\\gamma ',
+  'δ': '\\delta ',
+  'Δ': '\\Delta ',
+  'ε': '\\varepsilon ',
+  'θ': '\\theta ',
+  'λ': '\\lambda ',
+  'μ': '\\mu ',
+  'σ': '\\sigma ',
+  'τ': '\\tau ',
+  'φ': '\\varphi ',
+  'ϕ': '\\phi ',
+  'ω': '\\omega ',
+  'Ω': '\\Omega ',
+  '−': '-',
+};
+
+function convertOmmlTextToLatex(raw: string): string {
+  if (!raw) return '';
+  let out = '';
+  for (const ch of raw) {
+    out += OMML_UNICODE_TO_LATEX[ch] ?? ch;
+  }
+  return out;
+}
+
 export function ommlNodeToLatex(node: Element): string {
   const name = node.localName;
 
@@ -60,7 +126,7 @@ export function ommlNodeToLatex(node: Element): string {
       return ommlChildrenToLatex(node);
     }
     case 't': {
-      return node.textContent || '';
+      return convertOmmlTextToLatex(node.textContent || '');
     }
     case 'f': {
       const fPr = findDirectChildByLocalName(node, 'fPr');
@@ -200,8 +266,14 @@ export function ommlNodeToLatex(node: Element): string {
       const eEl = findDirectChildByLocalName(node, 'e');
       const fname = fNameEl ? ommlChildrenToLatex(fNameEl).trim() : '';
       const expr = eEl ? ommlChildrenToLatex(eEl) : '';
-      const known = ['sin', 'cos', 'tan', 'cot', 'log', 'ln', 'lim', 'max', 'min'];
-      const op = known.includes(fname) ? `\\${fname}` : fname;
+      const aliasMap: Record<string, string> = {
+        tg: '\\tan',
+        cotg: '\\cot',
+        cotan: '\\cot',
+        arctg: '\\arctan',
+      };
+      const known = ['sin', 'cos', 'tan', 'cot', 'arcsin', 'arccos', 'arctan', 'log', 'ln', 'lg', 'exp', 'lim', 'max', 'min', 'sup', 'inf', 'det'];
+      const op = aliasMap[fname] || (known.includes(fname) ? `\\${fname}` : fname);
       return `${op} ${expr}`;
     }
     case 'eqArr': {
