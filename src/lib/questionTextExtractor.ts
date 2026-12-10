@@ -125,14 +125,46 @@ function stripTrailingSolutionOrAnswer(text: string): string {
   return cleaned.trim();
 }
 
+function countPipesOutsideMath(text: string): number {
+  const mathSpans = getMathSpans(text);
+  let count = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '|' && !isInsideMathSpan(i, mathSpans)) {
+      count++;
+    }
+  }
+  return count;
+}
+
 function cleanExtractedCellText(raw: string): string {
-  return (raw || '')
+  let out = (raw || '')
     .replace(/\\(?:True|False|TrueTF|FalseTF)(?![a-zA-Z])/g, '')
     .replace(/\((?:Đúng|Sai|Đ|S|True|False)\)/gi, '')
     .replace(/\[(?:Đúng|Sai|Đ|S|True|False)\]/gi, '')
-    .replace(/\s*\|\s*(?:Đúng|Sai|Đ|S|x|X)?\s*$/gi, '')
-    .replace(/^\s*\|\s*/, '')
-    .replace(/\s*\|\s*$/, '')
+    // Chỉ cắt cột đánh dấu "| Đúng" / "| Sai" / "| x" ở cuối dòng bảng Word
+    .replace(/\s+\|\s*(?:Đúng|Sai|Đ|S|x|X)\s*$/gi, '')
+    .trim();
+
+  // Chỉ cắt dấu "|" dư của biên ô bảng nếu không làm gãy cặp giá trị tuyệt đối |...|
+  if (/^\|\s+/.test(out)) {
+    const pipeCount = countPipesOutsideMath(out);
+    if (pipeCount % 2 === 1) {
+      out = out.replace(/^\|\s+/, '').trim();
+    }
+  }
+  if (/\s+\|$/.test(out)) {
+    const pipeCount = countPipesOutsideMath(out);
+    if (pipeCount % 2 === 1) {
+      out = out.replace(/\s+\|$/, '').trim();
+    }
+  }
+
+  const hasStructuredTable = /\\begin\{(?:tabular|array)\}/i.test(out) || (/\|.*\|/.test(out) && /\r?\n/.test(out));
+  if (hasStructuredTable) {
+    return out.replace(/[ \t]{2,}/g, ' ').replace(/\r?\n{3,}/g, '\n\n').trim();
+  }
+
+  return out
     .replace(/[ \t]{2,}/g, ' ')
     .replace(/\s*\n\s*/g, ' ')
     .trim();

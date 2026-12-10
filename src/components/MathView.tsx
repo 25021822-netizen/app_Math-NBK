@@ -234,8 +234,8 @@ function isPureLatexFormula(str: string): boolean {
   const trimmed = str.trim();
   if (!trimmed) return false;
 
-  // Nếu đã có delimiter bọc công thức thì để trình tách hỗn hợp xử lý
-  if (/(^|[^\\])\$/.test(trimmed) || /\\\(|\\\[/.test(trimmed)) {
+  // Nếu đã có delimiter bọc công thức hoặc chứa \begin{tabular} thì để trình tách hỗn hợp xử lý
+  if (/(^|[^\\])\$/.test(trimmed) || /\\\(|\\\[/.test(trimmed) || /\\begin\{tabular\}/i.test(trimmed)) {
     return false;
   }
 
@@ -1495,6 +1495,155 @@ function renderPlainNonLinkText(rawText: string): string {
   return escapeHtml(cleaned).replace(/\r?\n/g, '<br />');
 }
 
+function splitUnescapedAmpersands(rowStr: string): string[] {
+  const cells: string[] = [];
+  let buf = '';
+  for (let i = 0; i < rowStr.length; i++) {
+    if (rowStr[i] === '&' && !isEscapedChar(rowStr, i)) {
+      cells.push(buf);
+      buf = '';
+      continue;
+    }
+    buf += rowStr[i];
+  }
+  cells.push(buf);
+  return cells;
+}
+
+function splitMarkdownTableRowOutsideMath(line: string): string[] | null {
+  const trimmed = line.trim();
+  if (!trimmed.includes('|')) return null;
+
+  const pipePositions: number[] = [];
+  let inSingle = false;
+  let inDouble = false;
+  for (let i = 0; i < trimmed.length; i++) {
+    if (trimmed[i] === '\\') {
+      i++;
+      continue;
+    }
+    if (trimmed[i] === '$') {
+      if (trimmed[i + 1] === '$') {
+        if (!inSingle) inDouble = !inDouble;
+        i++;
+        continue;
+      }
+      if (!inDouble) inSingle = !inSingle;
+      continue;
+    }
+    if (trimmed[i] === '|' && !inSingle && !inDouble) {
+      pipePositions.push(i);
+    }
+  }
+
+  if (pipePositions.length < 2) return null;
+
+  const rawCells: string[] = [];
+  let prev = 0;
+  for (const pos of pipePositions) {
+    rawCells.push(trimmed.slice(prev, pos));
+    prev = pos + 1;
+  }
+  rawCells.push(trimmed.slice(prev));
+
+  if (trimmed.startsWith('|') && rawCells[0].trim() === '') rawCells.shift();
+  if (trimmed.endsWith('|') && rawCells[rawCells.length - 1].trim() === '') rawCells.pop();
+
+  if (rawCells.length < 2) return null;
+  return rawCells.map((c) => c.trim());
+}
+
+function isMarkdownSeparatorRow(cells: string[]): boolean {
+  return cells.length >= 2 && cells.every((c) => /^:?-{2,}:?$/.test(c));
+}
+
+function normalizeValueTablesAndTabularMath(input: string): string {
+  if (!input) return input;
+
+  // 1. Gỡ delimiter toán ($, $$, \[, \() bọc ngoài \begin{tabular}...\end{tabular} vì KaTeX không hỗ trợ tabular trong math mode
+  let out = input
+    .replace(/\$\$\s*(\\begin\{tabular\}[\s\S]*?\\end\{tabular\})\s*\$\$/gi, '$1')
+    .replace(/\$\s*(\\begin\{tabular\}[\s\S]*?\\end\{tabular\})\s*\$/gi, '$1')
+    .replace(/\\\[\s*(\\begin\{tabular\}[\s\S]*?\\end\{tabular\})\s*\\\]/gi, '$1')
+    .replace(/\\\(\s*(\\begin\{tabular\}[\s\S]*?\\end\{tabular\})\s*\\\)/gi, '$1');
+
+  // 2. Chuyển bảng Markdown / bảng giá trị dạng "| x | 0 | 1 |" (từ >= 2 dòng liên tiếp) sang \begin{tabular}
+  if (!out.includes('|') || !out.includes('\n')) return out;
+
+  const lines = out.split(/\r?\n/);
+  const resultLines: string[] = [];
+  let inLatexBlock = false;
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+    if (/\\begin\{(?:tabular|array|aligned|align\*?|cases|matrix|pmatrix|bmatrix)\}/.test(line)) {
+      inLatexBlock = true;
+    }
+    if (inLatexBlock) {
+      resultLines.push(line);
+      if (/\\end\{(?:tabular|array|aligned|align\*?|cases|matrix|pmatrix|bmatrix)\}/.test(line)) {
+        inLatexBlock = false;
+      }
+      i++;
+      continue;
+    }
+
+    const firstRow = splitMarkdownTableRowOutsideMath(line);
+    if (!firstRow) {
+      resultLines.push(line);
+      i++;
+      continue;
+    }
+
+    // Gom các dòng bảng liên tiếp
+    const parsedRows: Array<{ cells: string[]; isSep: boolean; rawLine: string }> = [
+      { cells: firstRow, isSep: isMarkdownSeparatorRow(firstRow), rawLine: line },
+    ];
+    let j = i + 1;
+    while (j < lines.length) {
+      const nextCells = splitMarkdownTableRowOutsideMath(lines[j]);
+      if (!nextCells) break;
+      parsedRows.push({
+        cells: nextCells,
+        isSep: isMarkdownSeparatorRow(nextCells),
+        rawLine: lines[j],
+      });
+      j++;
+    }
+
+    const dataRows = parsedRows.filter((r) => !r.isSep);
+    const hasSep = parsedRows.some((r) => r.isSep);
+    const colCounts = dataRows.map((r) => r.cells.length);
+    const maxCols = colCounts.length > 0 ? Math.max(...colCounts) : 0;
+    const minCols = colCounts.length > 0 ? Math.min(...colCounts) : 0;
+
+    // Xác nhận đúng là bảng (hoặc có dòng phân cách ---|---, hoặc >= 2 hàng có cùng số cột >= 3 hoặc bọc |...|)
+    const isLikelyTable =
+      dataRows.length >= 2 &&
+      maxCols >= 2 &&
+      maxCols - minCols <= 1 &&
+      (hasSep || maxCols >= 3 || parsedRows.every((r) => /^\s*\|.*\|\s*$/.test(r.rawLine)));
+
+    if (!isLikelyTable) {
+      for (const r of parsedRows) resultLines.push(r.rawLine);
+      i = j;
+      continue;
+    }
+
+    const colSpec = `|${Array(maxCols).fill('c').join('|')}|`;
+    const bodyRows = dataRows.map((r) => {
+      const padded = [...r.cells];
+      while (padded.length < maxCols) padded.push('');
+      return padded.map((cell) => cell.replace(/(?<!\\)&/g, '\\&')).join(' & ');
+    });
+    resultLines.push(`\\begin{tabular}{${colSpec}}\n\\hline\n${bodyRows.join(' \\\\ \\hline\n')} \\\\ \\hline\n\\end{tabular}`);
+    i = j;
+  }
+
+  return resultLines.join('\n');
+}
+
 function renderTabularBlock(colsSpec: string, rawBody: string): string {
   const cleanAligns = colsSpec
     .replace(/[^lcr]/gi, '')
@@ -1511,16 +1660,16 @@ function renderTabularBlock(colsSpec: string, rawBody: string): string {
 
   const rowsHtml = rowStrings
     .map((rowStr, rIdx) => {
-      const cells = rowStr.split('&');
+      const cells = splitUnescapedAmpersands(rowStr);
       const cellsHtml = cells
         .map((cell, cIdx) => {
           const align = cleanAligns[cIdx] === 'l' ? 'text-left' : cleanAligns[cIdx] === 'r' ? 'text-right' : 'text-center';
           const tag = rIdx === 0 ? 'th' : 'td';
           const cellClass =
             rIdx === 0
-              ? `border border-slate-300 bg-slate-100/90 px-3 py-1.5 font-bold text-slate-800 ${align}`
+              ? `border border-slate-300 bg-slate-100/90 px-3 py-1.5 font-semibold text-slate-800 ${align}`
               : `border border-slate-300 bg-white px-3 py-1.5 text-slate-800 ${align}`;
-          const renderedCell = renderMixedMathAndText(cell.trim(), false);
+          const renderedCell = renderMixedMathAndText(cell.trim().replace(/\\&/g, '&'), false);
           return `<${tag} class="${cellClass}">${renderedCell}</${tag}>`;
         })
         .join('');
@@ -1535,8 +1684,9 @@ function renderTabularBlock(colsSpec: string, rawBody: string): string {
 export function renderMixedMathAndText(rawInput: string, defaultBlock: boolean = false): string {
   if (!rawInput) return '';
 
-  // 1. Chuẩn hóa font Unicode tiếng Việt (NFC) và tự động đóng dấu $ lẻ ở cuối chuỗi
-  const normalized = autoCloseMissingDollarDelimiters(rawInput.normalize('NFC').trim());
+  // 1. Chuẩn hóa font Unicode tiếng Việt (NFC), tách tabular khỏi $...$, quy đổi bảng giá trị Markdown và đóng dấu $ lẻ
+  const preprocessed = normalizeValueTablesAndTabularMath(rawInput.normalize('NFC').trim());
+  const normalized = autoCloseMissingDollarDelimiters(preprocessed);
 
   // 2. Nếu là công thức thuần LaTeX không bọc delimiter (vd: \frac{a}{b}, f'(x) = 3x^2 - 6x)
   if (isPureLatexFormula(normalized)) {

@@ -189,6 +189,31 @@ function buildInlinePartFromDataUrl(dataUrl: string) {
   };
 }
 
+function restoreCorruptedJsonLatexControlChars(value: any): any {
+  if (typeof value === 'string') {
+    return value
+      .replace(/\f(?=[a-zA-Z{])/g, '\\f')
+      .replace(/\x08(?=[a-zA-Z{])/g, '\\b')
+      .replace(
+        /\t(?=(?:imes|ext(?:bf|it|rm|color|tt)?|an|heta|riangle|abular|frac|binom|ilde|au|op|o)(?![a-zA-ZÀ-ỹ]))/g,
+        '\\t'
+      )
+      .replace(/\r(?=(?:ight(?:arrow)?|cases|ho)(?![a-zA-ZÀ-ỹ]))/g, '\\r')
+      .replace(/\n(?=(?:eq|otin|abla|ewline)(?![a-zA-ZÀ-ỹ]))/g, '\\n');
+  }
+  if (Array.isArray(value)) {
+    return value.map(restoreCorruptedJsonLatexControlChars);
+  }
+  if (value && typeof value === 'object') {
+    const out: Record<string, any> = {};
+    for (const [k, v] of Object.entries(value)) {
+      out[k] = restoreCorruptedJsonLatexControlChars(v);
+    }
+    return out;
+  }
+  return value;
+}
+
 function safeParseObjectJsonWithLatex(rawText: string): any {
   if (!rawText) return null;
   let clean = rawText.replace(/```json\s*/gi, '').replace(/```\s*/g, '').trim();
@@ -198,7 +223,7 @@ function safeParseObjectJsonWithLatex(rawText: string): any {
     clean = clean.slice(firstBrace, lastBrace + 1);
   }
   try {
-    return JSON.parse(clean);
+    return restoreCorruptedJsonLatexControlChars(JSON.parse(clean));
   } catch {
     // Khắc phục dấu backslash LaTeX chưa escape trong chuỗi JSON (ví dụ \frac, \text, \to)
     try {
@@ -241,7 +266,7 @@ function safeParseObjectJsonWithLatex(rawText: string): any {
         }
       }
       out = out.replace(/,\s*([\]}])/g, '$1');
-      return JSON.parse(out);
+      return restoreCorruptedJsonLatexControlChars(JSON.parse(out));
     } catch {
       return null;
     }
@@ -634,7 +659,7 @@ function safeParseJsonWithLatex(jsonStr: string): any {
   const tryParseOrRepair = (inputStr: string): any => {
     // 1. Thử parse trực tiếp nếu chuỗi JSON đã hoàn hảo
     try {
-      return JSON.parse(inputStr);
+      return restoreCorruptedJsonLatexControlChars(JSON.parse(inputStr));
     } catch {
       // Tiếp tục xử lý chuyên sâu
     }
@@ -698,7 +723,7 @@ function safeParseJsonWithLatex(jsonStr: string): any {
       // Xóa dấu phẩy thừa trước dấu đóng ngoặc } hoặc ]
       out = out.replace(/,\s*([\]}])/g, '$1');
 
-      return JSON.parse(out);
+      return restoreCorruptedJsonLatexControlChars(JSON.parse(out));
     } catch {
       return null;
     }
@@ -879,8 +904,10 @@ HƯỚNG DẪN QUAN TRỌNG ĐỂ KHÔNG QUÉT SAI CÂU HỎI VÀ LỖI PHÔNG C
 3. BẢNG ĐÁP ÁN Ở CUỐI ĐỀ THI:
    - Nếu trong tài liệu có BẢNG ĐÁP ÁN hoặc LỜI GIẢI / HƯỚNG DẪN CHẤM ở cuối đề hoặc trang cuối, bạn BẮT BUỘC phải đối chiếu bảng đáp án này để gán chính xác correctAnswer cho Phần I, isCorrect cho từng ý a, b, c, d của Phần II, và đáp số cho Phần III.
    - Nếu không có bảng đáp án, bạn hãy giải toán chính xác để xác định đáp án đúng.
-4. CÔNG THỨC TOÁN HỌC & CHUẨN HÓA PHÔNG CHỮ:
-   - Mọi biểu thức toán, ký hiệu, đồ thị hàm số phải được bọc trong cú pháp LaTeX chuẩn $...$ hoặc $$...$$ (ví dụ: $y = f(x)$, $\\int_0^1 x dx$, $\\frac{a}{b}$, $\\sqrt{x^2+1}$, $\\in$, $\\mathbb{R}$).
+4. CÔNG THỨC TOÁN HỌC, PHÂN SỐ & BẢNG GIÁ TRỊ:
+   - Mọi biểu thức toán, phân số, căn thức, tích phân, đồ thị hàm số phải được bọc trong cú pháp LaTeX chuẩn $...$ hoặc $$...$$ (ví dụ: $y = f(x)$, $\\int_0^1 x dx$, $\\frac{a}{b}$, $-\\frac{1}{2}$, $\\sqrt{x^2+1}$, $\\in$, $\\mathbb{R}$).
+   - Khi đọc từ file PDF, LUÔN đối chiếu trực tiếp hình ảnh trang PDF để đọc đúng phân số xếp dọc (tử trên mẫu dưới -> $\\frac{tử}{mẫu}$, chú ý dấu âm trước dấu gạch phân số), không chép nhầm các dòng text PDF bị tách tử số/mẫu số rời rạc.
+   - Nếu câu hỏi có BẢNG GIÁ TRỊ / BẢNG TẦN SỐ / BẢNG SỐ LIỆU / BẢNG PHÂN BỐ XÁC SUẤT: đọc chính xác từng ô theo đúng hàng và cột, trình bày rõ ràng bằng khối \\begin{tabular}{|c|c|...} hàng 1 cột 1 & hàng 1 cột 2 \\\\ hàng 2 cột 1 & hàng 2 cột 2 \\end{tabular} (mỗi công thức/số toán bọc $...$), không viết dồn các ô thành chuỗi lộn xộn.
    - Tất cả văn bản tiếng Việt phải dùng font Unicode UTF-8 chuẩn (dựng sẵn NFC), giữ nguyên dấu câu, không viết hoa/thường sai lệch, không dính chữ.
 5. XỬ LÝ CÂU ĐẦU ĐỀ, TRÍCH DẪN NGUỒN VÀ DỮ KIỆN CHUNG:
    - Nếu câu hỏi có trích dẫn xuất xứ ở đầu (ví dụ: '[Chuyên Lam Sơn 2025]', '(Đề tham khảo BGD)', '\\textit{(Đề thi HSG)}'), hãy GIỮ NGUYÊN trích dẫn này ở đầu prompt dưới dạng '[Trích dẫn: ...]'.
@@ -1170,15 +1197,17 @@ ${
    - Hệ thống đang ở chế độ cắt ảnh nguyên câu hỏi như ban đầu. Tập trung tối đa vào ĐỘ CHÍNH XÁC của khung [ymin, xmin, ymax, xmax] (và secondaryBox nếu tràn cột), optionStyle, part, correctAnswer và answerKeyEntries.
    - Đặt promptText = "", mcqOptions = [], tfStatements = [], hasIllustration = false để tăng tốc độ xử lý.`
     : `5. TRÍCH XUẤT NỘI DUNG CÂU HỎI, ĐÁP ÁN A/B/C/D VÀ MỆNH ĐỀ a/b/c/d BẰNG CHỮ & LATEX:
-   - Hệ thống sẽ nhập câu hỏi dưới dạng CHỮ + CÔNG THỨC LATEX để học sinh làm bài sắc nét (không hiển thị ảnh chụp toàn bộ chữ đề bài nếu không có hình). Vì vậy hãy đọc ĐẦY ĐỦ và CHÍNH XÁC từng ký tự, dấu, số, biến và công thức:
-   - "promptText": Chép đầy đủ lời dẫn/đề bài của câu hỏi bằng tiếng Việt UTF-8 chuẩn + công thức toán học bọc trong $...$ (ví dụ: $y = x^3 - 3x$, $\\int_0^1 f(x)dx$, $\\frac{a}{b}$). KHÔNG lặp lại chữ "Câu X." ở đầu và KHÔNG đưa các đáp án A/B/C/D hay mệnh đề a/b/c/d vào "promptText".
-   - "mcqOptions": Nếu câu hỏi thuộc part_1_mcq (optionStyle = "abcd_uppercase"), BẮT BUỘC trích xuất ĐẦY ĐỦ 4 phần tử { key: "A"|"B"|"C"|"D", text: "..." } chứa nội dung từng phương án (công thức bọc trong $...$, KHÔNG kèm nhãn A., B., C., D. ở đầu text). Nếu một phương án chỉ là hình vẽ/đồ thị không có chữ, ghi ngắn gọn "[Hình vẽ phương án A]". Nếu không phải câu trắc nghiệm A-D thì để mảng rỗng [].
+   - Hệ thống sẽ nhập câu hỏi dưới dạng CHỮ + CÔNG THỨC LATEX để học sinh làm bài sắc nét (không hiển thị ảnh chụp toàn bộ chữ đề bài nếu không có hình). Vì vậy hãy đọc ĐẦY ĐỦ và CHÍNH XÁC từng ký tự, dấu, số, biến và công thức dựa trực tiếp vào ẢNH TRANG ĐỀ:
+   - QUY TẮC ĐỌC PHÂN SỐ & BIỂU THỨC: Lớp text PDF tham chiếu thường tách rời tử số lên trên và mẫu số xuống dưới; do đó TUYỆT ĐỐI KHÔNG chép mù theo thứ tự dòng của văn bản tham chiếu đối với công thức toán. Hãy nhìn trực tiếp ảnh trang đề để viết đúng phân số xếp dọc dạng $\\frac{tử}{mẫu}$ (kể cả phân số phức tạp, dấu âm đứng trước gạch ngang $-\\frac{...}{...}$, số mũ trên phân số, cận tích phân $\\int_a^b$). Nhớ escape đầy đủ dấu backslash \\ trong JSON.
+   - QUY TẮC ĐỌC BẢNG GIÁ TRỊ / BẢNG SỐ LIỆU / BẢNG THỐNG KÊ: Nếu câu hỏi có bảng giá trị, bảng tần số ghép nhóm, bảng phân bố xác suất, bảng biến thiên hoặc bảng xét dấu, PHẢI đọc thẳng hàng theo đúng từng cột (giá trị hàng trên tương ứng giá trị hàng dưới) và trình bày trong "promptText" bằng định dạng \\begin{tabular}{|c|c|...} cột1 & cột2 \\\\ ... \\end{tabular} (với biểu thức toán bọc $...$), tuyệt đối không gộp phẳng các số rời rạc mất cột.
+   - "promptText": Chép đầy đủ lời dẫn/đề bài của câu hỏi bằng tiếng Việt UTF-8 chuẩn + công thức toán học bọc trong $...$. KHÔNG lặp lại chữ "Câu X." ở đầu và KHÔNG đưa các đáp án A/B/C/D hay mệnh đề a/b/c/d vào "promptText".
+   - "mcqOptions": Nếu câu hỏi thuộc part_1_mcq (optionStyle = "abcd_uppercase"), BẮT BUỘC trích xuất ĐẦY ĐỦ 4 phần tử { key: "A"|"B"|"C"|"D", text: "..." } chứa nội dung từng phương án (công thức phân số/căn thức bọc trong $...$, KHÔNG kèm nhãn A., B., C., D. ở đầu text). Nếu một phương án chỉ là hình vẽ/đồ thị không có chữ, ghi ngắn gọn "[Hình vẽ phương án A]". Nếu không phải câu trắc nghiệm A-D thì để mảng rỗng [].
    - "tfStatements": Nếu câu hỏi thuộc part_2_true_false (optionStyle = "abcd_lowercase_tf"), BẮT BUỘC trích xuất ĐẦY ĐỦ 4 phần tử { subKey: "a"|"b"|"c"|"d", text: "...", isCorrect: boolean } chứa nội dung từng mệnh đề đúng/sai (công thức bọc trong $...$, KHÔNG kèm nhãn a), b), c), d) ở đầu text; xác định isCorrect dựa vào dấu hiệu đáp án trên ảnh hoặc giải toán chính xác). Nếu không phải câu Đúng/Sai thì để mảng rỗng [].
 
 6. PHÁT HIỆN HÌNH MINH HỌA & CHỈ CẮT RIÊNG PHẦN HÌNH ("hasIllustration" & "figureBox"):
-   - "hasIllustration": Đặt true CHỈ KHI câu hỏi có hình vẽ hình học, đồ thị hàm số, bảng biến thiên, bảng xét dấu, biểu đồ, bảng số liệu phức tạp, ảnh sơ đồ/thí nghiệm hoặc các phương án A/B/C/D là 4 hình vẽ/đồ thị. Nếu câu hỏi CHỈ là chữ viết và công thức toán học (kể cả phân số, căn thức, tích phân, hệ phương trình) -> BẮT BUỘC đặt hasIllustration = false.
-   - "figureBox": Khi hasIllustration = true, xác định tọa độ CHẶT CHẼ [ymin, xmin, ymax, xmax] (0..1000) ôm CHỈ RIÊNG PHẦN HÌNH VẼ / ĐỒ THỊ / BẢNG BIẾN THIÊN / BIỂU ĐỒ minh họa trong câu đó (KHÔNG bao gồm đoạn chữ lời dẫn "Câu X. ..." hay các đáp án chữ đứng tách rời phía trên/dưới hình; chỉ giữ nhãn chữ/số nằm trực tiếp trên hình/trục tọa độ như O, x, y, A, B, C, S). Nếu 4 phương án A, B, C, D là 4 hình đồ thị, figureBox ôm trọn khối hình vẽ đó.
-   - Với "sharedContexts": nếu ngữ liệu chung có hình vẽ/biểu đồ/bảng số liệu thì đặt hasIllustration = true (và chép chữ vào "summary"); nếu ngữ liệu chung chỉ là đoạn văn bản thì đặt hasIllustration = false và chép toàn bộ nội dung văn bản vào "summary".`
+   - "hasIllustration": Đặt true KHI câu hỏi có hình vẽ hình học, đồ thị hàm số, BẢNG BIẾN THIÊN, BẢNG XÉT DẤU, BẢNG GIÁ TRỊ, BẢNG TẦN SỐ / BẢNG SỐ LIỆU THỐNG KÊ / BẢNG XÁC SUẤT, biểu đồ, ảnh sơ đồ/thí nghiệm hoặc các phương án A/B/C/D là 4 hình vẽ/đồ thị. Nếu câu hỏi CHỈ là chữ viết và công thức toán học (kể cả phân số, căn thức, tích phân, hệ phương trình) -> đặt hasIllustration = false.
+   - "figureBox": Khi hasIllustration = true, xác định tọa độ CHẶT CHẼ [ymin, xmin, ymax, xmax] (0..1000) ôm CHỈ RIÊNG PHẦN HÌNH VẼ / ĐỒ THỊ / BẢNG BIẾN THIÊN / BẢNG GIÁ TRỊ / BIỂU ĐỒ minh họa trong câu đó (bao gồm trọn vẹn đường viền bảng và tất cả chữ/số nằm bên trong bảng; KHÔNG bao gồm đoạn chữ lời dẫn "Câu X. ..." hay các đáp án chữ đứng tách rời phía trên/dưới). Nếu 4 phương án A, B, C, D là 4 hình đồ thị, figureBox ôm trọn khối hình vẽ đó.
+   - Với "sharedContexts": nếu ngữ liệu chung có hình vẽ/biểu đồ/bảng số liệu thì đặt hasIllustration = true (kèm figureBox ôm trọn bảng/biểu đồ và chép chữ vào "summary"); nếu ngữ liệu chung chỉ là đoạn văn bản thì đặt hasIllustration = false và chép toàn bộ nội dung văn bản vào "summary".`
 }
 
 7. TRÀN TRANG & BẢNG ĐÁP ÁN:

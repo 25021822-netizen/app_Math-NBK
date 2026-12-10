@@ -626,6 +626,47 @@ function buildRowJoinedLinesFromSegments(segments: PdfTextSegment[]): string[] {
 }
 
 /**
+ * Giữ nguyên cấu trúc hàng bảng giá trị / bảng số liệu (>= 3 ô cùng hàng ngang) thành dạng "| ..." khi gom text câu hỏi
+ */
+function formatQuestionSegmentsToLines(segments: PdfTextSegment[]): string[] {
+  if (!segments || segments.length === 0) return [];
+  const sorted = [...segments].sort((a, b) => a.yTop - b.yTop || a.xMin - b.xMin);
+  const rows: PdfTextSegment[][] = [];
+  for (const seg of sorted) {
+    const lastRow = rows[rows.length - 1];
+    if (lastRow) {
+      const refSeg = lastRow[0];
+      const tol = Math.max(7, Math.min(12, (refSeg.yBottom - refSeg.yTop) * 0.45));
+      if (Math.abs(seg.yTop - refSeg.yTop) <= tol) {
+        lastRow.push(seg);
+        continue;
+      }
+    }
+    rows.push([seg]);
+  }
+
+  const out: string[] = [];
+  for (const row of rows) {
+    row.sort((a, b) => a.xMin - b.xMin);
+    const texts = row.map((s) => s.text.trim()).filter(Boolean);
+    if (texts.length === 0) continue;
+    if (texts.length === 1) {
+      out.push(texts[0]);
+      continue;
+    }
+    const optionMarkerCount = texts.filter((t) => /^(?:\(\s*[A-Da-d]\s*\)|[A-Da-d]\s*[\.\:\)])\s*\S/.test(t)).length;
+    if (texts.length >= 3 && optionMarkerCount < 2) {
+      out.push(`| ${texts.join(' | ')} |`);
+    } else if (optionMarkerCount >= 2) {
+      out.push(texts.join('   '));
+    } else {
+      for (const t of texts) out.push(t);
+    }
+  }
+  return out;
+}
+
+/**
  * Quét xuống phía dưới dòng chữ cuối cùng của câu hỏi để giữ trọn hình vẽ/đồ thị đi kèm
  * mà không ôm thừa khoảng trắng trống hoặc chân trang bên dưới.
  */
@@ -726,23 +767,44 @@ function extractFigureCanvasOutsideText(
   rowMinX.fill(w);
   rowMaxX.fill(-1);
 
+  interface HorzRuleRow {
+    y: number;
+    xMin: number;
+    xMax: number;
+  }
+  const minRuleSpan = Math.max(85, Math.round(w * 0.24));
+  const horzRules: HorzRuleRow[] = [];
+
   for (let ry = 0; ry < h; ry += step) {
     let cnt = 0;
     let mn = w;
     let mx = -1;
+    let rawDark = 0;
+    let rawMin = w;
+    let rawMax = -1;
     const rowOff = ry * w * 4;
     for (let rx = 0; rx < w; rx += step) {
-      if (isInsideMask(rx, ry)) continue;
       const idx = rowOff + rx * 4;
       if (isPixelInk(imgData[idx], imgData[idx + 1], imgData[idx + 2], inkLuma)) {
-        cnt++;
-        if (rx < mn) mn = rx;
-        if (rx > mx) mx = rx;
+        rawDark++;
+        if (rx < rawMin) rawMin = rx;
+        if (rx > rawMax) rawMax = rx;
+
+        if (!isInsideMask(rx, ry)) {
+          cnt++;
+          if (rx < mn) mn = rx;
+          if (rx > mx) mx = rx;
+        }
       }
     }
     rowDark[ry] = cnt;
     rowMinX[ry] = mn;
     rowMaxX[ry] = mx;
+
+    const rawSpan = rawMax - rawMin;
+    if (rawSpan >= minRuleSpan && rawDark * step >= rawSpan * 0.42) {
+      horzRules.push({ y: ry, xMin: rawMin, xMax: rawMax });
+    }
   }
 
   // Gom các dải hàng dọc liên tiếp có mực phi-văn-bản
@@ -787,10 +849,48 @@ function extractFigureCanvasOutsideText(
   }
   if (cur) bands.push(cur);
 
-  // Chỉ nhận vùng thực sự là hình vẽ / đồ thị / bảng biến thiên (tránh nhầm dấu ngoặc nhọn hệ PT hay gạch ngang phân số)
-  const qualifying = bands.filter(
-    (b) => b.yBottom - b.yTop >= 48 && b.xMax - b.xMin >= 60 && b.activeRows >= 12 && b.darkSum >= 95
-  );
+  // Phát hiện bảng giá trị / bảng biến thiên / bảng số liệu theo các đường kẻ ngang song song trên nền raw
+  const tableBands: FigBand[] = [];
+  if (horzRules.length >= 2) {
+    // Khử các nét dày trùng nhau trong cùng 1 đường kẻ (cách nhau <= 6px)
+    const distinctRules: HorzRuleRow[] = [];
+    for (const r of horzRules) {
+      const prev = distinctRules[distinctRules.length - 1];
+      if (prev && r.y - prev.y <= 6) {
+        prev.xMin = Math.min(prev.xMin, r.xMin);
+        prev.xMax = Math.max(prev.xMax, r.xMax);
+      } else {
+        distinctRules.push({ ...r });
+      }
+    }
+
+    let rStart = 0;
+    for (let i = 1; i <= distinctRules.length; i++) {
+      if (i === distinctRules.length || distinctRules[i].y - distinctRules[i - 1].y > 110) {
+        const group = distinctRules.slice(rStart, i);
+        const spanY = group[group.length - 1].y - group[0].y;
+        if (group.length >= 2 && spanY >= 24) {
+          tableBands.push({
+            yTop: Math.max(0, group[0].y - 32),
+            yBottom: Math.min(h, group[group.length - 1].y + 32),
+            xMin: Math.max(0, Math.min(...group.map((g) => g.xMin)) - 18),
+            xMax: Math.min(w, Math.max(...group.map((g) => g.xMax)) + 18),
+            darkSum: 200,
+            activeRows: 20,
+          });
+        }
+        rStart = i;
+      }
+    }
+  }
+
+  // Chỉ nhận vùng thực sự là hình vẽ / đồ thị / bảng biến thiên / bảng giá trị
+  const qualifying = [
+    ...bands.filter(
+      (b) => b.yBottom - b.yTop >= 48 && b.xMax - b.xMin >= 60 && b.activeRows >= 12 && b.darkSum >= 95
+    ),
+    ...tableBands,
+  ];
   if (qualifying.length === 0) return null;
 
   const figMinX = left + Math.max(0, Math.min(...qualifying.map((b) => b.xMin)) - 14);
@@ -1183,10 +1283,25 @@ function finalizeQuestionsFromRaw(
         ? stitchCanvasesToDataUrl(item.fallbackCanvases)
         : '';
 
-    // Nếu ở chế độ Cắt câu hỏi (giống ban đầu): luôn ưu tiên ảnh nguyên câu; nếu ở chế độ Trích xuất: chỉ gắn ảnh hình minh họa (hoặc dự phòng nếu thiếu chữ)
+    const combinedText = `${extractedStem}\n${fullQText}`;
+    const hasStructuredInlineTable =
+      /\\begin\{(?:tabular|array)\}/i.test(extractedStem) ||
+      (/\|.*\|/.test(extractedStem) && /\r?\n[^\n]*\|.*\|/.test(extractedStem));
+    const mentionsTableOrFigure =
+      /(?:bảng\s+(?:giá\s*trị|số\s*liệu|thống\s*kê|tần\s*số|phân\s*bố|biến\s*thiên|xét\s*dấu|sau|dưới\s*đây|bên)|mẫu\s+số\s*liệu(?:\s+sau)?|biểu\s+đồ|đồ\s+thị|hình\s+(?:vẽ|bên|sau|dưới))/i.test(
+        combinedText
+      );
+    const hasSuspectedRawStackedFraction =
+      !item.extractedPrompt &&
+      /\n\s*[-+]?(?:[a-zA-Z0-9]{1,8})\s*\n\s*[-+]?(?:[a-zA-Z0-9]{1,8})\s*(?:\n|$)/.test(fullQText);
+
+    // Nếu ở chế độ Cắt câu hỏi (giống ban đầu): luôn ưu tiên ảnh nguyên câu; nếu ở chế độ Trích xuất: chỉ gắn ảnh hình minh họa (hoặc dự phòng nếu thiếu chữ/thiếu bảng/phân số tách dòng)
     const croppedDataUrl = isImageOnlyMode
       ? fallbackDataUrl || figureDataUrl
-      : figureDataUrl || (!hasCompleteText ? fallbackDataUrl : '');
+      : figureDataUrl ||
+        (!hasCompleteText || (mentionsTableOrFigure && !hasStructuredInlineTable) || hasSuspectedRawStackedFraction
+          ? fallbackDataUrl
+          : '');
 
     if (finalPart === 'part_2_true_false') {
       let tfKey: Record<string, boolean> | undefined;
@@ -2041,7 +2156,7 @@ export async function autoCropPageCanvasesWithVision(
     const canvas = pageCanvases[pIdx];
     onProgress?.(`AI Vision đang phân tích thông minh trang ${pIdx + 1}/${pageCanvases.length}...`);
 
-    const sendMaxW = 1480;
+    const sendMaxW = 1760;
     const scaleDown = canvas.width > sendMaxW ? sendMaxW / canvas.width : 1;
     const sendCanvas = document.createElement('canvas');
     sendCanvas.width = Math.max(1, Math.round(canvas.width * scaleDown));
@@ -2052,7 +2167,7 @@ export async function autoCropPageCanvasesWithVision(
       sCtx.fillRect(0, 0, sendCanvas.width, sendCanvas.height);
       sCtx.drawImage(canvas, 0, 0, sendCanvas.width, sendCanvas.height);
     }
-    const pageDataUrl = sendCanvas.toDataURL('image/jpeg', 0.89);
+    const pageDataUrl = sendCanvas.toDataURL('image/jpeg', 0.92);
     const extractedPageText = options?.pageTexts?.[pIdx] || '';
     const pageSegs = options?.pageSegmentsList?.[pIdx];
     const pageTextHints = buildPositionedTextHintsForPage(pageSegs, canvas.width, canvas.height);
@@ -2456,8 +2571,8 @@ export async function autoCropPageCanvasesWithVision(
               }
               return true;
             });
-          for (const ms of matchedSegs) {
-            textLines.push(ms.text);
+          for (const line of formatQuestionSegmentsToLines(matchedSegs)) {
+            textLines.push(line);
           }
           if (matchedSegs.length === 0 && (box.promptText || box.shortSummary)) {
             textLines.push(String(box.promptText || box.shortSummary));
@@ -2934,7 +3049,7 @@ function runPdfCoordinateCrop(
           cropMode === 'image_crop'
             ? cropped
             : extractFigureCanvasOutsideText(col.canvas, col.cropXMin, y0, col.cropXMax, y1, qSegs);
-        const qLines = qSegs.map((s) => s.text);
+        const qLines = formatQuestionSegmentsToLines(qSegs);
 
         if (cropped || qLines.length > 0) {
           rawQuestions.push({
