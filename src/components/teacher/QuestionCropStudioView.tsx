@@ -149,6 +149,7 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
   const containerRef = useRef<HTMLDivElement>(null);
   const pageCanvasRef = useRef<HTMLCanvasElement>(null);
   const pdfDocRef = useRef<any>(null);
+  const pdfRenderTaskRef = useRef<any>(null);
   const directUploadInputRef = useRef<HTMLInputElement>(null);
   const answerKeyFileInputRef = useRef<HTMLInputElement>(null);
 
@@ -360,13 +361,24 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
     };
   }, [documentData?.rawFile, documentData?.fileUrl, documentData?.fileBase64, documentData?.isPdf]);
 
-  // Render trang PDF hiện tại lên Canvas khi trang hoặc tài liệu thay đổi
+  // Render trang PDF hiện tại lên Canvas khi trang hoặc tài liệu thay đổi (hủy tác vụ render cũ để tránh lỗi canvas-in-use)
   useEffect(() => {
-    if (!pdfDocRef.current || documentData?.pageImages?.length) return;
+    if (!pdfDocRef.current || documentData?.pageImages?.length || viewMode !== 'canvas') return;
     let isMounted = true;
 
     const renderCurrentPdfPage = async () => {
       try {
+        if (pdfRenderTaskRef.current) {
+          try {
+            pdfRenderTaskRef.current.cancel();
+            await pdfRenderTaskRef.current.promise.catch(() => {});
+          } catch {
+            // ignore cancellation errors
+          }
+          pdfRenderTaskRef.current = null;
+        }
+
+        if (!isMounted || !pdfDocRef.current) return;
         setIsRenderingPdf(true);
         const page = await pdfDocRef.current.getPage(currentPage);
         if (!isMounted) return;
@@ -385,8 +397,14 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
 
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(0, 0, canvas.width, canvas.height);
-        await page.render({ canvasContext: ctx, viewport }).promise;
+        const renderTask = page.render({ canvasContext: ctx, viewport });
+        pdfRenderTaskRef.current = renderTask;
+        await renderTask.promise;
+        if (pdfRenderTaskRef.current === renderTask) {
+          pdfRenderTaskRef.current = null;
+        }
       } catch (err: any) {
+        if (err?.name === 'RenderingCancelledException') return;
         console.warn('Lỗi vẽ trang PDF lên canvas:', err);
       } finally {
         if (isMounted) setIsRenderingPdf(false);
@@ -397,8 +415,43 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
 
     return () => {
       isMounted = false;
+      if (pdfRenderTaskRef.current) {
+        try {
+          pdfRenderTaskRef.current.cancel();
+        } catch {
+          // ignore
+        }
+      }
     };
   }, [currentPage, totalPages, viewMode, documentData?.pageImages, pdfDocVersion, rotationAngle]);
+
+  const hasRenderableDocument = Boolean(
+    (documentData?.isPdf && (documentData?.rawFile || documentData?.fileUrl || documentData?.fileBase64)) ||
+      (documentData?.pageImages && documentData.pageImages.length > 0) ||
+      ((documentData?.fileUrl || documentData?.fileBase64) && !documentData.isPdf && !documentData.isWord)
+  );
+
+  // Bảo đảm nhả chuột ngoài khung canvas vẫn kết thúc thao tác kéo khung cắt mượt mà
+  useEffect(() => {
+    if (!isDrawingCrop) return;
+    const handleWindowMouseUp = () => {
+      setIsDrawingCrop(false);
+    };
+    window.addEventListener('mouseup', handleWindowMouseUp);
+    return () => window.removeEventListener('mouseup', handleWindowMouseUp);
+  }, [isDrawingCrop]);
+
+  // Hỗ trợ phím Esc để hủy vùng chọn nhanh
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && cropBox) {
+        setCropBox(null);
+        setIsDrawingCrop(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [cropBox]);
 
   // Tự động chọn câu đầu tiên khi danh sách câu hỏi thay đổi nếu chưa có câu nào active
   useEffect(() => {
@@ -409,6 +462,7 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
 
   // Bắt đầu vẽ khung cắt với tính toán tọa độ chính xác tuyệt đối
   const handleMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || !hasRenderableDocument || isRenderingPdf) return;
     const container = containerRef.current;
     if (!container) return;
     const rect = container.getBoundingClientRect();
@@ -431,6 +485,7 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
 
   // Kéo chuột để mở rộng khung cắt và cập nhật con trỏ crosshair trực tiếp
   const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!hasRenderableDocument) return;
     const container = containerRef.current;
     if (!container) return;
     const rect = container.getBoundingClientRect();
@@ -461,9 +516,8 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
 
   // Khi chuột rời bàn cắt
   const handleMouseLeave = () => {
-    setMousePos(null);
-    if (isDrawingCrop) {
-      setIsDrawingCrop(false);
+    if (!isDrawingCrop) {
+      setMousePos(null);
     }
   };
 
@@ -518,8 +572,16 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
   // =========================================================
   // LẦN 1: CẮT ĐỀ BÀI (TẠO CÂU MỚI HOẶC GẮN VÀO CÂU ĐANG CHỌN)
   // =========================================================
-  const handleCropNewQuestion = (part: 'part_1_mcq' | 'part_2_true_false' | 'part_3_short_answer' = selectedPartType) => {
+  const handleCropNewQuestion = (
+    part: 'part_1_mcq' | 'part_2_true_false' | 'part_3_short_answer' = selectedPartType,
+    allowEmpty: boolean = false
+  ) => {
     const snippetDataUrl = getCroppedDataUrl();
+    if (!allowEmpty && !snippetDataUrl) {
+      setStatusMessage('Vui lòng kéo chuột khoanh vùng đề bài trên bàn cắt trước khi tạo câu mới!');
+      setTimeout(() => setStatusMessage(null), 3200);
+      return;
+    }
     const newQNumber = questions.length + 1;
 
     let newQuestion: Question;
@@ -576,7 +638,11 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
     setQuestions((prev) => [...prev, newQuestion]);
     setActiveQuestionId(newQuestion.id);
     setCropBox(null);
-    setStatusMessage(`Đã cắt Đề Bài thành công và tạo Câu ${newQNumber}! Thầy/Cô có thể tiếp tục cắt đáp án cho câu này.`);
+    setStatusMessage(
+      snippetDataUrl
+        ? `Đã cắt Đề Bài thành công và tạo Câu ${newQNumber}! Thầy/Cô có thể tiếp tục cắt đáp án cho câu này.`
+        : `Đã thêm Câu ${newQNumber} trống vào danh sách đề thi.`
+    );
     setTimeout(() => setStatusMessage(null), 3500);
   };
 
@@ -1744,142 +1810,244 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
                 </object>
               </div>
             ) : (
-              <div
-                ref={viewportRef}
-                className={`relative rounded-2xl bg-slate-900 border border-slate-800 min-h-[480px] ${isExpandedView ? 'max-h-[78vh]' : 'max-h-[680px]'} select-none overflow-auto p-4`}
-              >
-                {isRenderingPdf && (
-                  <div className="absolute inset-0 bg-slate-950/70 z-30 flex flex-col items-center justify-center gap-2 text-white">
-                    <Loader2 size={28} className="animate-spin text-indigo-400" />
-                    <span className="text-xs font-bold">Đang tải và hiển thị Trang {currentPage}...</span>
-                  </div>
-                )}
-
-                {pdfRenderError && (
-                  <div className="p-3 mb-2 rounded-xl bg-amber-500/20 border border-amber-500/40 text-amber-200 text-xs flex items-center justify-between gap-2 z-20 w-full max-w-md mx-auto">
-                    <span>{pdfRenderError}</span>
-                    <button
-                      type="button"
-                      onClick={() => setViewMode('pdf_document')}
-                      className="px-2 py-1 rounded bg-amber-400 text-slate-900 font-bold text-[10px]"
-                    >
-                      Mở PDF Gốc
-                    </button>
-                  </div>
-                )}
-
+              <div className="relative rounded-2xl overflow-hidden border border-slate-800 bg-slate-900">
                 <div
-                  ref={containerRef}
-                  onMouseDown={handleMouseDown}
-                  onMouseMove={handleMouseMove}
-                  onMouseUp={handleMouseUp}
-                  onMouseLeave={handleMouseLeave}
-                  style={{
-                    width: `${Math.round(zoomLevel * 100)}%`,
-                    transition: isDrawingCrop ? 'none' : 'width 0.12s ease',
-                  }}
-                  className="relative cursor-crosshair block mx-auto shadow-2xl rounded-lg overflow-hidden bg-white"
+                  ref={viewportRef}
+                  className={`relative min-h-[480px] ${isExpandedView ? 'max-h-[78vh]' : 'max-h-[680px]'} select-none overflow-auto p-4 pb-20`}
                 >
-                  {(documentData?.isPdf && (documentData?.rawFile || documentData?.fileUrl || documentData?.fileBase64)) ||
-                  (documentData?.pageImages && documentData.pageImages.length > 0) ||
-                  ((documentData?.fileUrl || documentData?.fileBase64) && !documentData.isPdf && !documentData.isWord) ? (
-                    <canvas
-                      ref={pageCanvasRef}
-                      className="w-full h-auto block pointer-events-none"
-                    />
-                  ) : (
-                    // Khi chưa có file PDF / Word / Hình ảnh tải lên: Hiển thị hướng dẫn kéo thả & nút tải file ngay tại bàn cắt
-                    <div className="w-full min-h-[520px] bg-slate-50 text-slate-800 p-8 flex flex-col items-center justify-center text-center space-y-4 border-2 border-dashed border-slate-300 rounded-lg">
-                      <div className="w-16 h-16 rounded-3xl bg-indigo-100 text-indigo-600 flex items-center justify-center shadow-inner">
-                        {isUploadingDocument ? <Loader2 size={32} className="animate-spin" /> : <UploadCloud size={32} />}
-                      </div>
-                      <div className="max-w-sm space-y-1">
-                        <h4 className="font-extrabold text-sm text-slate-800">
-                          {isUploadingDocument ? 'Đang chuyển đổi tài liệu để cắt câu hỏi...' : 'Chưa có tệp đề thi tải lên'}
-                        </h4>
-                        <p className="text-xs text-slate-500">
-                          Hỗ trợ tệp PDF (.pdf), Word (.docx, .doc), hình ảnh đề thi hoặc mã nguồn LaTeX.
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-2 flex-wrap justify-center">
-                        {onUploadFile && (
+                  {isRenderingPdf && (
+                    <div className="absolute inset-0 bg-slate-950/70 z-30 flex flex-col items-center justify-center gap-2 text-white">
+                      <Loader2 size={28} className="animate-spin text-indigo-400" />
+                      <span className="text-xs font-bold">Đang tải và hiển thị Trang {currentPage}...</span>
+                    </div>
+                  )}
+
+                  {pdfRenderError && (
+                    <div className="p-3 mb-2 rounded-xl bg-amber-500/20 border border-amber-500/40 text-amber-200 text-xs flex items-center justify-between gap-2 z-20 w-full max-w-md mx-auto">
+                      <span>{pdfRenderError}</span>
+                      <button
+                        type="button"
+                        onClick={() => setViewMode('pdf_document')}
+                        className="px-2 py-1 rounded bg-amber-400 text-slate-900 font-bold text-[10px]"
+                      >
+                        Mở PDF Gốc
+                      </button>
+                    </div>
+                  )}
+
+                  <div
+                    ref={containerRef}
+                    onMouseDown={handleMouseDown}
+                    onMouseMove={handleMouseMove}
+                    onMouseUp={handleMouseUp}
+                    onMouseLeave={handleMouseLeave}
+                    style={{
+                      width: `${Math.round(zoomLevel * 100)}%`,
+                      transition: isDrawingCrop ? 'none' : 'width 0.12s ease',
+                    }}
+                    className={`relative block mx-auto shadow-2xl rounded-lg overflow-hidden bg-white ${
+                      hasRenderableDocument ? 'cursor-crosshair' : 'cursor-default'
+                    }`}
+                  >
+                    {hasRenderableDocument ? (
+                      <canvas
+                        ref={pageCanvasRef}
+                        className="w-full h-auto block pointer-events-none"
+                      />
+                    ) : (
+                      // Khi chưa có file PDF / Word / Hình ảnh tải lên: Hiển thị hướng dẫn kéo thả & nút tải file ngay tại bàn cắt
+                      <div className="w-full min-h-[520px] bg-slate-50 text-slate-800 p-8 flex flex-col items-center justify-center text-center space-y-4 border-2 border-dashed border-slate-300 rounded-lg">
+                        <div className="w-16 h-16 rounded-3xl bg-indigo-100 text-indigo-600 flex items-center justify-center shadow-inner">
+                          {isUploadingDocument ? <Loader2 size={32} className="animate-spin" /> : <UploadCloud size={32} />}
+                        </div>
+                        <div className="max-w-sm space-y-1">
+                          <h4 className="font-extrabold text-sm text-slate-800">
+                            {isUploadingDocument ? 'Đang chuyển đổi tài liệu để cắt câu hỏi...' : 'Chưa có tệp đề thi tải lên'}
+                          </h4>
+                          <p className="text-xs text-slate-500">
+                            Hỗ trợ tệp PDF (.pdf), Word (.docx, .doc), hình ảnh đề thi hoặc mã nguồn LaTeX.
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2 flex-wrap justify-center">
+                          {onUploadFile && (
+                            <button
+                              type="button"
+                              disabled={isUploadingDocument}
+                              onClick={() => directUploadInputRef.current?.click()}
+                              className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-bold transition-all shadow-md shadow-indigo-600/20 cursor-pointer flex items-center gap-1.5"
+                            >
+                              <UploadCloud size={15} />
+                              <span>Chọn Tệp PDF / Word Lên Ngay</span>
+                            </button>
+                          )}
                           <button
                             type="button"
-                            disabled={isUploadingDocument}
-                            onClick={() => directUploadInputRef.current?.click()}
-                            className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-bold transition-all shadow-md shadow-indigo-600/20 cursor-pointer flex items-center gap-1.5"
+                            onClick={onBackToUpload}
+                            className="px-4 py-2 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 text-xs font-bold transition-all cursor-pointer"
                           >
-                            <UploadCloud size={15} />
-                            <span>Chọn Tệp PDF / Word Lên Ngay</span>
+                            Về trang tải tệp
                           </button>
-                        )}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* TIA LASER CON TRỎ CẮT BẮN TỌA ĐỘ TRỰC TIẾP TỪ ĐỀ (CROSSHAIR GUIDELINES) */}
+                    {mousePos && (
+                      <>
+                        {/* Đường laser ngang */}
+                        <div
+                          className="absolute left-0 right-0 pointer-events-none z-20 border-t border-dashed border-red-500/70"
+                          style={{ top: `${mousePos.y}px` }}
+                        />
+                        {/* Đường laser dọc */}
+                        <div
+                          className="absolute top-0 bottom-0 pointer-events-none z-20 border-l border-dashed border-red-500/70"
+                          style={{ left: `${mousePos.x}px` }}
+                        />
+                        {/* Tâm ngắm (Reticle) */}
+                        <div
+                          className="absolute pointer-events-none z-30 transform -translate-x-1/2 -translate-y-1/2 flex items-center justify-center"
+                          style={{ left: `${mousePos.x}px`, top: `${mousePos.y}px` }}
+                        >
+                          <div className="w-5 h-5 rounded-full border border-red-500 bg-red-500/10 flex items-center justify-center shadow-xs">
+                            <div className="w-1 h-1 rounded-full bg-red-600" />
+                          </div>
+                          {/* Thẻ chỉ dẫn tọa độ bám sát con trỏ */}
+                          <div className="absolute left-3.5 top-3.5 px-2 py-0.5 rounded-md bg-slate-900/90 text-white font-mono text-[9px] whitespace-nowrap shadow-lg border border-slate-700 pointer-events-none flex items-center gap-1">
+                            <Target size={10} className="text-red-400" />
+                            <span>
+                              {Math.round(mousePos.x)}, {Math.round(mousePos.y)}
+                              {isDrawingCrop && cropBox ? ` (${Math.round(cropBox.w)}×${Math.round(cropBox.h)})` : ''}
+                            </span>
+                          </div>
+                        </div>
+                      </>
+                    )}
+
+                    {/* KHUNG CẮT ĐANG KÉO (CROP BOUNDING BOX) VỚI ĐIỂM NEO */}
+                    {cropBox && cropBox.w > 5 && cropBox.h > 5 && (
+                      <div
+                        style={{
+                          left: cropBox.x,
+                          top: cropBox.y,
+                          width: cropBox.w,
+                          height: cropBox.h,
+                        }}
+                        className="absolute border-2 border-dashed border-emerald-400 bg-emerald-500/20 pointer-events-none z-20 flex items-start justify-end p-1.5 shadow-lg"
+                      >
+                        {/* 4 Điểm neo góc định vị */}
+                        <div className="absolute -top-1 -left-1 w-2.5 h-2.5 bg-emerald-500 border border-white rounded-xs shadow-xs" />
+                        <div className="absolute -top-1 -right-1 w-2.5 h-2.5 bg-emerald-500 border border-white rounded-xs shadow-xs" />
+                        <div className="absolute -bottom-1 -left-1 w-2.5 h-2.5 bg-emerald-500 border border-white rounded-xs shadow-xs" />
+                        <div className="absolute -bottom-1 -right-1 w-2.5 h-2.5 bg-emerald-500 border border-white rounded-xs shadow-xs" />
+
+                        <span className="px-2 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-bold shadow-md">
+                          {Math.round(cropBox.w)} × {Math.round(cropBox.h)} px
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* THANH THAO TÁC NHANH NỔI NGAY TRÊN BÀN CẮT KHI VỪA KHOANH VÙNG */}
+                {cropBox && cropBox.w >= 12 && cropBox.h >= 12 && !isDrawingCrop && (
+                  <div className="absolute bottom-3 left-3 right-3 z-40 rounded-2xl bg-slate-950/95 backdrop-blur-md border border-slate-700/80 p-2.5 text-white shadow-2xl flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="px-2 py-1 rounded-lg bg-emerald-500/20 text-emerald-300 font-mono text-[10px] font-bold border border-emerald-500/30">
+                        {Math.round(cropBox.w)}×{Math.round(cropBox.h)}
+                      </span>
+                      <div className="flex items-center bg-slate-800 rounded-lg p-0.5 text-[10px] font-bold">
+                        {(
+                          [
+                            { part: 'part_1_mcq', label: 'P1' },
+                            { part: 'part_2_true_false', label: 'P2' },
+                            { part: 'part_3_short_answer', label: 'P3' },
+                          ] as const
+                        ).map((opt) => (
+                          <button
+                            key={opt.part}
+                            type="button"
+                            onClick={() => setSelectedPartType(opt.part)}
+                            className={`px-2 py-1 rounded-md cursor-pointer transition-colors ${
+                              selectedPartType === opt.part ? 'bg-indigo-600 text-white' : 'text-slate-300 hover:text-white'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleCropNewQuestion(selectedPartType)}
+                        className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-extrabold flex items-center gap-1 cursor-pointer shadow-sm"
+                      >
+                        <Plus size={13} />
+                        <span>Cắt Thành Câu Mới</span>
+                      </button>
+                      {activeQuestion && (
                         <button
                           type="button"
-                          onClick={onBackToUpload}
-                          className="px-4 py-2 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 text-xs font-bold transition-all cursor-pointer"
+                          onClick={handleUpdatePromptImageForActiveQuestion}
+                          className="px-2.5 py-1.5 rounded-xl bg-slate-700 hover:bg-slate-600 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer"
                         >
-                          Về trang tải tệp
+                          <ImageIcon size={12} />
+                          <span>Gắn Đề Câu {activeQuestion.questionNumber}</span>
                         </button>
-                      </div>
+                      )}
+                      {activeQuestion?.part === 'part_1_mcq' &&
+                        (['A', 'B', 'C', 'D'] as const).map((k) => (
+                          <button
+                            key={k}
+                            type="button"
+                            onClick={() => handleCropOptionForActiveQuestion(k)}
+                            className="px-2 py-1.5 rounded-lg bg-emerald-700/80 hover:bg-emerald-600 text-white text-[11px] font-extrabold cursor-pointer"
+                            title={`Cắt làm phương án ${k} cho Câu ${activeQuestion.questionNumber}`}
+                          >
+                            {k}
+                          </button>
+                        ))}
+                      {activeQuestion?.part === 'part_2_true_false' &&
+                        (['a', 'b', 'c', 'd'] as const).map((sk) => (
+                          <button
+                            key={sk}
+                            type="button"
+                            onClick={() => handleCropItemForActiveQuestion(sk)}
+                            className="px-2 py-1.5 rounded-lg bg-sky-700/80 hover:bg-sky-600 text-white text-[11px] font-extrabold cursor-pointer"
+                            title={`Cắt làm ý ${sk}) cho Câu ${activeQuestion.questionNumber}`}
+                          >
+                            {sk})
+                          </button>
+                        ))}
+                      {activeQuestion && (
+                        <button
+                          type="button"
+                          onClick={handleCropOptionsBlockForActiveQuestion}
+                          className="px-2.5 py-1.5 rounded-lg bg-teal-700 hover:bg-teal-600 text-white text-[11px] font-bold cursor-pointer"
+                        >
+                          Khối ĐA
+                        </button>
+                      )}
                     </div>
-                  )}
-
-                  {/* TIA LASER CON TRỎ CẮT BẮN TỌA ĐỘ TRỰC TIẾP TỪ ĐỀ (CROSSHAIR GUIDELINES) */}
-                  {mousePos && (
-                    <>
-                      {/* Đường laser ngang */}
-                      <div
-                        className="absolute left-0 right-0 pointer-events-none z-20 border-t border-dashed border-red-500/70"
-                        style={{ top: `${mousePos.y}px` }}
-                      />
-                      {/* Đường laser dọc */}
-                      <div
-                        className="absolute top-0 bottom-0 pointer-events-none z-20 border-l border-dashed border-red-500/70"
-                        style={{ left: `${mousePos.x}px` }}
-                      />
-                      {/* Tâm ngắm (Reticle) */}
-                      <div
-                        className="absolute pointer-events-none z-30 transform -translate-x-1/2 -translate-y-1/2 flex items-center justify-center"
-                        style={{ left: `${mousePos.x}px`, top: `${mousePos.y}px` }}
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleOpenAnswerKeyModal('crop_box', true)}
+                        className="px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer"
                       >
-                        <div className="w-5 h-5 rounded-full border border-red-500 bg-red-500/10 flex items-center justify-center shadow-xs">
-                          <div className="w-1 h-1 rounded-full bg-red-600" />
-                        </div>
-                        {/* Thẻ chỉ dẫn tọa độ bám sát con trỏ */}
-                        <div className="absolute left-3.5 top-3.5 px-2 py-0.5 rounded-md bg-slate-900/90 text-white font-mono text-[9px] whitespace-nowrap shadow-lg border border-slate-700 pointer-events-none flex items-center gap-1">
-                          <Target size={10} className="text-red-400" />
-                          <span>
-                            {Math.round(mousePos.x)}, {Math.round(mousePos.y)}
-                            {isDrawingCrop && cropBox ? ` (${Math.round(cropBox.w)}×${Math.round(cropBox.h)})` : ''}
-                          </span>
-                        </div>
-                      </div>
-                    </>
-                  )}
-
-                  {/* KHUNG CẮT ĐANG KÉO (CROP BOUNDING BOX) VỚI ĐIỂM NEO */}
-                  {cropBox && cropBox.w > 5 && cropBox.h > 5 && (
-                    <div
-                      style={{
-                        left: cropBox.x,
-                        top: cropBox.y,
-                        width: cropBox.w,
-                        height: cropBox.h,
-                      }}
-                      className="absolute border-2 border-dashed border-emerald-400 bg-emerald-500/20 pointer-events-none z-20 flex items-start justify-end p-1.5 shadow-lg"
-                    >
-                      {/* 4 Điểm neo góc định vị */}
-                      <div className="absolute -top-1 -left-1 w-2.5 h-2.5 bg-emerald-500 border border-white rounded-xs shadow-xs" />
-                      <div className="absolute -top-1 -right-1 w-2.5 h-2.5 bg-emerald-500 border border-white rounded-xs shadow-xs" />
-                      <div className="absolute -bottom-1 -left-1 w-2.5 h-2.5 bg-emerald-500 border border-white rounded-xs shadow-xs" />
-                      <div className="absolute -bottom-1 -right-1 w-2.5 h-2.5 bg-emerald-500 border border-white rounded-xs shadow-xs" />
-
-                      <span className="px-2 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-bold shadow-md">
-                        {Math.round(cropBox.w)} × {Math.round(cropBox.h)} px
-                      </span>
+                        <KeyRound size={12} />
+                        <span>Nhận Đáp Án</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCropBox(null)}
+                        className="px-2 py-1.5 rounded-xl bg-rose-600/80 hover:bg-rose-600 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                        title="Hủy khung cắt (Esc)"
+                      >
+                        <X size={13} />
+                      </button>
                     </div>
-                  )}
-                </div>
+                  </div>
+                )}
               </div>
             )}
 
@@ -2183,7 +2351,7 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => handleCropNewQuestion(selectedPartType)}
+                  onClick={() => handleCropNewQuestion(selectedPartType, true)}
                   className="px-2.5 py-1 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold flex items-center gap-1 transition-colors cursor-pointer"
                   title="Thêm câu hỏi mới"
                 >

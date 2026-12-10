@@ -24,8 +24,10 @@ const STRUCTURAL_TEX_COMMANDS = new Set([
   'choiceTFt',
   'choicetf',
   'shortans',
+  'dapso',
   'loigiai',
   'huongdan',
+  'itemch',
   'True',
   'False',
   'TrueTF',
@@ -235,6 +237,15 @@ function mapOutsideMathSegments(input: string, transformOutside: (plain: string)
   };
 
   while (i < input.length) {
+    if (input[i] === '%') {
+      flush();
+      const eol = input.indexOf('\n', i);
+      const endPos = eol === -1 ? input.length : eol;
+      out += input.slice(i, endPos);
+      i = endPos;
+      continue;
+    }
+
     if (input[i] === '\\') {
       if (input[i + 1] === '[') {
         const end = input.indexOf('\\]', i + 2);
@@ -294,8 +305,14 @@ function mapOutsideMathSegments(input: string, transformOutside: (plain: string)
       let found = -1;
       while (k < input.length) {
         if (input[k] === '\\') {
+          if (/^\\(?:end|begin)\{(?:ex|bt|vd|cau|cauhoi|baitap|itemchoice|tasks|enumerate)\}|^\\(?:sub)?section/.test(input.slice(k))) {
+            break;
+          }
           k += 2;
           continue;
+        }
+        if (input[k] === '\n' && /^\n[ \t]*\n/.test(input.slice(k))) {
+          break;
         }
         if (input[k] === '$') {
           found = k;
@@ -948,14 +965,21 @@ export function convertOcrToStandardLatex(text: string): string {
  */
 export function normalizeLatexExamSource(rawSource: string): string {
   if (!rawSource) return '';
-  const { text: baseCleaned } = cleanOcrNoise(rawSource);
+  const baseCleaned = rawSource
+    .normalize('NFC')
+    .replace(/[\u200B-\u200F\uFEFF\u00AD\u202A-\u202E\u2060]/g, '')
+    .replace(/\u00A0/g, ' ')
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .replace(/[“”„‟«»]/g, '"')
+    .replace(/[‘’]/g, "'")
+    .replace(/[–—−]/g, '-');
+
   return mapOutsideMathSegments(baseCleaned, (plain) => {
     let s = convertUnicodeMathSymbolsToLatex(plain);
     s = autoWrapNakedMathOutsideDelimiters(s);
     return s;
-  })
-    .replace(/[ \t]{2,}/g, ' ')
-    .trim();
+  }).trim();
 }
 
 /**

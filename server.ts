@@ -763,7 +763,7 @@ app.post('/api/gemini/parse-pdf', async (req, res) => {
     // Nếu là mã LaTeX có cấu trúc chuẩn (\begin{ex}, \choice, \choiceTF, \shortans), giải mã chuẩn xác ngay trên server
     if (
       isLatexPayload &&
-      /\\begin\{(?:ex|bt|vd|cau|cauhoi|baitap|exercise|question|problem|quiz|tasks|listEX|enumerate)\}|\\choice|\\choiceTFt?|\\choicetf|\\shortans|\\loigiai|\\immini/i.test(
+      /\\begin\{(?:ex|bt|vd|cau|cauhoi|baitap|exercise|question|problem|quiz|tasks|listEX|enumerate|itemchoice)\}|\\choice|\\choiceTFt?|\\choicetf|\\shortans|\\dapso|\\loigiai|\\itemch|\\immini|\\(?:sub)?section\*?\{/i.test(
         String(latexText)
       )
     ) {

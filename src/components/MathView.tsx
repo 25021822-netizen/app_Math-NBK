@@ -102,6 +102,12 @@ export function validateLatexSyntax(rawInput: string): string[] {
 
   while (i < rawInput.length) {
     const ch = rawInput[i];
+    if (ch === '%') {
+      while (i < rawInput.length && rawInput[i] !== '\n') {
+        i++;
+      }
+      continue;
+    }
     if (ch === '\\') {
       const nextCh = rawInput[i + 1];
       if (nextCh === '(') {

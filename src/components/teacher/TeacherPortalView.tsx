@@ -375,6 +375,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
   const handleLoadSampleLatex = () => {
     setAiLatexText(SAMPLE_LATEX_BGD_EXAM);
     setAiExamTitle('Đề Thi Thử Tốt Nghiệp THPT 2025 (Mã LaTeX Chuẩn BGD)');
+    setAiParsedExam(null);
     setAiScanError(null);
   };
 
@@ -383,6 +384,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
     if (!aiLatexText.trim()) return;
     const normalized = normalizeLatexExamSource(aiLatexText);
     setAiLatexText(normalized);
+    setAiParsedExam(null);
     setAiScanError(null);
     setPublishSuccessMessage('Đã chuẩn hóa các ký hiệu toán Unicode và công thức LaTeX!');
     setTimeout(() => setPublishSuccessMessage(null), 3200);
@@ -412,6 +414,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
         const text = await navigator.clipboard.readText();
         if (text && text.trim()) {
           setAiLatexText(text);
+          setAiParsedExam(null);
           setAiScanError(null);
           setPublishSuccessMessage(`Đã dán thành công ${text.length} ký tự mã LaTeX từ clipboard!`);
           setTimeout(() => setPublishSuccessMessage(null), 3500);
@@ -442,6 +445,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
     if (text && text.trim()) {
       setAiLatexText(text);
       setAiInputMethod('latex');
+      setAiParsedExam(null);
       setAiScanError(null);
       setPublishSuccessMessage(`Đã dán thành công ${text.length} ký tự mã LaTeX từ clipboard và chuyển sang tab LaTeX!`);
       setTimeout(() => setPublishSuccessMessage(null), 3500);
@@ -647,7 +651,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
       const safeAiDuration = Math.max(1, Number(aiDuration) || 90);
       const hasStructuredLatexCommands =
         aiInputMethod === 'latex' &&
-        /\\begin\{(?:ex|bt|vd|cau|cauhoi|baitap|exercise|question|problem|quiz|tasks|listEX|enumerate)\}|\\choice|\\choiceTFt?|\\choicetf|\\shortans|\\loigiai|\\immini|\\section\*?\{/i.test(aiLatexText);
+        /\\begin\{(?:ex|bt|vd|cau|cauhoi|baitap|exercise|question|problem|quiz|tasks|listEX|enumerate|itemchoice)\}|\\choice|\\choiceTFt?|\\choicetf|\\shortans|\\dapso|\\loigiai|\\itemch|\\immini|\\(?:sub)?section\*?\{/i.test(aiLatexText);
 
       // Bước 1a: Khi ở chế độ Mã LaTeX, ưu tiên bộ giải mã LaTeX chuẩn xác nếu mã có lệnh LaTeX hoặc đã bóc được bộ câu hỏi rõ ràng
       if (aiInputMethod === 'latex') {
@@ -664,7 +668,8 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
             directParsed.questions.some(
               (q) =>
                 (q.part === 'part_1_mcq' && q.options.some((o) => o.text && !o.text.startsWith('Phương án '))) ||
-                q.part === 'part_2_true_false'
+                q.part === 'part_2_true_false' ||
+                (q.part === 'part_3_short_answer' && q.prompt.length > 15)
             ));
 
         if (hasRealQuestions) {
@@ -2511,6 +2516,8 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                         type="button"
                         onClick={() => {
                           setAiLatexText('');
+                          setAiParsedExam(null);
+                          setAiScanError(null);
                           setShowLatexQuickPreview(false);
                         }}
                         className="px-2.5 py-1 rounded-xl border border-slate-300 text-slate-600 hover:bg-slate-100 text-xs font-semibold"
@@ -2524,7 +2531,11 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                 <LatexSymbolToolbar
                   targetRef={aiLatexTextareaRef}
                   value={aiLatexText}
-                  onChange={setAiLatexText}
+                  onChange={(nextVal) => {
+                    setAiLatexText(nextVal);
+                    if (aiParsedExam) setAiParsedExam(null);
+                    if (aiScanError) setAiScanError(null);
+                  }}
                   mode="exam_source"
                 />
 
@@ -2554,7 +2565,11 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                     ref={aiLatexTextareaRef}
                     rows={12}
                     value={aiLatexText}
-                    onChange={(e) => setAiLatexText(e.target.value)}
+                    onChange={(e) => {
+                      setAiLatexText(e.target.value);
+                      if (aiParsedExam) setAiParsedExam(null);
+                      if (aiScanError) setAiScanError(null);
+                    }}
                     placeholder={`% Dán mã nguồn LaTeX hoặc kéo thả tệp .tex / .txt vào đây. Ví dụ:\n\\section*{PHẦN I. Câu trắc nghiệm nhiều phương án lựa chọn}\n\\begin{ex}\nCâu 1. Cho hàm số $y = f(x)$ đồng biến trên khoảng nào?\n\\choice\n{\\True $(-\\infty; 1)$}\n{$(1; 3)$}\n{$(3; +\\infty)$}\n{$(0; 2)$}\n\\end{ex}`}
                     className="w-full p-4 rounded-2xl border border-slate-300 font-mono text-xs text-slate-800 bg-slate-900/5 focus:bg-white focus:border-blue-600 focus:outline-none leading-relaxed transition-all"
                   />

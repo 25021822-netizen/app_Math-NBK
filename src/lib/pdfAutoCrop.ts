@@ -57,7 +57,7 @@ interface RawCroppedQuestion {
 }
 
 const PDF_QUESTION_START_RE =
-  /^(?:(?:PHẦN|Phần)\s+[IVX123]+\s*[\.\:\-]?\s*)?(?:[\[\(][^\]\)]{1,45}[\]\)]\s*)?(?:C\s*[â©ª]\s*u|CÂU|B\s*[àµ]\s*i|BÀI|Question)\s+(\d{1,3})(?=(?:\s*[\.\:\)\/]|(?:\s*[\-–—]\s*(?!\d))|\s+(?!(?:và|hoặc|,|đến|tới)\b)|\s*$))/i;
+  /^(?:(?:PHẦN|Phần)\s+[IVX123]+\s*[\.\:\-]?\s*)?(?:[\[\(][^\]\)]{1,45}[\]\)]\s*)?(?:C\s*[â©ª]\s*u|CÂU|B\s*[àµ]\s*i|BÀI|Question)\s+(\d{1,3})(?=(?:\s*[\.\:\)\/\[(\*]|\s*[\-–—]\s*(?!\d)|\s+(?!(?:và|hoặc|,|đến|tới)\b)|\s*$))/i;
 const PDF_QUESTION_RANGE_RE =
   /^(?:C\s*[â©ª]\s*u|CÂU|B\s*[àµ]\s*i|BÀI|Question)\s+\d{1,3}\s*(?:[\-–—]|đến|tới|và|,)\s*(?:câu|bài)?\s*\d{1,3}/i;
 const PDF_ALT_NUM_START_RE = /^(\d{1,2})[\.\)\:\/]\s+(?=[A-ZÀ-Ỹa-zà-ỹ0-9\(\[$])/;
@@ -2377,6 +2377,10 @@ export async function autoCropPageCanvasesWithVision(
     },
     methodUsed: usedHybridFallbackPages > 0 || options?.pageSegmentsList ? 'hybrid' : 'gemini_vision',
     errorMessage: questions.length === 0 ? lastErrorMsg : undefined,
+    noticeMessage:
+      lastErrorMsg && rawQuestions.length > 0 && usedHybridFallbackPages === 0
+        ? `${lastErrorMsg} (Mới nhận diện được đến trang có câu hỏi trên.)`
+        : undefined,
   };
 }
 
@@ -2517,15 +2521,41 @@ function runPdfCoordinateCrop(
       }
     }
 
+    // Tính vị trí bắt đầu thực tế cho từng anchor câu hỏi để ôm trọn tử số phân số / cận tích phân dòng đầu tiên
+    const effectiveStartIdx = anchors.map((a) => a.segIdx);
+    const effectiveTopY = anchors.map((a) => a.seg.yTop);
+    for (let aIdx = 0; aIdx < anchors.length; aIdx++) {
+      const a = anchors[aIdx];
+      if (a.kind !== 'question') continue;
+      const minAllowedSeg = aIdx > 0 ? anchors[aIdx - 1].segIdx + 1 : 0;
+      let startIdx = a.segIdx;
+      let topY = a.seg.yTop;
+      for (let back = a.segIdx - 1; back >= Math.max(minAllowedSeg, a.segIdx - 2); back--) {
+        const cand = segs[back];
+        if (isHeaderTitleOrSectionBanner(cand.text)) break;
+        const closeAbove = cand.yBottom >= a.seg.yTop - 16 && a.seg.yTop - cand.yTop <= 36;
+        const startsRightOfNum = cand.xMin > a.seg.xMin + 8;
+        const looksLikeNumerator = cand.text.trim().length <= 42 && !/[.?!]$/.test(cand.text.trim());
+        if (closeAbove && startsRightOfNum && looksLikeNumerator) {
+          startIdx = back;
+          topY = Math.min(topY, cand.yTop);
+        } else {
+          break;
+        }
+      }
+      effectiveStartIdx[aIdx] = startIdx;
+      effectiveTopY[aIdx] = topY;
+    }
+
     // Kiểm tra phần đầu cột hiện tại có phải đoạn nối tiếp của câu hỏi trang/cột trước không (bỏ qua hoàn toàn tiêu đề/quy chế/đề mục)
-    const firstAnchorIdx = anchors.length > 0 ? anchors[0].segIdx : segs.length;
+    const firstAnchorIdx = anchors.length > 0 ? effectiveStartIdx[0] : segs.length;
     if (rawQuestions.length > 0 && firstAnchorIdx > 0) {
       const leadingSegs = segs.slice(0, firstAnchorIdx).filter((s) => !isHeaderTitleOrSectionBanner(s.text));
       if (leadingSegs.length > 0) {
         const contTopRaw = leadingSegs[0].yTop - 10;
         const contBotRaw =
           anchors.length > 0
-            ? Math.min(anchors[0].seg.yTop - 6, leadingSegs[leadingSegs.length - 1].yBottom + 14)
+            ? Math.min(effectiveTopY[0] - 6, leadingSegs[leadingSegs.length - 1].yBottom + 14)
             : leadingSegs[leadingSegs.length - 1].yBottom + 14;
 
         const y0 = findNearestWhitespaceRow(
@@ -2588,8 +2618,7 @@ function runPdfCoordinateCrop(
 
       if (anchor.kind === 'solution') {
         if (rawQuestions.length > 0) {
-          const nextA = anchors[aIdx + 1];
-          const endIdx = nextA ? nextA.segIdx : segs.length;
+          const endIdx = aIdx + 1 < anchors.length ? effectiveStartIdx[aIdx + 1] : segs.length;
           const solSegs = segs.slice(anchor.segIdx, endIdx);
           solSegs.forEach((ss) => rawQuestions[rawQuestions.length - 1].explanationLines.push(ss.text));
         }
@@ -2609,15 +2638,15 @@ function runPdfCoordinateCrop(
         partCounters[activePart] += 1;
 
         const nextAnchor = anchors[aIdx + 1];
-        const endSegIdx = nextAnchor ? nextAnchor.segIdx : segs.length;
-        const qSegs = segs.slice(anchor.segIdx, endSegIdx).filter((s) => !isHeaderTitleOrSectionBanner(s.text));
+        const endSegIdx = nextAnchor ? effectiveStartIdx[aIdx + 1] : segs.length;
+        const qSegs = segs.slice(effectiveStartIdx[aIdx], endSegIdx).filter((s) => !isHeaderTitleOrSectionBanner(s.text));
 
         onProgress?.(`Đang cắt ảnh Câu ${rawQuestions.length + 1} (Trang ${col.pageNumber})...`);
 
         // Lấy yTop nhỏ nhất của toàn bộ các đoạn text cùng hàng ngang với "Câu X." để không cắt cụt phân số/tích phân đầu câu
         const sameRowYTop = qSegs
-          .filter((s) => Math.abs(s.yTop - anchor.seg.yTop) <= 24)
-          .reduce((minY, s) => Math.min(minY, s.yTop), anchor.seg.yTop);
+          .filter((s) => Math.abs(s.yTop - anchor.seg.yTop) <= 32 || s.yBottom >= anchor.seg.yTop - 16)
+          .reduce((minY, s) => Math.min(minY, s.yTop), effectiveTopY[aIdx]);
 
         const approxTop = sameRowYTop - 10;
         const y0 = findNearestWhitespaceRow(
@@ -2630,9 +2659,10 @@ function runPdfCoordinateCrop(
           'up'
         );
 
+        const nextAnchorTop = nextAnchor ? effectiveTopY[aIdx + 1] : col.canvas.height;
         let rawBottom: number;
         if (nextAnchor) {
-          rawBottom = nextAnchor.seg.yTop - 8;
+          rawBottom = nextAnchorTop - 8;
         } else {
           const lastTextY = qSegs.length > 0 ? Math.max(...qSegs.map((s) => s.yBottom)) : anchor.seg.yBottom;
           rawBottom = findConnectedDiagramBottom(
@@ -2648,8 +2678,8 @@ function runPdfCoordinateCrop(
           ? findNearestWhitespaceRow(
               col.canvas,
               rawBottom,
-              Math.max(y0 + 20, nextAnchor.seg.yTop - 24),
-              nextAnchor.seg.yTop - 2,
+              Math.max(y0 + 20, nextAnchorTop - 24),
+              nextAnchorTop - 2,
               col.cropXMin,
               col.cropXMax,
               'down'
@@ -2808,13 +2838,13 @@ export async function autoCropPdfDocument(
       cropMode,
     });
 
-    if (visionResult.questions.length > 0) {
-      return visionResult;
-    }
-
-    // Nếu AI Vision không dùng được (hết quota / thiếu key) nhưng PDF có lớp text tốt -> lùi về tọa độ PDF chính xác
-    if (hasUsableDigitalText) {
-      onProgress?.('Đang tự động chuyển sang bộ định vị tọa độ văn bản PDF...');
+    if (
+      hasUsableDigitalText &&
+      (visionResult.questions.length === 0 ||
+        Boolean(visionResult.noticeMessage) ||
+        visionResult.questions.length < Math.max(2, Math.floor(quality.cauHits * 0.7)))
+    ) {
+      onProgress?.('Đang đối chiếu với bộ định vị tọa độ văn bản PDF để đủ toàn bộ câu hỏi...');
       const coordFallback = runPdfCoordinateCrop(
         pageCanvases,
         pageSegmentsList,
@@ -2823,14 +2853,18 @@ export async function autoCropPdfDocument(
         onProgress,
         cropMode
       );
-      if (coordFallback && coordFallback.questions.length > 0) {
+      if (coordFallback && coordFallback.questions.length > visionResult.questions.length) {
         return {
           ...coordFallback,
-          noticeMessage: visionResult.errorMessage
-            ? `${visionResult.errorMessage} Hệ thống đã tự động dùng bộ định vị tọa độ PDF để cắt ${coordFallback.questions.length} câu hỏi.`
+          noticeMessage: visionResult.errorMessage || visionResult.noticeMessage
+            ? `${visionResult.errorMessage || visionResult.noticeMessage} Hệ thống đã dùng bộ định vị tọa độ PDF để cắt đủ ${coordFallback.questions.length} câu hỏi.`
             : undefined,
         };
       }
+    }
+
+    if (visionResult.questions.length > 0) {
+      return visionResult;
     }
 
     return autoCropPageCanvasesByLayout(pageCanvases, {
