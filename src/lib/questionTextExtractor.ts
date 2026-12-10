@@ -161,9 +161,27 @@ function selectBestOrderedChain<K extends string>(
       // Ưu tiên chuỗi đủ 4 ý, gần cuối đề bài (để tránh chữ cái A/B trong hình học), và ranh giới rõ
       const startPosBonus = current[0].markerStart * 0.015;
       const lenBonus = current.length * 1000;
-      const strongBonus = strongCount * 45;
+      const strongBonus = strongCount * 120;
       const spanPenalty = (current[current.length - 1].markerStart - current[0].markerStart) * 0.004;
-      const score = lenBonus + strongBonus + startPosBonus - spanPenalty;
+
+      // Phạt nặng nếu nhãn đầu tiên (thường là "A.") không có ranh giới mạnh và cách quá xa cụm B-C-D (dấu hiệu cắt nhầm điểm A trong đề bài)
+      let outlierPenalty = 0;
+      if (current.length >= 3) {
+        const gaps: number[] = [];
+        for (let g = 1; g < current.length; g++) {
+          gaps.push(current[g].markerStart - current[g - 1].markerStart);
+        }
+        const sortedTailGaps = gaps.slice(1).sort((a, b) => a - b);
+        const refGap = sortedTailGaps[Math.floor(sortedTailGaps.length / 2)] || gaps[0];
+        if (!current[0].isStrongBoundary && gaps[0] > Math.max(110, refGap * 4.2)) {
+          outlierPenalty += 1500;
+        }
+        if (current.length === 4 && !current[0].isStrongBoundary && strongCount <= 3 && gaps[0] > Math.max(85, refGap * 3.0)) {
+          outlierPenalty += 950;
+        }
+      }
+
+      const score = lenBonus + strongBonus + startPosBonus - spanPenalty - outlierPenalty;
       if (score > bestScore) {
         bestScore = score;
         bestChain = [...current];
@@ -179,8 +197,6 @@ function selectBestOrderedChain<K extends string>(
       current.push(cand);
       dfs(nextIdx + 1, current);
       current.pop();
-      // Nhanh hơn: nếu đã tìm được chuỗi dài 4 tại vị trí cuối thì không cần thử quá nhiều tổ hợp
-      if (bestChain.length === 4 && current.length === 0 && nextIdx > candidates.length - 4) break;
     }
   };
 
@@ -201,12 +217,13 @@ export function extractMcqOptionsFromText(
 
   const mathSpans = getMathSpans(working);
   const keysOrder: Array<'A' | 'B' | 'C' | 'D'> = ['A', 'B', 'C', 'D'];
-  const markerRe = /(?:^|[\n\r\t|\s])(?:\(\s*([A-D])\s*\)|([A-D])\s*[\.\:\)])(?=\s*\S)/g;
+  const markerRe = /(?:^|[\n\r\t|\s])(?:\(\s*([A-D])\s*\)|([A-D])\s*([\.\:\)]))(?=\s*\S)/g;
 
   const candidates: MarkerCandidate<'A' | 'B' | 'C' | 'D'>[] = [];
   let match: RegExpExecArray | null;
   while ((match = markerRe.exec(working)) !== null) {
     const key = (match[1] || match[2]) as 'A' | 'B' | 'C' | 'D';
+    const delim = match[3] || ')';
     const orderIdx = keysOrder.indexOf(key);
     if (orderIdx === -1) continue;
 
@@ -217,10 +234,10 @@ export function extractMcqOptionsFromText(
 
     if (isInsideMathSpan(markerStart, mathSpans)) continue;
 
-    // Tránh nhầm tên điểm/góc hình học trong đề bài (VD: "Cho điểm A. Tìm...")
-    const beforeSlice = working.slice(Math.max(0, markerStart - 28), markerStart);
+    // Tránh nhầm tên điểm/góc hình học trong đề bài (VD: "Cho điểm A. Tìm...", "tam giác vuông tại A. Tính...")
+    const beforeSlice = working.slice(Math.max(0, markerStart - 36), markerStart);
     const isGeometryNounPrefix =
-      /(?:điểm|đoạn|cạnh|góc|tam\s+giác|tứ\s+giác|tứ\s+diện|hình(?:\s+\w+)?|mặt\s+phẳng|đường\s+thẳng|tia|vectơ|véc\s*tơ|mp|tại|qua)\s+$/i.test(
+      /(?:điểm|đỉnh|tâm|đoạn|cạnh|góc|mặt|chân|trọng\s+tâm|trực\s+tâm|giao\s+điểm|hình\s+chiếu|trung\s+điểm|tam\s+giác|tứ\s+giác|tứ\s+diện|hình(?:\s+\w+)?|mặt\s+phẳng|đường\s+thẳng|tia|vectơ|véc\s*tơ|mp|vuông\s+tại|qua|tại|từ|đến|về|với|của|là|bằng|cho|lấy|gọi|vẽ|kẻ|dựng|nối|thuộc)\s+$/i.test(
         beforeSlice
       );
     if (isGeometryNounPrefix) continue;
@@ -231,6 +248,19 @@ export function extractMcqOptionsFromText(
       /[\n\r\t|]/.test(strongPrefix) ||
       / {2,}$/.test(strongPrefix) ||
       Boolean(match[1]);
+
+    // Nếu dấu "." đứng cuối câu văn bản (sau một chữ thường tiếng Việt và mở đầu bằng động từ hỏi bài) -> không phải nhãn phương án
+    if (!isStrongBoundary && delim === '.') {
+      const prevChar = markerStart >= 2 ? working.slice(Math.max(0, markerStart - 12), markerStart).trimEnd().slice(-1) : '';
+      const afterText = working.slice(contentStart).trimStart();
+      const startsQuestionSentence =
+        /^(?:Tính|Tìm|Biết|Gọi|Khi|Hỏi|Nếu|Giả\s+sử|Cho|Từ|Theo|Do|Vì|Hãy|Xác\s+định|Khẳng\s+định|Mệnh\s+đề|Chứng\s+minh|Đường|Mặt|Khoảng|Thể\s+tích|Diện\s+tích|Bán\s+kính|Số|Giá\s+trị|Trong|Trên|Với)\b/.test(
+          afterText
+        );
+      if (/[a-zàáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/.test(prevChar) && startsQuestionSentence) {
+        continue;
+      }
+    }
 
     candidates.push({
       key,

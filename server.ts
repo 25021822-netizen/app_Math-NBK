@@ -1048,7 +1048,7 @@ app.post('/api/gemini/auto-crop-page', async (req, res) => {
         : '';
 
     const textHintBlock = normalizedHints
-      ? `\n\nNEO TỌA ĐỘ VĂN BẢN TỪ PDF [ymin, xmin] (thang 0..1000, dùng để đối chiếu chính xác ranh giới Câu, PHẦN, Lời giải và phương án A-D vs a-d):\n${normalizedHints}`
+      ? `\n\nNEO TỌA ĐỘ VĂN BẢN TỪ PDF [y=top..bot, x=left..right] (thang 0..1000, dùng để đối chiếu chính xác ranh giới Câu, PHẦN, Lời giải và phương án A-D vs a-d):\n${normalizedHints}`
       : normalizedPageText
       ? `\n\nVĂN BẢN THAM CHIẾU TỪ TRANG NÀY (đối chiếu cùng ảnh để đọc chính xác tiêu đề PHẦN I/II/III, số Câu và đáp án):\n${normalizedPageText}`
       : '';
@@ -1057,8 +1057,9 @@ app.post('/api/gemini/auto-crop-page', async (req, res) => {
 Đang phân tích TRANG ${pageNumber}/${totalPages} (Phần đang tiếp nối từ trang trước: "${currentPartHint}").${trailingNote}
 
 QUY TẮC ĐỊNH VỊ BOUNDING BOX [ymin, xmin, ymax, xmax] (số nguyên 0..1000 theo chiều cao & chiều rộng ảnh):
-1. ĐỘ CHÍNH XÁC RANH GIỚI CÂU HỎI (KHÔNG CẮT LẸM CHỮ HAY HÌNH):
-   - Mỗi hộp phải ôm trọn từ mép trên chữ "Câu X." (hoặc dòng đầu tiên/công thức phân số cao nhất của câu) đến hết dòng cuối cùng (bao gồm toàn bộ 4 đáp án A,B,C,D / 4 ý a,b,c,d / bảng biến thiên / đồ thị / hình vẽ minh họa nằm bên dưới hoặc bên cạnh câu đó).
+1. ĐỘ CHÍNH XÁC RANH GIỚI CÂU HỎI (KHÔNG CẮT LẸM CHỮ HAY HÌNH, KHÔNG DÍNH CÂU TRƯỚC/CÂU SAU):
+   - Mỗi hộp phải ôm trọn từ mép trên chữ "Câu X." (hoặc dòng đầu tiên/công thức phân số cao nhất của câu) đến hết dòng cuối cùng (bao gồm ĐẦY ĐỦ toàn bộ 4 đáp án A, B, C, D / 4 ý a, b, c, d / bảng biến thiên / đồ thị / hình vẽ minh họa nằm bên dưới hoặc bên cạnh câu đó).
+   - TUYỆT ĐỐI KHÔNG đặt ymin cao lên trên khiến khung nuốt phần đáp án D hoặc dòng cuối của "Câu X-1." đứng ngay bên trên; và TUYỆT ĐỐI KHÔNG kéo ymax xuống chạm vào "Câu X+1.", "PHẦN ...", "Lời giải:" hoặc "--- HẾT ---" bên dưới! Hãy đối chiếu trực tiếp cặp số [y=top..bot] trong neo tọa độ để căn đúng ymin ngay phía trên "Câu X." và ymax ngay dưới dòng đáp án/hình cuối cùng của "Câu X.".
    - Đặt ymin/ymax nằm ở KHE TRẮNG SẠCH ngay trước và ngay sau câu hỏi; tuyệt đối không cắt xuyên qua mũ số, dấu tích phân, dấu tiếng Việt hay đường viền hình vẽ.
    - CẤM TUYỆT ĐỐI CẮT NHẦM TIÊU ĐỀ / ĐỀ MỤC / QUY CHẾ (KHÔNG đưa vào mảng "questions" và KHÔNG gộp phần đầu này vào ymin của Câu 1):
      * Khối tiêu đề đầu trang 1: SỞ GIÁO DỤC / TRƯỜNG THPT / ĐỀ THI THỬ / KỲ THI / MÔN TOÁN / Thời gian làm bài / Họ và tên / Số báo danh / Mã đề / đường kẻ ngang phân cách tiêu đề.

@@ -1,6 +1,7 @@
 import React from 'react';
-import { AlertCircle, Eye } from 'lucide-react';
+import { AlertCircle, Eye, Wand2 } from 'lucide-react';
 import { MathView, validateLatexSyntax } from '../MathView';
+import { convertOcrToStandardLatex, normalizeLatexExamSource } from '../../lib/ocrNoiseCleaner';
 
 export type LatexToolbarMode = 'inline' | 'formula' | 'exam_source';
 
@@ -321,6 +322,17 @@ export const LatexSymbolToolbar: React.FC<LatexSymbolToolbarProps> = ({
     });
   };
 
+  const handleConvertToLatex = () => {
+    if (!value || !value.trim()) return;
+    const converted =
+      mode === 'exam_source'
+        ? normalizeLatexExamSource(value)
+        : convertOcrToStandardLatex(value);
+    if (converted && converted !== value) {
+      onChange(converted);
+    }
+  };
+
   return (
     <div
       className={`flex flex-wrap items-center gap-1 p-1.5 rounded-lg bg-slate-50 border border-slate-200 ${className}`}
@@ -340,6 +352,17 @@ export const LatexSymbolToolbar: React.FC<LatexSymbolToolbarProps> = ({
           {item.label}
         </button>
       ))}
+      <button
+        type="button"
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={handleConvertToLatex}
+        disabled={!value.trim()}
+        title="Tự động chuyển chữ toán (x², √x, <=, >=, (-∞; 1), y = 2x + 1...) sang công thức LaTeX chuẩn"
+        className="ml-auto px-2.5 py-0.5 rounded bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 font-sans text-[11px] font-bold flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40"
+      >
+        <Wand2 size={11} />
+        <span>Chuyển → LaTeX</span>
+      </button>
     </div>
   );
 };

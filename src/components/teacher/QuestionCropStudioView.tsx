@@ -4,7 +4,7 @@ import { MathView } from '../MathView';
 import { LatexLivePreview } from './LatexFieldTools';
 import { ExamImage } from '../common/ExamImage';
 import { parseExamFromLatexOrText } from '../../lib/latexExamParser';
-import { cleanPdfNoiseAndOcr } from '../../lib/ocrNoiseCleaner';
+import { cleanPdfNoiseAndOcr, convertOcrToStandardLatex } from '../../lib/ocrNoiseCleaner';
 import { autoCropPdfDocument, autoCropImagePages, AutoCropMode } from '../../lib/pdfAutoCrop';
 import { convertQuestionPart, getExamPartShortLabel } from '../../lib/questionConvert';
 import {
@@ -46,6 +46,7 @@ import {
   ClipboardPaste,
   ScanSearch,
   AlertCircle,
+  Wand2,
 } from 'lucide-react';
 
 export interface CropDocumentData {
@@ -782,6 +783,48 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
     setTimeout(() => setStatusMessage(null), 3000);
   };
 
+  // Chuyển đổi chữ toán / ký hiệu Unicode của 1 câu hỏi hoặc toàn bộ câu hỏi sang LaTeX chuẩn
+  const convertSingleQuestionFieldsToLatex = (q: Question): Question => {
+    const conv = (txt?: string) => (txt ? convertOcrToStandardLatex(txt) : txt);
+    const nextPrompt = conv(q.prompt) || q.prompt;
+    const nextExpl = conv(q.explanation) ?? q.explanation;
+    if (q.part === 'part_1_mcq') {
+      return {
+        ...q,
+        prompt: nextPrompt,
+        explanation: nextExpl,
+        options: (q.options || []).map((o) => ({ ...o, text: conv(o.text) || '' })),
+      };
+    }
+    if (q.part === 'part_2_true_false') {
+      return {
+        ...q,
+        prompt: nextPrompt,
+        explanation: nextExpl,
+        items: (q.items || []).map((it) => ({ ...it, text: conv(it.text) || '' })),
+      };
+    }
+    return {
+      ...q,
+      prompt: nextPrompt,
+      explanation: nextExpl,
+    };
+  };
+
+  const handleConvertQuestionToLatex = (qId: string) => {
+    setQuestions((prev) => prev.map((q) => (q.id === qId ? convertSingleQuestionFieldsToLatex(q) : q)));
+    const targetQ = questions.find((q) => q.id === qId);
+    setStatusMessage(`Đã chuyển công thức/chữ toán của Câu ${targetQ?.questionNumber || ''} sang LaTeX chuẩn!`);
+    setTimeout(() => setStatusMessage(null), 3000);
+  };
+
+  const handleNormalizeAllQuestionsToLatex = () => {
+    if (questions.length === 0) return;
+    setQuestions((prev) => prev.map(convertSingleQuestionFieldsToLatex));
+    setStatusMessage(`Đã chuẩn hóa chữ toán & công thức sang LaTeX cho toàn bộ ${questions.length} câu hỏi!`);
+    setTimeout(() => setStatusMessage(null), 3500);
+  };
+
   // Xóa ảnh phương án riêng
   const handleRemoveOptionImage = (qId: string, optKey: 'A' | 'B' | 'C' | 'D') => {
     setQuestions((prev) =>
@@ -1393,7 +1436,7 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
                 <input
                   ref={directUploadInputRef}
                   type="file"
-                  accept=".pdf,.docx,.doc,.tex,.txt,.latex,image/*,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/msword"
+                  accept=".pdf,.docx,.doc,.tex,.txt,.latex,.ltx,text/plain,text/x-tex,application/x-tex,application/x-latex,image/*,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/msword"
                   className="hidden"
                   onChange={(e) => {
                     if (e.target.files && e.target.files[0]) {
@@ -1409,7 +1452,7 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
                   className="px-3.5 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
                 >
                   {isUploadingDocument ? <Loader2 size={14} className="animate-spin" /> : <UploadCloud size={14} />}
-                  <span>{isUploadingDocument ? 'Đang Nạp File...' : 'Tải File PDF / Word'}</span>
+                  <span>{isUploadingDocument ? 'Đang Nạp File...' : 'Tải PDF / Word / LaTeX'}</span>
                 </button>
               </>
             )}
@@ -2456,6 +2499,15 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
                   >
                     → Trả lời ngắn (TLN)
                   </button>
+                  <button
+                    type="button"
+                    onClick={handleNormalizeAllQuestionsToLatex}
+                    className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 font-bold flex items-center gap-1 transition-colors cursor-pointer"
+                    title="Tự động chuyển toàn bộ chữ toán / Unicode (x², ≤, ≥, √...) trong đề bài và đáp án sang LaTeX chuẩn"
+                  >
+                    <Wand2 size={11} />
+                    <span>Chuẩn hóa LaTeX</span>
+                  </button>
                 </div>
               </div>
             )}
@@ -2551,6 +2603,15 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
                         <div className="flex items-center gap-1 text-slate-400" onClick={(e) => e.stopPropagation()}>
                           <button
                             type="button"
+                            onClick={() => handleConvertQuestionToLatex(q.id)}
+                            className="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-[10px] font-bold flex items-center gap-1 transition-colors cursor-pointer mr-1"
+                            title="Chuyển chữ toán & ký hiệu Unicode trong câu này sang LaTeX chuẩn"
+                          >
+                            <Wand2 size={11} />
+                            <span>Chuyển → LaTeX</span>
+                          </button>
+                          <button
+                            type="button"
                             onClick={() => handleMoveQuestion(realIndex, 'up')}
                             disabled={realIndex <= 0}
                             className="p-1 hover:text-slate-700 disabled:opacity-30 cursor-pointer"
@@ -2635,7 +2696,7 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
                           className="w-full p-2 rounded-xl border border-slate-200 font-mono text-xs focus:border-indigo-600 focus:outline-none"
                           placeholder="Nhập nội dung đề bài (tùy chọn nếu đã cắt ảnh)..."
                         />
-                        {q.prompt && /[$\\^_=<>]/.test(q.prompt) && (
+                        {q.prompt && /[$\\^_=<>√≤≥≠≈±×÷∞∈∉⊂⊆∪∩∅∀∃⇒⇔→←⊥∥°ℝℕℤℚℂ⁰¹²³⁴⁵⁶⁷⁸⁹₀₁₂₃₄₅₆₇₈₉]/.test(q.prompt) && (
                           <LatexLivePreview value={q.prompt} className="mt-1" />
                         )}
                       </div>
@@ -2719,7 +2780,7 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
                                     className="w-full bg-white/70 px-2 py-1 rounded border border-slate-200 text-xs focus:outline-none focus:border-indigo-500 font-mono"
                                     placeholder={opt.imageUrl ? 'Công thức (tùy chọn)...' : `Nhập nội dung ${key}...`}
                                   />
-                                  {opt.text && /[$\\^_=<>]/.test(opt.text) && (
+                                  {opt.text && /[$\\^_=<>√≤≥≠≈±×÷∞∈∉⊂⊆∪∩∅∀∃⇒⇔→←⊥∥°ℝℕℤℚℂ⁰¹²³⁴⁵⁶⁷⁸⁹₀₁₂₃₄₅₆₇₈₉]/.test(opt.text) && (
                                     <LatexLivePreview value={opt.text} className="mt-1" />
                                   )}
                                 </div>
@@ -2796,7 +2857,7 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
                                   </div>
                                 </div>
 
-                                {item.text && /[$\\^_=<>]/.test(item.text) && (
+                                {item.text && /[$\\^_=<>√≤≥≠≈±×÷∞∈∉⊂⊆∪∩∅∀∃⇒⇔→←⊥∥°ℝℕℤℚℂ⁰¹²³⁴⁵⁶⁷⁸⁹₀₁₂₃₄₅₆₇₈₉]/.test(item.text) && (
                                   <LatexLivePreview value={item.text} className="mt-1" />
                                 )}
 

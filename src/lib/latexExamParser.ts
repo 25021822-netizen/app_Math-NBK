@@ -354,8 +354,14 @@ export function cleanRawLatexText(raw: string): string {
     return bare.length >= 2 ? `\\overrightarrow{${t}}` : `\\vec{${t}}`;
   });
 
-  // 7. Loại bỏ các dòng chú thích % ... (giữ nguyên \% nếu là dấu phần trăm, vẫn xóa % sau \\)
-  cleaned = cleaned.replace(/((?:^|[^\\])(?:\\\\)*)%.*$/gm, '$1');
+  // 7. Loại bỏ các dòng chú thích % ... (giữ nguyên \% và phần trăm dạng 20%, xóa % sau \\ hoặc sau lệnh/dòng)
+  cleaned = cleaned.replace(/((?:^|[^\\])(?:\\\\)*)(%.*)$/gm, (full, prefix: string, commentPart: string) => {
+    const lastChar = prefix.slice(-1);
+    if (/\d/.test(lastChar) && !/^%(?:\[|%|-|=|\\)/.test(commentPart)) {
+      return full;
+    }
+    return prefix;
+  });
 
   // 8. Loại bỏ các dòng tiêu đề trang, mã đề, số báo danh và quy chế thi boilerplate
   cleaned = cleaned

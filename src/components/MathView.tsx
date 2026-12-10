@@ -103,10 +103,16 @@ export function validateLatexSyntax(rawInput: string): string[] {
   while (i < rawInput.length) {
     const ch = rawInput[i];
     if (ch === '%') {
-      while (i < rawInput.length && rawInput[i] !== '\n') {
-        i++;
+      const isNumericPercent =
+        i > 0 &&
+        /\d/.test(rawInput[i - 1]) &&
+        !/^%(?:\[|%|-|=|\\)/.test(rawInput.slice(i));
+      if (!isNumericPercent) {
+        while (i < rawInput.length && rawInput[i] !== '\n') {
+          i++;
+        }
+        continue;
       }
-      continue;
     }
     if (ch === '\\') {
       const nextCh = rawInput[i + 1];
@@ -254,9 +260,10 @@ function isPureLatexFormula(str: string): boolean {
     return true;
   }
 
-  // Hỗ trợ công thức toán thuần không dùng backslash như: f'(x) = 3x^2 - 6x, a_n = 2n + 1, x^2 + y^2 = R^2
+  // Hỗ trợ công thức toán thuần không dùng backslash như: f'(x) = 3x^2 - 6x, a_n = 2n + 1, x^2 + y^2 = R^2, y = x² - 3x
   const hasMathOperatorSyntax =
-    /[\^_]|(?:<=|>=|!=)/.test(trimmed) || (/[=<>]/.test(trimmed) && /[a-zA-Z0-9]/.test(trimmed));
+    /[\^_√≤≥≠≈±×÷∞∈∉⊂⊆∪∩∅∀∃⇒⇔→ℝℕℤℚℂ]|(?:<=|>=|!=)/.test(trimmed) ||
+    (/[=<>]/.test(trimmed) && /[a-zA-Z0-9]/.test(trimmed));
   if (hasMathOperatorSyntax) {
     const strippedMathWords = withoutTextCmds
       .replace(
@@ -264,7 +271,7 @@ function isPureLatexFormula(str: string): boolean {
         ''
       )
       .replace(/[a-zA-Z]\d+/g, '')
-      .replace(/[0-9.,+\-*/^_()[\]{}<>=!|;:'\s]/g, ' ');
+      .replace(/[0-9.,+\-*/^_()[\]{}<>=!|;:'\s√≤≥≠≈±×÷∞∈∉⊂⊆∪∩∅∀∃⇒⇔→ℝℕℤℚℂ⁰¹²³⁴⁵⁶⁷⁸⁹₀₁₂₃₄₅₆₇₈₉]/g, ' ');
     const proseWords = strippedMathWords
       .trim()
       .split(/\s+/)
@@ -736,7 +743,6 @@ const KNOWN_TEXT_MATH_WORDS = new Set([
 
 const VIETNAMESE_CHAR_RE = /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i;
 
-// Đọc chuỗi đối số cân bằng {...}, [...] hoặc (...) bắt đầu từ index
 function consumeBalancedGroup(
   str: string,
   startIdx: number,
@@ -752,6 +758,50 @@ function consumeBalancedGroup(
     i++;
   }
   return depth === 0 ? i : startIdx;
+}
+
+// Đọc chuỗi đối số cân bằng hỗ trợ cả ngoặc nửa mở/đóng cho khoảng toán học như [0; +\infty) hoặc (1; 3]
+function consumeIntervalOrBalancedGroup(
+  str: string,
+  startIdx: number,
+  openChar: '(' | '[',
+  closeCandidates: string[]
+): { end: number; inner: string; closeChar: string } | null {
+  if (str[startIdx] !== openChar) return null;
+  let depth = 1;
+  let i = startIdx + 1;
+  while (i < str.length && depth > 0) {
+    const ch = str[i];
+    if (!isEscapedChar(str, i)) {
+      if (ch === '\n' || ch === '\r' || ch === '$') return null;
+      if (ch === '(' || ch === '[' || ch === '{') depth++;
+      else if (ch === ')' || ch === ']' || ch === '}') {
+        depth--;
+        if (depth === 0) {
+          if (closeCandidates.includes(ch)) {
+            return { end: i + 1, inner: str.slice(startIdx + 1, i), closeChar: ch };
+          }
+          return null;
+        }
+      }
+    }
+    i++;
+  }
+  return null;
+}
+
+function isPlainMathBracketInner(inner: string, requireSignal: boolean): boolean {
+  if (!inner.trim()) return false;
+  if (VIETNAMESE_CHAR_RE.test(inner)) return false;
+  if (/^\s*(?:Đúng|Sai|True|False|A|B|C|D|a|b|c|d)\s*$/i.test(inner)) return false;
+  if (/^\s*\d[A-Z]\d[YHKVG]\d(?:-\d+)?\s*$/i.test(inner)) return false;
+  const words = inner
+    .replace(/\\[a-zA-Z]+/g, ' ')
+    .split(/[^a-zA-Z]+/)
+    .filter((w) => w.length >= 3 && !KNOWN_TEXT_MATH_WORDS.has(w.toLowerCase()) && !/^[A-Z]{2,4}$/.test(w));
+  if (words.length > 0) return false;
+  if (!requireSignal) return true;
+  return /\\[a-zA-Z]+|[\^_=<>]|<=|>=|!=/.test(inner) || (/;/.test(inner) && /[0-9a-zA-Z\\]/.test(inner));
 }
 
 // Quét độ dài tối đa của biểu thức toán LaTeX đứng trần kể từ điểm kích hoạt
@@ -809,7 +859,7 @@ function scanForwardMathEnd(input: string, startIdx: number): number {
         lastMeaningfulEnd = i;
         justSawOpOrCmd =
           !hasBraceOrBracketArg ||
-          /^(?:sin|cos|tan|cot|tg|cotg|cotan|arcsin|arccos|arctan|arctg|log|ln|lg|exp|lim|int|sum|prod|dint|dlim|dsum|dprod|sqrt|triangle|tamgiac|angle)$/.test(
+          /^(?:sin|cos|tan|cot|tg|cotg|cotan|arcsin|arccos|arctan|arctg|log|ln|lg|exp|lim|int|sum|prod|dint|dlim|dsum|dprod|sqrt|triangle|tamgiac|angle|in|thuoc|notin|kothuoc|subset|subseteq|cup|cap|to|rightarrow|leftarrow|Rightarrow|Leftrightarrow|implies|iff|le|leq|leqslant|ge|geq|geqslant|neq|khac|approx|equiv|pm|mp|times|div|cdot|perp|vuonggoc|parallel|songsong)$/.test(
             cmdName
           );
         continue;
@@ -858,20 +908,13 @@ function scanForwardMathEnd(input: string, startIdx: number): number {
       break;
     }
 
-    // 3. Ngoặc tròn (...) hoặc ngoặc vuông [...] nếu bên trong không chứa chữ tiếng Việt / từ thường dài
+    // 3. Ngoặc tròn (...), ngoặc vuông [...] hoặc khoảng nửa mở [a; b), (a; b]
     if (ch === '(' || ch === '[') {
-      const closeCh = ch === '(' ? ')' : ']';
-      const endGrp = consumeBalancedGroup(input, i, ch, closeCh);
-      if (endGrp > i) {
-        const inner = input.slice(i + 1, endGrp - 1);
-        const hasProse =
-          VIETNAMESE_CHAR_RE.test(inner) ||
-          inner
-            .replace(/\\[a-zA-Z]+/g, ' ')
-            .split(/[^a-zA-Z]+/)
-            .some((w) => w.length >= 3 && !KNOWN_TEXT_MATH_WORDS.has(w.toLowerCase()) && !/^[A-Z]{2,4}$/.test(w));
-        if (!hasProse) {
-          i = endGrp;
+      const grp = consumeIntervalOrBalancedGroup(input, i, ch, [')', ']']);
+      if (grp && isPlainMathBracketInner(grp.inner, false)) {
+        const isHalfOpen = (ch === '(' && grp.closeChar === ']') || (ch === '[' && grp.closeChar === ')');
+        if (!isHalfOpen || /[;\\]|infty/.test(grp.inner)) {
+          i = grp.end;
           lastMeaningfulEnd = i;
           lastCmdName = '';
           justSawOpOrCmd = false;
@@ -993,16 +1036,9 @@ function scanForwardMathEnd(input: string, startIdx: number): number {
 function scanLooksMathParen(str: string): boolean {
   const open = str[0];
   if (open !== '(' && open !== '[') return false;
-  const close = open === '(' ? ')' : ']';
-  const end = consumeBalancedGroup(str, 0, open, close);
-  if (end <= 0) return false;
-  const inner = str.slice(1, end - 1);
-  if (VIETNAMESE_CHAR_RE.test(inner)) return false;
-  const words = inner
-    .replace(/\\[a-zA-Z]+/g, ' ')
-    .split(/[^a-zA-Z]+/)
-    .filter((w) => w.length >= 3 && !KNOWN_TEXT_MATH_WORDS.has(w.toLowerCase()) && !/^[A-Z]{2,4}$/.test(w));
-  return words.length === 0;
+  const grp = consumeIntervalOrBalancedGroup(str, 0, open, [')', ']']);
+  if (!grp) return false;
+  return isPlainMathBracketInner(grp.inner, false);
 }
 
 // Kéo lùi phần tiền tố toán học ngắn đứng ngay trước lệnh LaTeX (vd: "y = ", "f(x) = ", "x ")
@@ -1042,8 +1078,50 @@ function pullLeadingMathPrefix(textBuf: string): { keptText: string; prefix: str
   };
 }
 
-// Tách các công thức LaTeX hoặc biểu thức x^2, a_n đứng trần trong một đoạn văn bản thường (không chứa URL)
-function splitNakedMathInPlainSegment(plainText: string): Array<{ type: 'text' | 'inline'; content: string }> {
+// Tự động chuyển đổi các ký hiệu Unicode toán học & toán tử ASCII sang cú pháp LaTeX trước khi tách công thức đứng trần
+function preNormalizePlainSegmentForMath(rawPlain: string): string {
+  if (!rawPlain) return '';
+  let s = rawPlain;
+  const supMap: Record<string, string> = {
+    '⁰': '0', '¹': '1', '²': '2', '³': '3', '⁴': '4',
+    '⁵': '5', '⁶': '6', '⁷': '7', '⁸': '8', '⁹': '9',
+    '⁺': '+', '⁻': '-', 'ⁿ': 'n', 'ⁱ': 'i',
+  };
+  const subMap: Record<string, string> = {
+    '₀': '0', '₁': '1', '₂': '2', '₃': '3', '₄': '4',
+    '₅': '5', '₆': '6', '₇': '7', '₈': '8', '₉': '9',
+    '₊': '+', '₋': '-',
+  };
+
+  if (/[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻ⁿⁱ₀₁₂₃₄₅₆₇₈₉₊₋√≤≥≠≈±∓×÷∞∈∉⊂⊆∪∩∅∀∃⇒⇔→←⊥∥△∠°ℝℕℤℚℂπαβγδΔθλμσφωΩ]|<=|>=|!=|<=>|=>|->/.test(s)) {
+    s = s
+      .replace(/[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻ⁿⁱ]+/g, (seq) => `^{${seq.split('').map((c) => supMap[c] || c).join('')}}`)
+      .replace(/[₀₁₂₃₄₅₆₇₈₉₊₋]+/g, (seq) => `_{${seq.split('').map((c) => subMap[c] || c).join('')}}`)
+      .replace(/√\s*\(([^()]+)\)/g, '\\sqrt{$1}')
+      .replace(/√\s*([a-zA-Z0-9]+)/g, '\\sqrt{$1}')
+      .replace(/√/g, '\\sqrt')
+      .replace(/(\d+)\s*°/g, '$1^\\circ')
+      .replace(/<=|≥|>=|≤|≠|!=|<=>|⇔|⇒|=>|→|<->/g, (op) => {
+        if (op === '<=' || op === '≤') return ' \\le ';
+        if (op === '>=' || op === '≥') return ' \\ge ';
+        if (op === '!=' || op === '≠') return ' \\neq ';
+        if (op === '<=>' || op === '⇔') return ' \\iff ';
+        if (op === '=>' || op === '⇒') return ' \\implies ';
+        if (op === '→') return ' \\to ';
+        return op;
+      })
+      .replace(/\s*(?:-->|->)\s*/g, ' \\to ');
+
+    for (const [pat, rep] of UNICODE_IN_MATH_MAP) {
+      s = s.replace(pat, ` ${rep.trim()} `);
+    }
+  }
+  return s;
+}
+
+// Tách các công thức LaTeX hoặc biểu thức x^2, a_n, y = 2x + 1, (-\infty; 1) đứng trần trong đoạn văn bản thường
+function splitNakedMathInPlainSegment(rawPlainText: string): Array<{ type: 'text' | 'inline'; content: string }> {
+  const plainText = preNormalizePlainSegmentForMath(rawPlainText);
   if (!plainText) return [];
   const out: Array<{ type: 'text' | 'inline'; content: string }> = [];
   let textBuf = '';
@@ -1105,6 +1183,50 @@ function splitNakedMathInPlainSegment(plainText: string): Array<{ type: 'text' |
             if (mathStr) {
               out.push({ type: 'inline', content: mathStr });
             }
+            i = endIdx;
+            continue;
+          }
+        }
+      }
+    }
+
+    // Trigger 3: Khoảng / đoạn / điểm tọa độ toán học đứng trần: (-\infty; 1), [0; +\infty), (1; 3], I(2; -1; 3)
+    if (plainText[i] === '(' || plainText[i] === '[') {
+      const grp = consumeIntervalOrBalancedGroup(plainText, i, plainText[i] as '(' | '[', [')', ']']);
+      if (grp && isPlainMathBracketInner(grp.inner, true)) {
+        const isBracketEnd = plainText[i] === '[' && grp.closeChar === ']';
+        if (!isBracketEnd || /[;\\^_]/.test(grp.inner)) {
+          const endIdx = Math.max(grp.end, scanForwardMathEnd(plainText, i));
+          const { keptText, prefix } = pullLeadingMathPrefix(textBuf);
+          textBuf = keptText;
+          flush();
+          const mathStr = (prefix + plainText.slice(i, endIdx)).trim();
+          if (mathStr) {
+            out.push({ type: 'inline', content: mathStr });
+          }
+          i = endIdx;
+          continue;
+        }
+      }
+    }
+
+    // Trigger 4: Phương trình / bất đẳng thức đơn giản đứng trần (vd: y = 2x + 1, f'(x) > 0, m = 2)
+    if (
+      (i === 0 || /[\s,;:(\[]/.test(plainText[i - 1])) &&
+      /[a-zA-Z0-9]/.test(plainText[i])
+    ) {
+      const relMatch = plainText
+        .slice(i)
+        .match(
+          /^((?:(?:sin|cos|tan|cot|tg|cotg|log|ln|lg|exp|lim)\s*(?:\([^()\n]{1,24}\))?|[a-zA-Z]'*(?:\([^()\n]{1,18}\))?|[+-]?\d+(?:[.,]\d+)?[a-zA-Z]?)(?:\s*[+\-*/]\s*(?:(?:sin|cos|tan|cot|tg|cotg|log|ln|lg|exp)\s*(?:\([^()\n]{1,24}\))?|[a-zA-Z]'*(?:\([^()\n]{1,18}\))?|\d+(?:[.,]\d+)?[a-zA-Z]?))*)\s*(<=|>=|!=|==|[=<>])\s*([+-]?(?:\d|[a-zA-Z(\[\\]))/
+        );
+      if (relMatch && !VIETNAMESE_CHAR_RE.test(relMatch[0])) {
+        const endIdx = scanForwardMathEnd(plainText, i);
+        if (endIdx > i + relMatch[1].length) {
+          const expr = plainText.slice(i, endIdx).trim();
+          if (expr && !VIETNAMESE_CHAR_RE.test(expr)) {
+            flush();
+            out.push({ type: 'inline', content: expr });
             i = endIdx;
             continue;
           }
@@ -1205,7 +1327,14 @@ function tokenizeMixedMathAndText(input: string): MixedSegment[] {
         }
       }
 
-      // Định dạng văn bản LaTeX bên ngoài công thức: \textbf{...}, \textit{...}, \emph{...}, \underline{...}, \textrm{...}, \text{...}
+      // Định dạng văn bản LaTeX bên ngoài công thức: \textbf{...}, \textit{...}, \emph{...}, \underline{...}, \textrm{...}, \text{...}, \textcolor{color}{...}
+      const colorCmdMatch = input.slice(i).match(/^\\textcolor(?:\[[^\]]*\])?\{[^}]*\}\s*\{/);
+      if (colorCmdMatch) {
+        flushText();
+        braceStack.push({ isFormatTag: true, closeHtml: '' });
+        i += colorCmdMatch[0].length;
+        continue;
+      }
       const fmtMatch = input.slice(i).match(/^\\(textbf|indam|textit|emph|underline|textrm|text|mbox)\s*\{/);
       if (fmtMatch) {
         const cmd = fmtMatch[1];
@@ -1226,9 +1355,14 @@ function tokenizeMixedMathAndText(input: string): MixedSegment[] {
         continue;
       }
 
-      // Ngắt dòng và khoảng trắng LaTeX ngoài công thức: \\, \newline, \quad, \qquad
+      // Ngắt dòng và khoảng trắng LaTeX ngoài công thức: \\, \newline, \quad, \qquad, \, \; \: \
       if (input[i + 1] === '\\') {
         textBuf += '\n';
+        i += 2;
+        continue;
+      }
+      if (input[i + 1] === ',' || input[i + 1] === ';' || input[i + 1] === ':' || input[i + 1] === ' ') {
+        textBuf += ' ';
         i += 2;
         continue;
       }

@@ -767,7 +767,7 @@ function extractFigureCanvasOutsideText(
 
 function isOptionOnlySegment(text: string): boolean {
   const t = text.trim();
-  return /^(?:[A-D]\s*[\.\:\)]|[a-d]\s*[\)\.])\s*\S/i.test(t) && !matchPdfQuestionStart(t);
+  return /^(?:(?:\(\s*[A-D]\s*\)|\[\s*[A-D]\s*\]|[A-D]\s*[\.\:\)])|(?:\(\s*[a-d]\s*\)|\[\s*[a-d]\s*\]|[a-d]\s*[\)\.\:]))\s*\S/.test(t) && !matchPdfQuestionStart(t);
 }
 
 /**
@@ -806,12 +806,23 @@ function buildPageColumns(
     }
   }
 
-  // Kiểm tra cột phải thực sự có câu hỏi hoặc đoạn văn dài (tránh nhầm phương án C, D của trang 1 cột)
+  // Phát hiện các hàng ngang chứa đáp án (VD: bên trái có "A. ..." hoặc "C. ...", bên phải cùng dòng là "B. ..." / "D. ..." hoặc giá trị đáp án)
+  const leftOptionRows = leftStarts.filter(
+    (l) => isOptionOnlySegment(l.text) || hasMcqOptionMarkers(l.text) || hasTrueFalseItemMarkers(l.text)
+  );
+  const isAlignedWithLeftOptionRow = (seg: PdfTextSegment) =>
+    leftOptionRows.some((l) => Math.abs(seg.yTop - l.yTop) <= 14);
+
+  // Kiểm tra cột phải thực sự có câu hỏi hoặc đoạn văn dài (tránh nhầm phương án C, D hoặc hàng đáp án của trang 1 cột)
   const rightQuestionStarts = rightStarts.filter(
     (s) => s.xMin >= bestGutterX - 8 && matchPdfQuestionStart(s.text) !== null
   ).length;
   const rightProseSegs = rightStarts.filter(
-    (s) => s.xMin >= bestGutterX - 8 && !isOptionOnlySegment(s.text) && s.text.trim().length >= 14
+    (s) =>
+      s.xMin >= bestGutterX - 8 &&
+      !isOptionOnlySegment(s.text) &&
+      !isAlignedWithLeftOptionRow(s) &&
+      s.text.trim().length >= 14
   );
   const rightProseChars = rightProseSegs.reduce((sum, s) => sum + s.text.trim().length, 0);
 
@@ -869,9 +880,13 @@ function buildPageColumns(
     if (zoneSegs.length === 0) continue;
 
     const zoneCrossings = zoneSegs.filter((s) => s.xMin < bestGutterX - 8 && s.xMax > bestGutterX + 8);
-    const zLeft = zoneSegs.filter((s) => s.xMin < bestGutterX && s.xMax <= bestGutterX + W * 0.12);
+    const zLeft = zoneSegs.filter(
+      (s) => s.xMin < bestGutterX - 4 && s.xMax <= bestGutterX + Math.max(18, W * 0.025)
+    );
     const zRight = zoneSegs.filter((s) => s.xMin >= bestGutterX - 10 && !zLeft.includes(s));
-    const zRightProse = zRight.filter((s) => !isOptionOnlySegment(s.text) && s.text.trim().length >= 12);
+    const zRightProse = zRight.filter(
+      (s) => !isOptionOnlySegment(s.text) && !isAlignedWithLeftOptionRow(s) && s.text.trim().length >= 12
+    );
 
     const zoneIsTwoCol =
       zLeft.length >= 2 &&
@@ -1535,7 +1550,7 @@ function extractLayoutRawQuestionsForPage(
     }
     const sortedGaps = [...gaps].filter((g) => g > 0).sort((a, b) => a - b);
     const medianGap = sortedGaps.length > 0 ? sortedGaps[Math.floor(sortedGaps.length * 0.45)] : 12;
-    const questionSplitGap = Math.max(18, Math.round(medianGap * 1.65));
+    const questionSplitGap = Math.max(22, Math.round(medianGap * 1.85));
 
     const blocks: Array<{ top: number; bottom: number; leftX: number; rightX: number }> = [];
     let blockTop = bodyBands[0].top;
@@ -1552,7 +1567,7 @@ function extractLayoutRawQuestionsForPage(
       const shouldSplit =
         isFlushLeft &&
         ((gap >= questionSplitGap && currentBlockH >= 48) ||
-          (currentBlockH > H * 0.28 && gap >= Math.max(12, Math.round(medianGap * 1.25))));
+          (currentBlockH > H * 0.28 && gap >= Math.max(14, Math.round(medianGap * 1.35))));
 
       if (shouldSplit) {
         blocks.push({ top: blockTop, bottom: blockBottom, leftX: blockLeftX, rightX: blockRightX });
@@ -1568,7 +1583,7 @@ function extractLayoutRawQuestionsForPage(
     }
     blocks.push({ top: blockTop, bottom: blockBottom, leftX: blockLeftX, rightX: blockRightX });
 
-    // Không gộp các mảnh tiêu đề mỏng ở đầu trang 1 hoặc khối căn giữa vào câu trước; chỉ gộp mảnh mồ côi thực sự
+    // Không gộp các mảnh tiêu đề mỏng ở đầu trang 1 hoặc khối căn giữa vào câu trước; gộp khối đáp án 2 hàng mỏng (h < 105) vào đề bài đứng ngay trên nó
     const mergedBlocks: Array<{ top: number; bottom: number; leftX: number; rightX: number }> = [];
     for (let bIdx = 0; bIdx < blocks.length; bIdx++) {
       const blk = blocks[bIdx];
@@ -1580,8 +1595,16 @@ function extractLayoutRawQuestionsForPage(
       if (isCenteredBanner) {
         continue;
       }
-      if (mergedBlocks.length > 0 && h < 46 && blk.top - mergedBlocks[mergedBlocks.length - 1].bottom < 90) {
-        mergedBlocks[mergedBlocks.length - 1].bottom = blk.bottom;
+      const prevBlk = mergedBlocks.length > 0 ? mergedBlocks[mergedBlocks.length - 1] : null;
+      const prevH = prevBlk ? prevBlk.bottom - prevBlk.top : 0;
+      const gapFromPrev = prevBlk ? blk.top - prevBlk.bottom : Infinity;
+      const looksLikeOptionTailBlock =
+        prevBlk &&
+        gapFromPrev < 85 &&
+        (h < 48 || (h < 105 && prevH >= 55 && prevH < H * 0.42 && blk.leftX >= prevBlk.leftX - 8));
+      if (looksLikeOptionTailBlock && prevBlk) {
+        prevBlk.bottom = blk.bottom;
+        prevBlk.rightX = Math.max(prevBlk.rightX, blk.rightX);
       } else {
         mergedBlocks.push({ ...blk });
       }
@@ -1656,7 +1679,7 @@ export async function autoCropPageCanvasesByLayout(
 }
 
 /**
- * Tạo chuỗi neo tọa độ văn bản từ PDF.js [y=..., x=...] thang 0..1000 để giúp AI Vision định vị chuẩn xác từng pixel
+ * Tạo chuỗi neo tọa độ văn bản từ PDF.js [y=top..bot, x=left..right] thang 0..1000 để giúp AI Vision định vị chuẩn xác từng pixel
  */
 function buildPositionedTextHintsForPage(
   segs: PdfTextSegment[] | undefined,
@@ -1674,20 +1697,22 @@ function buildPositionedTextHintsForPage(
       detectPartFromLine(t) !== null ||
       isAnswerSectionLine(t) ||
       /^(?:Lời\s+giải|Hướng\s+dẫn|Bài\s+giải|Phương\s+pháp|HDG|Giải)/i.test(t) ||
-      /(?:^|\s)[A-D]\s*[\.\:\)]\s*\S/.test(t) ||
-      /(?:^|\s)[a-d]\s*[\)\.]\s*\S/.test(t) ||
+      /(?:^|\s)(?:\(\s*[A-D]\s*\)|[A-D]\s*[\.\:\)])\s*\S/.test(t) ||
+      /(?:^|\s)(?:\(\s*[a-d]\s*\)|[a-d]\s*[\)\.])\s*\S/.test(t) ||
       /(?:dựa\s+vào|dữ\s+kiện\s+chung|thông\s+tin\s+sau)/i.test(t);
-    if (isImportant || selected.length < 48) {
+    if (isImportant || selected.length < 75) {
       selected.push(s);
     }
-    if (selected.length >= 85) break;
+    if (selected.length >= 145) break;
   }
 
   return selected
     .map((s) => {
-      const yN = Math.max(0, Math.min(999, Math.round((s.yTop / pageH) * 1000)));
-      const xN = Math.max(0, Math.min(999, Math.round((s.xMin / pageW) * 1000)));
-      return `[y=${yN},x=${xN}] ${s.text.slice(0, 110)}`;
+      const yTopN = Math.max(0, Math.min(999, Math.round((s.yTop / pageH) * 1000)));
+      const yBotN = Math.max(yTopN, Math.min(999, Math.round((s.yBottom / pageH) * 1000)));
+      const xMinN = Math.max(0, Math.min(999, Math.round((s.xMin / pageW) * 1000)));
+      const xMaxN = Math.max(xMinN, Math.min(999, Math.round((s.xMax / pageW) * 1000)));
+      return `[y=${yTopN}..${yBotN},x=${xMinN}..${xMaxN}] ${s.text.slice(0, 110)}`;
     })
     .join('\n');
 }
@@ -1701,6 +1726,7 @@ interface VisionNormBox {
   xminN: number;
   xmaxN: number;
   colBucket: 'left' | 'right' | 'full';
+  stopLimitY?: number;
 }
 
 /**
@@ -1746,6 +1772,141 @@ function sortVisionBoxesInReadingOrder(boxes: VisionNormBox[]): VisionNormBox[] 
   return ordered;
 }
 
+function isPdfStopAnchorSegment(seg: PdfTextSegment): boolean {
+  const t = seg.text.trim();
+  if (!t) return false;
+  if (matchPdfQuestionStart(t) !== null) return true;
+  if (detectPartFromLine(t) !== null) return true;
+  if (isAnswerSectionLine(t)) return true;
+  if (/^(?:Lời\s+giải(?:\s+chi\s+tiết)?|Hướng\s+dẫn(?:\s+giải|\s+chấm)?|Bài\s+giải|Phương\s+pháp|HDG|Giải)\s*(?:[:\.]|$)/i.test(t)) {
+    return true;
+  }
+  if (/^[-–—\*\s_]{2,}(?:hết|het)[-–—\*\s_]{0,}$/i.test(t) || /^hết\.?$/i.test(t)) return true;
+  return false;
+}
+
+/**
+ * Hiệu chỉnh cứng tọa độ hộp cắt AI Vision bằng các đoạn text segment thực tế từ PDF.js:
+ * - Khóa mép trên ngay trên đúng dòng "Câu X." (loại bỏ hoàn toàn phương án D của câu trước nếu AI cắt lấn lên)
+ * - Chặn cứng mép dưới không bao giờ vượt qua "Câu X+1." / "Lời giải:" / "PHẦN..." kế tiếp
+ * - Tự động mở rộng mép dưới nếu AI dừng sớm bỏ sót các dòng đáp án A-D / a-d hoặc hình vẽ thuộc câu X
+ */
+function calibrateVisionBoxesWithPdfSegments(
+  boxes: VisionNormBox[],
+  pageSegs: PdfTextSegment[] | undefined,
+  canvas: HTMLCanvasElement
+): void {
+  if (!pageSegs || pageSegs.length === 0 || boxes.length === 0) return;
+
+  const cleanSegs = pageSegs
+    .filter((s) => !isPageEdgeFooterOrHeader(s, canvas.height))
+    .sort((a, b) => a.yTop - b.yTop || a.xMin - b.xMin);
+  if (cleanSegs.length === 0) return;
+
+  const qAnchors = cleanSegs
+    .map((seg) => {
+      const m = matchPdfQuestionStart(seg.text);
+      return m ? { seg, qNum: parseInt(m[1], 10) } : null;
+    })
+    .filter((a): a is { seg: PdfTextSegment; qNum: number } => Boolean(a));
+
+  const stopAnchors = cleanSegs.filter((s) => isPdfStopAnchorSegment(s));
+
+  for (const box of boxes) {
+    const colSegs = cleanSegs.filter((s) => Math.min(box.x1, s.xMax) - Math.max(box.x0, s.xMin) > 14);
+    if (colSegs.length === 0) continue;
+
+    const colQAnchors = qAnchors.filter(
+      (a) => Math.min(box.x1, a.seg.xMax) - Math.max(box.x0, a.seg.xMin) > 14
+    );
+    const colStops = stopAnchors.filter(
+      (s) => Math.min(box.x1, s.xMax) - Math.max(box.x0, s.xMin) > 14
+    );
+
+    const declaredNum = Number(box.raw?.questionNumber);
+    let matchedAnchor: { seg: PdfTextSegment; qNum: number } | null = null;
+
+    if (Number.isFinite(declaredNum) && declaredNum > 0) {
+      const sameNum = colQAnchors.filter(
+        (a) => a.qNum === declaredNum && a.seg.yTop >= box.y0 - 160 && a.seg.yTop <= box.y1 + 60
+      );
+      if (sameNum.length === 1) {
+        matchedAnchor = sameNum[0];
+      } else if (sameNum.length > 1) {
+        matchedAnchor = sameNum.sort((a, b) => Math.abs(a.seg.yTop - box.y0) - Math.abs(b.seg.yTop - box.y0))[0];
+      }
+    }
+
+    if (!matchedAnchor && colQAnchors.length > 0) {
+      const nearStart = colQAnchors
+        .filter((a) => Math.abs(a.seg.yTop - box.y0) <= 130 && a.seg.yTop < box.y1 - 12)
+        .sort((a, b) => Math.abs(a.seg.yTop - box.y0) - Math.abs(b.seg.yTop - box.y0));
+      if (nearStart.length > 0) {
+        matchedAnchor = nearStart[0];
+      }
+    }
+
+    let anchorTopY = box.y0;
+    if (matchedAnchor) {
+      const aSeg = matchedAnchor.seg;
+      // Kiểm tra đoạn văn bản ngang hàng hoặc tử số phân số nằm ngay phía trên dòng "Câu X."
+      const sameRowTop = colSegs
+        .filter(
+          (s) =>
+            !isHeaderTitleOrSectionBanner(s.text) &&
+            !isOptionOnlySegment(s.text) &&
+            ((Math.abs(s.yTop - aSeg.yTop) <= 16 && s.xMin >= aSeg.xMin - 8) ||
+              (s.yBottom >= aSeg.yTop - 16 &&
+                aSeg.yTop - s.yTop <= 32 &&
+                s.xMin > aSeg.xMin + 8 &&
+                s.text.trim().length <= 42 &&
+                !/[.?!]$/.test(s.text.trim())))
+        )
+        .reduce((minY, s) => Math.min(minY, s.yTop), aSeg.yTop);
+
+      // Bảo đảm không lấn lên phía trên stopAnchor đứng ngay trước câu X
+      const prevStop = [...colStops].reverse().find((st) => st.yTop < aSeg.yTop - 4);
+      const minBoundY = prevStop ? prevStop.yBottom + 3 : 0;
+      anchorTopY = Math.max(minBoundY, sameRowTop - 8);
+      box.y0 = anchorTopY;
+    }
+
+    // Tìm ranh giới dừng tiếp theo trong cùng cột (Câu tiếp theo / PHẦN / Lời giải / Bảng đáp án / Hết)
+    const searchStopAfterY = matchedAnchor ? matchedAnchor.seg.yBottom + 4 : box.y0 + 18;
+    const nextStop = colStops.find((st) => st.yTop > searchStopAfterY);
+    const nextStopLimitY = nextStop ? nextStop.yTop - 5 : canvas.height;
+    box.stopLimitY = nextStopLimitY;
+
+    // 1. Chặn cứng y1 không vượt sang câu hỏi tiếp theo hoặc phần lời giải
+    if (box.y1 > nextStopLimitY) {
+      box.y1 = nextStopLimitY;
+    }
+
+    // 2. Nếu trong khoảng (box.y1 .. nextStopLimitY] vẫn còn dòng chữ/đáp án thuộc câu X -> mở rộng y1 để ôm trọn đáp án
+    const trailingSegs = colSegs.filter(
+      (s) =>
+        s.yTop >= (matchedAnchor ? matchedAnchor.seg.yTop : box.y0) &&
+        s.yBottom <= nextStopLimitY + 2 &&
+        !isHeaderTitleOrSectionBanner(s.text) &&
+        !isPdfStopAnchorSegment(s)
+    );
+    if (trailingSegs.length > 0) {
+      const maxSegBottom = Math.min(nextStopLimitY, Math.max(...trailingSegs.map((s) => s.yBottom)) + 8);
+      if (maxSegBottom > box.y1) {
+        box.y1 = maxSegBottom;
+      }
+    }
+
+    // Mở rộng thêm vùng hình vẽ/bảng biến thiên liền kề ngay dưới dòng chữ cuối của câu nhưng vẫn chặn trước nextStopLimitY
+    if (nextStopLimitY - box.y1 > 20 && nextStopLimitY - box.y1 < canvas.height * 0.45) {
+      const diagBot = findConnectedDiagramBottom(canvas, box.y1, nextStopLimitY - 2, box.x0, box.x1);
+      if (diagBot > box.y1 && diagBot <= nextStopLimitY) {
+        box.y1 = diagBot;
+      }
+    }
+  }
+}
+
 /**
  * Bảo vệ mép trên/dưới hộp Vision không cắt ngang qua các đoạn text segment đã định vị bởi PDF.js
  */
@@ -1768,8 +1929,8 @@ function protectBoundariesWithPdfSegments(
     if (s.yTop < outY0 && s.yBottom > outY0 + 3 && outY0 - s.yTop <= 28) {
       outY0 = Math.max(0, s.yTop - 5);
     }
-    // Nếu mép dưới cắt ngang qua thân chữ của segment -> đẩy nhẹ xuống dưới đáy segment
-    if (s.yTop < outY1 - 3 && s.yBottom > outY1 && s.yBottom - outY1 <= 28) {
+    // Nếu mép dưới cắt ngang qua thân chữ của segment -> đẩy nhẹ xuống dưới đáy segment (không vượt maxCanvasY)
+    if (s.yTop < outY1 - 3 && s.yBottom > outY1 && s.yBottom - outY1 <= 28 && !isPdfStopAnchorSegment(s)) {
       outY1 = Math.min(maxCanvasY, s.yBottom + 5);
     }
   }
@@ -2101,6 +2262,7 @@ export async function autoCropPageCanvasesWithVision(
         });
 
       const normBoxes = sortVisionBoxesInReadingOrder(rawNormBoxes);
+      calibrateVisionBoxesWithPdfSegments(normBoxes, pageSegs, canvas);
 
       // Giải quyết chồng lấn dọc giữa 2 câu kề nhau trong cùng một cột
       for (const bucket of ['left', 'right', 'full'] as const) {
@@ -2127,12 +2289,14 @@ export async function autoCropPageCanvasesWithVision(
         }
       }
 
-      // Tính giới hạn chặn dưới theo hộp kế tiếp trong cùng cột để tránh mở rộng xuống lấn vào câu dưới
+      // Tính giới hạn chặn dưới theo hộp kế tiếp trong cùng cột và stopAnchor của PDF để tránh mở rộng xuống lấn vào câu dưới
       const nextTopLimit = new Map<VisionNormBox, number>();
       for (const bucket of ['left', 'right', 'full'] as const) {
         const colItems = normBoxes.filter((b) => b.colBucket === bucket).sort((a, b) => a.y0 - b.y0);
-        for (let k = 0; k < colItems.length - 1; k++) {
-          nextTopLimit.set(colItems[k], colItems[k + 1].y0 - 2);
+        for (let k = 0; k < colItems.length; k++) {
+          const boxLimit = k < colItems.length - 1 ? colItems[k + 1].y0 - 2 : canvas.height;
+          const stopLim = colItems[k].stopLimitY ?? canvas.height;
+          nextTopLimit.set(colItems[k], Math.min(boxLimit, stopLim));
         }
       }
 
@@ -2155,14 +2319,17 @@ export async function autoCropPageCanvasesWithVision(
 
         const maxAllowedBottom = nextTopLimit.get(nb) ?? canvas.height;
         const y0 = findNearestWhitespaceRow(canvas, nb.y0 - 6, nb.y0 - 34, nb.y0 + 6, nb.x0, nb.x1, 'up');
-        const y1 = findNearestWhitespaceRow(
-          canvas,
-          nb.y1 + 6,
-          nb.y1 - 6,
-          Math.min(maxAllowedBottom, nb.y1 + 38),
-          nb.x0,
-          nb.x1,
-          'down'
+        const y1 = Math.min(
+          maxAllowedBottom,
+          findNearestWhitespaceRow(
+            canvas,
+            nb.y1 + 6,
+            nb.y1 - 6,
+            Math.min(maxAllowedBottom, nb.y1 + 38),
+            nb.x0,
+            nb.x1,
+            'down'
+          )
         );
 
         const safeBounds = protectBoundariesWithPdfSegments(y0, y1, nb.x0, nb.x1, pageSegs, maxAllowedBottom);
@@ -2204,15 +2371,27 @@ export async function autoCropPageCanvasesWithVision(
 
         let matchedSegs: PdfTextSegment[] = [];
         if (pageSegs && pageSegs.length > 0) {
+          let sawAnchorForThisBox = false;
           matchedSegs = pageSegs
             .filter(
               (s) =>
-                s.yBottom > safeBounds.y0 &&
-                s.yTop < safeBounds.y1 &&
-                Math.min(nb.x1, s.xMax) - Math.max(nb.x0, s.xMin) > 12 &&
+                s.yBottom > safeBounds.y0 + 2 &&
+                s.yTop < safeBounds.y1 - 2 &&
+                Math.min(nb.x1, s.xMax) - Math.max(nb.x0, s.xMin) > 14 &&
                 !isHeaderTitleOrSectionBanner(s.text)
             )
-            .sort((a, c) => a.yTop - c.yTop);
+            .sort((a, c) => a.yTop - c.yTop)
+            .filter((s) => {
+              if (!sawAnchorForThisBox && matchPdfQuestionStart(s.text) !== null) {
+                sawAnchorForThisBox = true;
+                return true;
+              }
+              // Không bao giờ nuốt dòng mở đầu câu tiếp theo hoặc lời giải ở rìa dưới hộp
+              if (sawAnchorForThisBox && isPdfStopAnchorSegment(s)) {
+                return false;
+              }
+              return true;
+            });
           for (const ms of matchedSegs) {
             textLines.push(ms.text);
           }

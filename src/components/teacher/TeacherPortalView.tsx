@@ -452,7 +452,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
     }
   };
 
-  // Xử lý tải file (Hỗ trợ PDF, Word .docx/.doc, Ảnh đề thi, TEX, TXT, LaTeX)
+  // Xử lý tải file (Hỗ trợ PDF, Word .docx/.doc, Ảnh đề thi, TEX, LTX, TXT, LaTeX)
   const handleProcessPdfFile = async (file: File) => {
     if (!file) return;
     const lowerName = file.name.toLowerCase();
@@ -462,35 +462,121 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
       file.type === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
     const isLegacyDoc = lowerName.endsWith('.doc') || file.type === 'application/msword';
     const isImage = file.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp)$/i.test(lowerName);
-    const isTexOrTxt = lowerName.endsWith('.tex') || lowerName.endsWith('.txt') || lowerName.endsWith('.latex') || file.type.startsWith('text/');
+    const isTexOrTxt =
+      /\.(tex|latex|ltx|txt)$/i.test(lowerName) ||
+      file.type.startsWith('text/') ||
+      file.type === 'application/x-tex' ||
+      file.type === 'application/x-latex';
 
     if (!isPdf && !isDocx && !isLegacyDoc && !isImage && !isTexOrTxt) {
-      setAiScanError('Vui lòng chọn tệp định dạng PDF (.pdf), Word (.docx, .doc), ảnh đề thi hoặc mã nguồn LaTeX (.tex, .txt)!');
+      setAiScanError('Vui lòng chọn tệp định dạng PDF (.pdf), Word (.docx, .doc), ảnh đề thi hoặc mã nguồn LaTeX (.tex, .ltx, .latex, .txt)!');
       return;
     }
 
     setAiScanError(null);
 
-    // Nếu là file mã nguồn LaTeX (.tex hoặc .txt) -> đọc dạng text, chuẩn hóa UTF-8 BOM và chuyển sang tab LaTeX
+    // Nếu là file mã nguồn LaTeX (.tex, .ltx, .latex, .txt) -> giải mã chuẩn Unicode, chuyển về tab LaTeX và tự động phân tích
     if (isTexOrTxt) {
-      const reader = new FileReader();
-      reader.onload = () => {
-        const rawText = (reader.result as string) || '';
-        const textContent = rawText.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').normalize('NFC');
-        const meta = extractExamMetadataFromHeader(textContent);
-        const cleanTitle = file.name.replace(/\.(tex|txt|latex)$/i, '').replace(/[-_]/g, ' ').trim();
+      try {
+        const buffer = await file.arrayBuffer();
+        const bytes = new Uint8Array(buffer);
+        let rawText = '';
 
+        if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
+          rawText = new TextDecoder('utf-16le').decode(bytes);
+        } else if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+          rawText = new TextDecoder('utf-16be').decode(bytes);
+        } else {
+          try {
+            rawText = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+          } catch {
+            try {
+              rawText = new TextDecoder('windows-1258').decode(bytes);
+            } catch {
+              rawText = new TextDecoder('utf-8').decode(bytes);
+            }
+          }
+        }
+
+        const textContent = rawText
+          .replace(/^\uFEFF/, '')
+          .replace(/\r\n/g, '\n')
+          .replace(/\r/g, '\n')
+          .normalize('NFC');
+
+        if (!textContent.trim()) {
+          setAiScanError(`Tệp "${file.name}" đang trống hoặc không đọc được nội dung văn bản.`);
+          return;
+        }
+
+        const meta = extractExamMetadataFromHeader(textContent);
+        const cleanTitle = file.name.replace(/\.(tex|txt|latex|ltx)$/i, '').replace(/[-_]/g, ' ').trim();
+        const resolvedTitle = meta.detectedTitle || (cleanTitle ? `Đề Thi: ${cleanTitle}` : 'Đề Thi LaTeX');
+        const resolvedGrade = (meta.detectedGrade || aiGrade) as 10 | 11 | 12;
+        const resolvedDuration = Math.max(1, Number(meta.detectedDuration || aiDuration) || 90);
+
+        setAiPdfFile(null);
         setAiLatexText(textContent);
-        setAiParsedExam(null);
         setAiScanError(null);
         setAiInputMethod('latex');
-        setAiExamTitle(meta.detectedTitle || `Đề Thi: ${cleanTitle}`);
+        setCreationMode('ai_pdf');
+        setAiExamTitle(resolvedTitle);
         if (meta.detectedGrade) setAiGrade(meta.detectedGrade);
         if (meta.detectedDuration) setAiDuration(meta.detectedDuration);
-        setPublishSuccessMessage(`Đã nạp thành công mã nguồn LaTeX từ tệp "${file.name}" (${textContent.length} ký tự)!`);
-        setTimeout(() => setPublishSuccessMessage(null), 4000);
-      };
-      reader.readAsText(file, 'UTF-8');
+
+        try {
+          const autoParsed = parseExamFromLatexOrText(textContent, resolvedGrade, resolvedDuration, resolvedTitle);
+          if (autoParsed && autoParsed.questions && autoParsed.questions.length > 0) {
+            const parsedQuestions: Question[] = autoParsed.questions;
+            setAiParsedExam({
+              id: `exam_ai_${Date.now()}`,
+              title: resolvedTitle || autoParsed.metadata?.title || 'Đề Thi LaTeX',
+              grade: (autoParsed.metadata?.grade || resolvedGrade) as 10 | 11 | 12,
+              year: autoParsed.metadata?.year || new Date().getFullYear(),
+              durationMinutes: autoParsed.metadata?.durationMinutes || resolvedDuration,
+              totalPoints:
+                autoParsed.metadata?.totalPoints ||
+                Number(parsedQuestions.reduce((sum, q) => sum + (q.points || 0), 0).toFixed(2)),
+              status: 'approved',
+              createdBy: manualCreatedBy || currentUserName || 'Giáo viên',
+              teacherId: currentUserId || undefined,
+              createdById: currentUserId || undefined,
+              createdByEmail: currentUserEmail || undefined,
+              createdAt: new Date().toISOString(),
+              questions: parsedQuestions,
+              maxAttempts: aiMaxAttempts > 0 ? aiMaxAttempts : undefined,
+              openTime: manualHasTimeWindow && manualOpenTime ? manualOpenTime : undefined,
+              closeTime: manualHasTimeWindow && manualCloseTime ? manualCloseTime : undefined,
+              distributionType: 'repository',
+              targetClassIds: undefined,
+              allowViewAnswersAfterSubmit: true,
+              scoreVisibility: aiScoreVisibility,
+              questionDisplayMode: aiQuestionDisplayMode,
+              enableScreenMonitoring: aiScreenMonitoring,
+              maxInfractions: aiMaxInfractions,
+            });
+            setAiScanSource('Bộ Giải Mã LaTeX Chuẩn Hóa');
+            setShowLatexQuickPreview(true);
+            setPublishSuccessMessage(
+              `Đã nạp tệp "${file.name}" và nhận diện ngay ${parsedQuestions.length} câu hỏi!`
+            );
+          } else {
+            setAiParsedExam(null);
+            setShowLatexQuickPreview(false);
+            setPublishSuccessMessage(
+              `Đã nạp mã nguồn "${file.name}" (${textContent.length} ký tự). Hãy bấm "Chuẩn Hóa LaTeX" hoặc kiểm tra cấu trúc câu hỏi!`
+            );
+          }
+        } catch {
+          setAiParsedExam(null);
+          setPublishSuccessMessage(
+            `Đã nạp thành công mã nguồn LaTeX từ tệp "${file.name}" (${textContent.length} ký tự)!`
+          );
+        }
+        setTimeout(() => setPublishSuccessMessage(null), 4500);
+      } catch (readErr: any) {
+        setAiScanError(readErr?.message || `Không thể đọc tệp "${file.name}". Vui lòng kiểm tra lại định dạng tệp.`);
+      }
       return;
     }
 
@@ -2363,7 +2449,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                     <input
                       ref={pdfExamInputRef}
                       type="file"
-                      accept=".pdf,.docx,.doc,.tex,.txt,.latex,text/plain,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/msword,image/*"
+                      accept=".pdf,.docx,.doc,.tex,.txt,.latex,.ltx,text/plain,text/x-tex,application/x-tex,application/x-latex,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/msword,image/*"
                       className="hidden"
                       onChange={(e) => {
                         if (e.target.files && e.target.files[0]) {
@@ -2439,7 +2525,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                     <input
                       ref={pdfExamInputRef}
                       type="file"
-                      accept=".pdf,.docx,.doc,.tex,.txt,.latex,text/plain,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/msword,image/*"
+                      accept=".pdf,.docx,.doc,.tex,.txt,.latex,.ltx,text/plain,text/x-tex,application/x-tex,application/x-latex,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/msword,image/*"
                       className="hidden"
                       onChange={(e) => {
                         if (e.target.files && e.target.files[0]) {
@@ -2459,7 +2545,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                 <input
                   ref={latexFileInputRef}
                   type="file"
-                  accept=".tex,.txt,.latex,text/plain,application/x-tex"
+                  accept=".tex,.txt,.latex,.ltx,text/plain,text/x-tex,application/x-tex,application/x-latex"
                   className="hidden"
                   onChange={(e) => {
                     if (e.target.files && e.target.files[0]) {

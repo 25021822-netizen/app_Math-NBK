@@ -238,12 +238,18 @@ function mapOutsideMathSegments(input: string, transformOutside: (plain: string)
 
   while (i < input.length) {
     if (input[i] === '%') {
-      flush();
-      const eol = input.indexOf('\n', i);
-      const endPos = eol === -1 ? input.length : eol;
-      out += input.slice(i, endPos);
-      i = endPos;
-      continue;
+      const isNumericPercent =
+        i > 0 &&
+        /\d/.test(input[i - 1]) &&
+        !/^%(?:\[|%|-|=|\\)/.test(input.slice(i));
+      if (!isNumericPercent) {
+        flush();
+        const eol = input.indexOf('\n', i);
+        const endPos = eol === -1 ? input.length : eol;
+        out += input.slice(i, endPos);
+        i = endPos;
+        continue;
+      }
     }
 
     if (input[i] === '\\') {
@@ -455,6 +461,66 @@ function convertUnicodeMathSymbolsToLatex(segment: string): string {
   return s;
 }
 
+const METADATA_SKIP_TEX_COMMANDS = new Set([
+  'documentclass',
+  'usepackage',
+  'section',
+  'subsection',
+  'subsubsection',
+  'shortans',
+  'dapso',
+  'includegraphics',
+  'pagestyle',
+  'thispagestyle',
+  'geometry',
+]);
+
+function consumeBalancedAnyBracket(
+  str: string,
+  start: number,
+  openCh: '{' | '[' | '(',
+  closeCandidates: string[]
+): { end: number; inner: string; closeCh: string } | null {
+  if (str[start] !== openCh) return null;
+  let depth = 1;
+  let i = start + 1;
+  while (i < str.length && depth > 0) {
+    const ch = str[i];
+    if (!isEscapedAt(str, i)) {
+      if (ch === '\n' || ch === '\r' || ch === '$') return null;
+      if (ch === '(' || ch === '[' || ch === '{') depth++;
+      else if (ch === ')' || ch === ']' || ch === '}') {
+        depth--;
+        if (depth === 0) {
+          if (closeCandidates.includes(ch)) {
+            return { end: i + 1, inner: str.slice(start + 1, i), closeCh: ch };
+          }
+          return null;
+        }
+      }
+    }
+    i++;
+  }
+  return null;
+}
+
+function isMathBracketContent(inner: string, requireMathSignal: boolean): boolean {
+  if (!inner.trim()) return false;
+  if (VIET_CHAR_RE.test(inner)) return false;
+  if (/^\s*(?:Đúng|Sai|True|False|A|B|C|D|a|b|c|d)\s*$/i.test(inner)) return false;
+  if (/^\s*\d[A-Z]\d[YHKVG]\d(?:-\d+)?\s*$/i.test(inner)) return false; // ex_test IDs like 2D1H1-2
+  const proseWords = inner
+    .replace(/\\[a-zA-Z]+/g, ' ')
+    .split(/[^a-zA-Z]+/)
+    .filter((w) => w.length >= 3 && !KNOWN_TEXT_MATH_WORDS.has(w.toLowerCase()) && !/^[A-Z]{2,4}$/.test(w));
+  if (proseWords.length > 0) return false;
+  if (!requireMathSignal) return true;
+  return (
+    /\\[a-zA-Z]+|[\^_=<>]|<=|>=|!=/.test(inner) ||
+    (/;/.test(inner) && /[0-9a-zA-Z\\]/.test(inner))
+  );
+}
+
 function scanMathExpressionEnd(str: string, start: number): number {
   let i = start;
   let lastEnd = start;
@@ -507,7 +573,7 @@ function scanMathExpressionEnd(str: string, start: number): number {
         lastEnd = i;
         justSawOpOrCmd =
           !hasArg ||
-          /^(?:sin|cos|tan|cot|tg|cotg|arcsin|arccos|arctan|arctg|log|ln|lg|exp|lim|int|sum|prod|dint|dlim|dsum|dprod|sqrt|triangle|angle)$/.test(
+          /^(?:sin|cos|tan|cot|tg|cotg|arcsin|arccos|arctan|arctg|log|ln|lg|exp|lim|int|sum|prod|dint|dlim|dsum|dprod|sqrt|triangle|angle|in|notin|subset|subseteq|cup|cap|to|rightarrow|leftarrow|Rightarrow|Leftrightarrow|implies|iff|le|leq|leqslant|ge|geq|geqslant|neq|approx|equiv|pm|mp|times|div|cdot|perp|parallel)$/.test(
             cmd
           );
         continue;
@@ -553,18 +619,12 @@ function scanMathExpressionEnd(str: string, start: number): number {
     }
 
     if (ch === '(' || ch === '[') {
-      const closeCh = ch === '(' ? ')' : ']';
-      const end = consumeBalanced(str, i, ch, closeCh);
-      if (end > i) {
-        const inner = str.slice(i + 1, end - 1);
-        const hasProse =
-          VIET_CHAR_RE.test(inner) ||
-          inner
-            .replace(/\\[a-zA-Z]+/g, ' ')
-            .split(/[^a-zA-Z]+/)
-            .some((w) => w.length >= 3 && !KNOWN_TEXT_MATH_WORDS.has(w.toLowerCase()) && !/^[A-Z]{2,4}$/.test(w));
-        if (!hasProse) {
-          i = end;
+      const grp = consumeBalancedAnyBracket(str, i, ch, [')', ']']);
+      if (grp && isMathBracketContent(grp.inner, false)) {
+        // Không ăn dấu ] nếu đây là câu văn kết thúc trích dẫn, trừ khi có dấu hiệu toán học rõ (;) hoặc \cmd
+        const isHalfOpen = (ch === '(' && grp.closeCh === ']') || (ch === '[' && grp.closeCh === ')');
+        if (!isHalfOpen || /[;\\]|infty/.test(grp.inner)) {
+          i = grp.end;
           lastEnd = i;
           lastCmd = '';
           justSawOpOrCmd = false;
@@ -641,6 +701,12 @@ function scanMathExpressionEnd(str: string, start: number): number {
       const rest = str.slice(next);
       const nextCmd = rest.match(/^\\([a-zA-Z]+)/);
       const nextOp = /^(?:<=|>=|!=|==|[=<>+\-*/^_\|])/.test(rest);
+      const nextParen =
+        (rest[0] === '(' || rest[0] === '[') &&
+        (() => {
+          const grp = consumeBalancedAnyBracket(rest, 0, rest[0] as '(' | '[', [')', ']']);
+          return Boolean(grp && isMathBracketContent(grp.inner, false));
+        })();
       const nextNum =
         /^\d+(?:[.,]\d+)?[a-zA-Z]?(?![a-zA-ZÀ-ỹ])/.test(rest) &&
         (justSawOpOrCmd || /^\d+(?:[.,]\d+)?[a-zA-Z]?\s*(?:<=|>=|!=|[=<>+\-*/^_\|\\])/.test(rest));
@@ -655,6 +721,7 @@ function scanMathExpressionEnd(str: string, start: number): number {
       if (
         (nextCmd && AUTO_WRAP_MATH_COMMANDS.has(nextCmd[1]) && !STRUCTURAL_TEX_COMMANDS.has(nextCmd[1])) ||
         nextOp ||
+        nextParen ||
         nextNum ||
         nextSingleVar ||
         nextFunc ||
@@ -672,9 +739,39 @@ function scanMathExpressionEnd(str: string, start: number): number {
   return lastEnd;
 }
 
+function pullPrefixFromBuffer(out: string): { trimmedOut: string; prefix: string } {
+  const prefixMatch = out.match(
+    /(?:^|(?<=[\s,;:(\[{]))((?:[a-zA-Z]'*(?:\([^()\n]{1,12}\))?|\d+(?:[.,]\d+)?)\s*(?:<=|>=|!=|[=<>+\-*/])?\s*)$/
+  );
+  if (!prefixMatch || !prefixMatch[1]) {
+    return { trimmedOut: out, prefix: '' };
+  }
+  const cand = prefixMatch[1];
+  const words = cand
+    .replace(/(<=|>=|!=|[=<>+\-*/])/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  const validPrefix =
+    !VIET_CHAR_RE.test(cand) &&
+    words.every(
+      (w) =>
+        /^\d+(?:[.,]\d+)?$/.test(w) ||
+        /^[a-zA-Z]'*(?:\([^()]{1,12}\))?$/.test(w) ||
+        KNOWN_TEXT_MATH_WORDS.has(w.toLowerCase())
+    );
+  if (!validPrefix) {
+    return { trimmedOut: out, prefix: '' };
+  }
+  return {
+    trimmedOut: out.slice(0, out.length - cand.length),
+    prefix: cand,
+  };
+}
+
 /**
- * Tự động bọc các biểu thức LaTeX đứng trần (vd: \frac{x+1}{2} = \sqrt{3}, x^{2} - 4 = 0) vào cặp $...$
- * bằng quét ngoặc nhọn cân bằng (không bao giờ cắt đứt $\frac${1}{2} và bỏ qua vùng đã có $...$).
+ * Tự động bọc các biểu thức LaTeX đứng trần (vd: \frac{x+1}{2} = \sqrt{3}, x^{2} - 4 = 0, y = 2x + 1, (-\infty; 1))
+ * vào cặp $...$ bằng quét cân bằng (không bao giờ cắt đứt $\frac${1}{2} và bỏ qua vùng đã có $...$).
  */
 function autoWrapNakedMathOutsideDelimiters(plain: string): string {
   if (!plain) return '';
@@ -691,15 +788,15 @@ function autoWrapNakedMathOutsideDelimiters(plain: string): string {
       continue;
     }
 
-    // Gặp lệnh cấu trúc LaTeX (\begin{ex}, \choice, \textbf{...}): không tự ý bọc $
+    // Gặp lệnh cấu trúc LaTeX (\begin{ex}, \choice, \section*, \shortans, ...): không tự ý bọc $
     if (plain[i] === '\\') {
-      const cmdM = plain.slice(i).match(/^\\([a-zA-Z]+)/);
+      const cmdM = plain.slice(i).match(/^\\([a-zA-Z]+)\*?/);
       if (cmdM) {
         const cmd = cmdM[1];
         if (cmd === 'begin' || cmd === 'end') {
           const envTag = plain.slice(i).match(/^\\(?:begin|end)\{[^}]+\}(?:\[[^\]]*\])?/);
           if (envTag) {
-            // Riêng \begin{cases}...\end{cases} bọc bằng $$...$$ nếu đứng trần
+            // Riêng \begin{cases}...\end{cases} bọc bằng $...$ nếu đứng trần
             if (cmd === 'begin' && /^\\begin\{(cases|pmatrix|bmatrix|matrix|aligned)\}/.test(envTag[0])) {
               const envName = envTag[0].match(/\{([^}]+)\}/)?.[1];
               const endTag = `\\end{${envName}}`;
@@ -716,6 +813,31 @@ function autoWrapNakedMathOutsideDelimiters(plain: string): string {
             continue;
           }
         }
+        if (METADATA_SKIP_TEX_COMMANDS.has(cmd)) {
+          let k = i + cmdM[0].length;
+          while (k < plain.length) {
+            let ks = k;
+            while (ks < plain.length && (plain[ks] === ' ' || plain[ks] === '\t')) ks++;
+            if (plain[ks] === '[') {
+              const n = consumeBalanced(plain, ks, '[', ']');
+              if (n > ks) {
+                k = n;
+                continue;
+              }
+            }
+            if (plain[ks] === '{') {
+              const n = consumeBalanced(plain, ks, '{', '}');
+              if (n > ks) {
+                k = n;
+                continue;
+              }
+            }
+            break;
+          }
+          out += plain.slice(i, k);
+          i = k;
+          continue;
+        }
         if (STRUCTURAL_TEX_COMMANDS.has(cmd)) {
           out += cmdM[0];
           i += cmdM[0].length;
@@ -724,33 +846,9 @@ function autoWrapNakedMathOutsideDelimiters(plain: string): string {
         if (AUTO_WRAP_MATH_COMMANDS.has(cmd)) {
           const end = scanMathExpressionEnd(plain, i);
           if (end > i) {
-            // Kiểm tra tiền tố ngắn ngay cuối `out` (vd: "y = " hoặc "x ")
-            const prefixMatch = out.match(
-              /(?:^|(?<=[\s,;:(\[]))((?:[a-zA-Z]'*(?:\([^()\n]{1,12}\))?|\d+(?:[.,]\d+)?)\s*(?:<=|>=|!=|[=<>+\-*/])?\s*)$/
-            );
-            let prefix = '';
-            if (prefixMatch && prefixMatch[1]) {
-              const cand = prefixMatch[1];
-              const words = cand
-                .replace(/(<=|>=|!=|[=<>+\-*/])/g, ' ')
-                .trim()
-                .split(/\s+/)
-                .filter(Boolean);
-              const validPrefix =
-                !VIET_CHAR_RE.test(cand) &&
-                words.every(
-                  (w) =>
-                    /^\d+(?:[.,]\d+)?$/.test(w) ||
-                    /^[a-zA-Z]'*(?:\([^()]{1,12}\))?$/.test(w) ||
-                    KNOWN_TEXT_MATH_WORDS.has(w.toLowerCase())
-                );
-              if (validPrefix) {
-                prefix = cand;
-                out = out.slice(0, out.length - cand.length);
-              }
-            }
-
-            const expr = (prefix + plain.slice(i, end)).trim();
+            const { trimmedOut, prefix } = pullPrefixFromBuffer(out);
+            out = trimmedOut;
+            const expr = (prefix + plain.slice(i, end)).replace(/[ \t]{2,}/g, ' ').trim();
             out += `$${expr}$`;
             i = end;
             continue;
@@ -759,9 +857,9 @@ function autoWrapNakedMathOutsideDelimiters(plain: string): string {
       }
     }
 
-    // Trigger số mũ / chỉ số dưới đứng trần: x^{2}, x^2, a_n
+    // Trigger 2: Số mũ / chỉ số dưới đứng trần: x^{2}, x^2, a_n
     if (plain[i] === '^' || plain[i] === '_') {
-      const baseM = out.match(/(?:^|(?<=[\s,;:(\[+\-*/=]))([a-zA-Z0-9\)\]]+)$/);
+      const baseM = out.match(/(?:^|(?<=[\s,;:(\[{+\-*/=]))([a-zA-Z0-9\)\]]+)$/);
       const validAfter = /^\s*(?:\{[^{}\n]+\}|\\[a-zA-Z]+|[+-]?[a-zA-Z0-9]+)/.test(plain.slice(i + 1));
       if (baseM && validAfter && !VIET_CHAR_RE.test(baseM[1])) {
         const base = baseM[1];
@@ -770,15 +868,50 @@ function autoWrapNakedMathOutsideDelimiters(plain: string): string {
           const end = scanMathExpressionEnd(plain, i);
           if (end > i) {
             out = out.slice(0, out.length - base.length);
-            const prefixMatch = out.match(
-              /(?:^|(?<=[\s,;:(\[]))((?:[a-zA-Z]'*(?:\([^()\n]{1,12}\))?|\d+(?:[.,]\d+)?)\s*(?:<=|>=|!=|[=<>+\-*/])\s*)$/
-            );
-            let prefix = '';
-            if (prefixMatch && prefixMatch[1] && !VIET_CHAR_RE.test(prefixMatch[1])) {
-              prefix = prefixMatch[1];
-              out = out.slice(0, out.length - prefix.length);
-            }
-            const expr = (prefix + base + plain.slice(i, end)).trim();
+            const { trimmedOut, prefix } = pullPrefixFromBuffer(out);
+            out = trimmedOut;
+            const expr = (prefix + base + plain.slice(i, end)).replace(/[ \t]{2,}/g, ' ').trim();
+            out += `$${expr}$`;
+            i = end;
+            continue;
+          }
+        }
+      }
+    }
+
+    // Trigger 3: Khoảng/đoạn/tọa độ toán học đứng trần (vd: (-\infty; 1), [0; +\infty), (1; 3], I(2; -1; 3))
+    if (plain[i] === '(' || plain[i] === '[') {
+      const grp = consumeBalancedAnyBracket(plain, i, plain[i] as '(' | '[', [')', ']']);
+      if (grp && isMathBracketContent(grp.inner, true)) {
+        const isBracketEnd = plain[i] === '[' && grp.closeCh === ']';
+        // Không nhầm trích dẫn đề bài đầu \begin{ex}[Chuyên Lam Sơn] hoặc nhãn [A]
+        if (!isBracketEnd || /[;\\^_]/.test(grp.inner)) {
+          const end = Math.max(grp.end, scanMathExpressionEnd(plain, i));
+          const { trimmedOut, prefix } = pullPrefixFromBuffer(out);
+          out = trimmedOut;
+          const expr = (prefix + plain.slice(i, end)).replace(/[ \t]{2,}/g, ' ').trim();
+          out += `$${expr}$`;
+          i = end;
+          continue;
+        }
+      }
+    }
+
+    // Trigger 4: Phương trình / bất đẳng thức / biểu thức hàm đại số đứng trần không có '\' hay '^' (vd: y = 2x + 1, f'(x) > 0, x <= 3, m = 2)
+    if (
+      (i === 0 || /[\s,;:(\[{]/.test(plain[i - 1])) &&
+      /[a-zA-Z0-9]/.test(plain[i])
+    ) {
+      const relEqM = plain
+        .slice(i)
+        .match(
+          /^((?:(?:sin|cos|tan|cot|tg|cotg|log|ln|lg|exp|lim)\s*(?:\([^()\n]{1,24}\))?|[a-zA-Z]'*(?:\([^()\n]{1,18}\))?|[+-]?\d+(?:[.,]\d+)?[a-zA-Z]?)(?:\s*[+\-*/]\s*(?:(?:sin|cos|tan|cot|tg|cotg|log|ln|lg|exp)\s*(?:\([^()\n]{1,24}\))?|[a-zA-Z]'*(?:\([^()\n]{1,18}\))?|\d+(?:[.,]\d+)?[a-zA-Z]?))*)\s*(<=|>=|!=|==|[=<>])\s*([+-]?(?:\d|[a-zA-Z(\[\\]))/
+        );
+      if (relEqM && !VIET_CHAR_RE.test(relEqM[0])) {
+        const end = scanMathExpressionEnd(plain, i);
+        if (end > i + relEqM[1].length) {
+          const expr = plain.slice(i, end).replace(/[ \t]{2,}/g, ' ').trim();
+          if (!VIET_CHAR_RE.test(expr)) {
             out += `$${expr}$`;
             i = end;
             continue;
@@ -961,7 +1094,7 @@ export function convertOcrToStandardLatex(text: string): string {
 /**
  * Chuẩn hóa nhanh mã nguồn LaTeX của đề thi (dùng trong ô nhập LaTeX của giáo viên):
  * Giữ nguyên cấu trúc \begin{ex}, \choice, \choiceTF, \shortans, \loigiai, \section* và $...$,
- * đồng thời sửa các ký hiệu Unicode (≤, ≥, ℝ, x², √...) và tự bọc các công thức LaTeX quên dấu $.
+ * đồng thời sửa các ký hiệu Unicode (≤, ≥, ℝ, x², √...), toán tử ASCII (<=, >=, !=, =>, <=>, ->) và tự bọc các công thức đứng trần.
  */
 export function normalizeLatexExamSource(rawSource: string): string {
   if (!rawSource) return '';
@@ -977,6 +1110,14 @@ export function normalizeLatexExamSource(rawSource: string): string {
 
   return mapOutsideMathSegments(baseCleaned, (plain) => {
     let s = convertUnicodeMathSymbolsToLatex(plain);
+    // Chuẩn hóa an toàn các toán tử ASCII sang LaTeX chuẩn trước khi tự bọc $...$
+    s = s
+      .replace(/\s*<=\s*/g, ' \\le ')
+      .replace(/\s*>=\s*/g, ' \\ge ')
+      .replace(/\s*!=\s*/g, ' \\neq ')
+      .replace(/\s*<=>\s*/g, ' \\iff ')
+      .replace(/\s*=>\s*/g, ' \\implies ')
+      .replace(/\s*(?:-->|->)\s*/g, ' \\to ');
     s = autoWrapNakedMathOutsideDelimiters(s);
     return s;
   }).trim();
