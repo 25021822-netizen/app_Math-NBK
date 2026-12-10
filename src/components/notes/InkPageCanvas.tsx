@@ -1340,10 +1340,10 @@ const InkPageCanvasInner: React.FC<InkPageCanvasProps> = ({
     <div ref={pageContainerRef} data-page-index={pageIndex} className="flex flex-col items-center shrink-0">
       {/* Subtle Page Separator + Insert / Delete Page Actions */}
       {(pageIndex > 0 || totalPages > 1) && (
-        <div className="w-full flex items-center justify-center py-3 select-none">
-          <div className="flex items-center gap-2 text-[11px] font-semibold text-slate-400 flex-wrap justify-center">
-            <span className="h-px w-10 sm:w-16 bg-slate-300/80" />
-            <span className="tabular-nums">
+        <div className="w-full flex items-center justify-center py-3.5 select-none">
+          <div className="flex items-center gap-2 text-[11px] font-semibold text-slate-500 flex-wrap justify-center">
+            <span className="h-px w-10 sm:w-20 bg-slate-300/75" />
+            <span className="tabular-nums tracking-wide text-slate-500">
               Trang {pageIndex + 1} / {totalPages}
             </span>
             {pageIndex > 0 && onInsertPageBefore && (
@@ -1351,10 +1351,10 @@ const InkPageCanvasInner: React.FC<InkPageCanvasProps> = ({
                 type="button"
                 onClick={() => onInsertPageBefore(pageIndex)}
                 title={`Thêm trang mới vào giữa Trang ${pageIndex} và Trang ${pageIndex + 1}`}
-                className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-blue-50 hover:border-blue-300 hover:text-blue-700 text-slate-600 text-[11px] font-semibold shadow-2xs flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
+                className="h-6 px-2 rounded-lg border border-slate-200/90 bg-white/90 hover:bg-blue-50 hover:border-blue-300 hover:text-blue-700 text-slate-600 text-[11px] font-semibold shadow-2xs flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
               >
-                <Plus size={12} className="text-blue-600" />
-                <span>Thêm trang</span>
+                <Plus size={11} className="text-blue-600" />
+                <span>Chèn trang</span>
               </button>
             )}
             {totalPages > 1 && onDeletePage && (
@@ -1369,9 +1369,9 @@ const InkPageCanvasInner: React.FC<InkPageCanvasProps> = ({
                     }
                   }}
                   title={`Xóa Trang ${pageIndex + 1}`}
-                  className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-rose-50 hover:border-rose-300 hover:text-rose-600 text-slate-500 text-[11px] font-semibold shadow-2xs flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
+                  className="h-6 px-2 rounded-lg border border-slate-200/90 bg-white/90 hover:bg-rose-50 hover:border-rose-300 hover:text-rose-600 text-slate-500 text-[11px] font-semibold shadow-2xs flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
                 >
-                  <Trash2 size={12} />
+                  <Trash2 size={11} />
                   <span>Xóa trang</span>
                 </button>
               ) : (
@@ -1396,15 +1396,15 @@ const InkPageCanvasInner: React.FC<InkPageCanvasProps> = ({
                 </div>
               )
             )}
-            <span className="h-px w-10 sm:w-16 bg-slate-300/80" />
+            <span className="h-px w-10 sm:w-20 bg-slate-300/75" />
           </div>
         </div>
       )}
 
       <div
-        className={`relative shadow-sm shrink-0 border transition-shadow ${
+        className={`relative shrink-0 rounded-[3px] border transition-shadow duration-150 shadow-[0_6px_24px_-4px_rgba(15,23,42,0.1),0_1px_4px_rgba(15,23,42,0.05)] ${
           isActive && totalPages > 1
-            ? 'border-blue-300/80'
+            ? 'border-blue-400/75 ring-2 ring-blue-500/15'
             : 'border-slate-300/70'
         }`}
         style={{
@@ -1415,7 +1415,7 @@ const InkPageCanvasInner: React.FC<InkPageCanvasProps> = ({
         {/* Layer 1: Static Paper + Committed Strokes/Images */}
         <canvas
           ref={baseCanvasRef}
-          className="absolute inset-0 block pointer-events-none"
+          className="absolute inset-0 block pointer-events-none rounded-[2px]"
           style={{ width: scaledW, height: scaledH }}
         />
 
@@ -1453,7 +1453,7 @@ const InkPageCanvasInner: React.FC<InkPageCanvasProps> = ({
               });
             }
           }}
-          className={`absolute inset-0 block ${canvasCursorClass}`}
+          className={`absolute inset-0 block rounded-[2px] ${canvasCursorClass}`}
           style={{
             width: scaledW,
             height: scaledH,
@@ -1471,7 +1471,7 @@ const InkPageCanvasInner: React.FC<InkPageCanvasProps> = ({
               right: `${(76.5 / PAGE_WIDTH) * 100}%`,
               top: 0,
               height: `${(132 / pageHeight) * 100}%`,
-              border: `1.5px dashed ${isDarkPaper ? 'rgba(148, 163, 184, 0.45)' : 'rgba(100, 116, 139, 0.55)'}`,
+              border: `1.5px dashed ${isDarkPaper ? 'rgba(148, 163, 184, 0.4)' : 'rgba(100, 116, 139, 0.45)'}`,
               borderTop: 'none',
             }}
           >
@@ -1508,7 +1508,7 @@ const InkPageCanvasInner: React.FC<InkPageCanvasProps> = ({
                   }}
                   title="Nhấn để nhập tiêu đề trang"
                   className={`pointer-events-auto self-start text-[10px] font-bold tracking-wider uppercase cursor-pointer hover:underline ${
-                    isDarkPaper ? 'text-sky-300/80' : 'text-sky-600/80'
+                    isDarkPaper ? 'text-sky-300/80' : 'text-sky-600/85'
                   }`}
                 >
                   TITLE
@@ -1535,19 +1535,19 @@ const InkPageCanvasInner: React.FC<InkPageCanvasProps> = ({
         {/* Inline Text Editor Overlay */}
         {editingText && (
           <div
-            className="absolute z-30 bg-white border border-blue-500 rounded-xl shadow-xl p-2.5 space-y-2 w-72 sm:w-80"
+            className="absolute z-30 bg-white/98 backdrop-blur-md border border-slate-200 ring-1 ring-blue-500/25 rounded-2xl shadow-2xl p-3 space-y-2.5 w-72 sm:w-84"
             style={{
               left: Math.max(
                 8,
                 Math.min(
-                  Math.max(8, scaledW - 324),
+                  Math.max(8, scaledW - 340),
                   Math.round(editingText.x * zoom)
                 )
               ),
               top: Math.max(
                 8,
                 Math.min(
-                  Math.max(8, scaledH - 190),
+                  Math.max(8, scaledH - 205),
                   Math.round(editingText.y * zoom)
                 )
               ),
@@ -1570,7 +1570,7 @@ const InkPageCanvasInner: React.FC<InkPageCanvasProps> = ({
               placeholder="Nhập văn bản hoặc công thức..."
               rows={3}
               autoFocus
-              className="w-full p-2 rounded-lg border border-slate-200 text-sm font-semibold text-slate-900 focus:outline-none focus:border-blue-500 resize-y"
+              className="w-full p-2.5 rounded-xl border border-slate-200 bg-slate-50/70 focus:bg-white text-sm font-semibold text-slate-900 focus:outline-none focus:border-blue-500 resize-y"
             />
             <div className="flex flex-wrap gap-1 max-h-16 overflow-y-auto">
               {MATH_QUICK_SYMBOLS.map((sym) => (
@@ -1582,13 +1582,13 @@ const InkPageCanvasInner: React.FC<InkPageCanvasProps> = ({
                       prev ? { ...prev, text: prev.text + sym } : null
                     )
                   }
-                  className="w-6 h-6 rounded bg-slate-100 hover:bg-blue-100 text-slate-800 text-xs font-semibold flex items-center justify-center cursor-pointer"
+                  className="w-6 h-6 rounded-md bg-slate-100 hover:bg-blue-50 hover:text-blue-700 text-slate-800 text-xs font-semibold flex items-center justify-center transition-colors cursor-pointer"
                 >
                   {sym}
                 </button>
               ))}
             </div>
-            <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-100">
+            <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-100">
               <div className="flex items-center gap-1">
                 {[18, 24, 32, 42].map((fs) => (
                   <button
@@ -1597,7 +1597,7 @@ const InkPageCanvasInner: React.FC<InkPageCanvasProps> = ({
                     onClick={() =>
                       setEditingText((prev) => (prev ? { ...prev, fontSize: fs } : null))
                     }
-                    className={`px-1.5 py-0.5 rounded text-[11px] font-semibold tabular-nums cursor-pointer ${
+                    className={`px-2 py-0.5 rounded-md text-[11px] font-semibold tabular-nums cursor-pointer transition-colors ${
                       editingText.fontSize === fs
                         ? 'bg-blue-600 text-white'
                         : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
@@ -1611,14 +1611,14 @@ const InkPageCanvasInner: React.FC<InkPageCanvasProps> = ({
                 <button
                   type="button"
                   onClick={() => setEditingText(null)}
-                  className="px-2.5 py-1 rounded-md text-xs font-semibold text-slate-600 hover:bg-slate-100 cursor-pointer"
+                  className="px-2.5 py-1 rounded-lg text-xs font-semibold text-slate-600 hover:bg-slate-100 cursor-pointer"
                 >
                   Hủy
                 </button>
                 <button
                   type="button"
                   onClick={handleCommitText}
-                  className="px-3 py-1 rounded-md bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 cursor-pointer"
+                  className="px-3 py-1 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 cursor-pointer"
                 >
                   Chèn
                 </button>

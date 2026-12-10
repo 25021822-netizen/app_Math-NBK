@@ -355,6 +355,73 @@ export const GradebookPdfReportModal: React.FC<GradebookPdfReportModalProps> = (
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
+  // Chuyển đổi mọi màu hiện đại (oklch, oklab, color-mix, color(...)) sang rgba chuẩn để html2canvas không lỗi
+  const sanitizeModernColorValue = (
+    rawValue: string,
+    ctx: CanvasRenderingContext2D | null,
+    cache: Map<string, string>
+  ): string => {
+    const trimmed = rawValue.trim();
+    if (!trimmed || trimmed === 'none' || trimmed === 'transparent') return trimmed;
+    if (!/(oklch|oklab|lch|lab|color-mix|color\()/i.test(trimmed)) return trimmed;
+    const cached = cache.get(trimmed);
+    if (cached) return cached;
+
+    if (ctx) {
+      try {
+        ctx.clearRect(0, 0, 1, 1);
+        ctx.fillStyle = 'rgba(0,0,0,0)';
+        ctx.fillStyle = trimmed;
+        ctx.fillRect(0, 0, 1, 1);
+        const data = ctx.getImageData(0, 0, 1, 1).data;
+        const alpha = Number((data[3] / 255).toFixed(3));
+        const resolved =
+          alpha === 0
+            ? 'transparent'
+            : alpha === 1
+            ? `rgb(${data[0]}, ${data[1]}, ${data[2]})`
+            : `rgba(${data[0]}, ${data[1]}, ${data[2]}, ${alpha})`;
+        cache.set(trimmed, resolved);
+        return resolved;
+      } catch {}
+    }
+    return '#0f172a';
+  };
+
+  // Xử lý chuỗi CSS có chứa hàm màu lồng ngoặc (vd: color-mix(in oklab, ...)) cho stylesheet bản sao
+  const stripModernColorFunctionsFromCss = (cssText: string): string => {
+    if (!/(oklch|oklab|lch|lab|color-mix|color\()/i.test(cssText)) return cssText;
+    const fnRegex = /(oklch|oklab|lch|lab|color-mix|color)\s*\(/gi;
+    let result = '';
+    let lastIdx = 0;
+    let match: RegExpExecArray | null;
+
+    while ((match = fnRegex.exec(cssText)) !== null) {
+      result += cssText.slice(lastIdx, match.index);
+      let depth = 1;
+      let i = fnRegex.lastIndex;
+      while (i < cssText.length && depth > 0) {
+        if (cssText[i] === '(') depth++;
+        else if (cssText[i] === ')') depth--;
+        i++;
+      }
+      result += '#0f172a';
+      lastIdx = i;
+      fnRegex.lastIndex = i;
+    }
+    result += cssText.slice(lastIdx);
+    return result;
+  };
+
+  const sanitizeFilenamePart = (raw: string, fallback: string): string => {
+    const cleaned = (raw || '')
+      .trim()
+      .replace(/[\\/:*?"<>|]+/g, '_')
+      .replace(/\s+/g, '_')
+      .replace(/^_+|_+$/g, '');
+    return cleaned || fallback;
+  };
+
   // =========================================================================
   // 1. XUẤT FILE PDF (.pdf)
   // =========================================================================
@@ -369,17 +436,136 @@ export const GradebookPdfReportModal: React.FC<GradebookPdfReportModalProps> = (
 
     try {
       setIsExporting(true);
+      setExportError(null);
+
+      // Chuẩn hóa tên file & thuộc tính chiều giấy
+      const isLandscape = orientation === 'landscape';
+      const targetCaptureWidth = isLandscape ? 1120 : 794;
+      const captureScale = 2;
+
+      // Chụp ảnh màu chuẩn qua Canvas 2D trước khi html2canvas phân tích DOM
+      const colorCanvas = document.createElement('canvas');
+      colorCanvas.width = 1;
+      colorCanvas.height = 1;
+      const colorCtx = colorCanvas.getContext('2d', { willReadFrequently: true });
+      const colorCache = new Map<string, string>();
+
+      const origNodes: HTMLElement[] = [
+        reportElement,
+        ...Array.from(reportElement.querySelectorAll<HTMLElement>('*')),
+      ];
+
+      const colorProps: Array<
+        [
+          keyof CSSStyleDeclaration,
+          'color' | 'backgroundColor' | 'borderTopColor' | 'borderRightColor' | 'borderBottomColor' | 'borderLeftColor' | 'outlineColor' | 'textDecorationColor'
+        ]
+      > = [
+        ['color', 'color'],
+        ['backgroundColor', 'backgroundColor'],
+        ['borderTopColor', 'borderTopColor'],
+        ['borderRightColor', 'borderRightColor'],
+        ['borderBottomColor', 'borderBottomColor'],
+        ['borderLeftColor', 'borderLeftColor'],
+        ['outlineColor', 'outlineColor'],
+        ['textDecorationColor', 'textDecorationColor'],
+      ];
+
+      const computedSnapshots = origNodes.map((node) => {
+        const cs = window.getComputedStyle(node);
+        const snap: Record<string, string> = {};
+        for (const [, cssProp] of colorProps) {
+          const val = cs[cssProp];
+          if (typeof val === 'string' && val) {
+            snap[cssProp] = sanitizeModernColorValue(val, colorCtx, colorCache);
+          }
+        }
+        if (cs.boxShadow && /(oklch|oklab|lch|lab|color-mix|color\()/i.test(cs.boxShadow)) {
+          snap.boxShadow = 'none';
+        }
+        if (cs.backgroundImage && /(oklch|oklab|lch|lab|color-mix|color\()/i.test(cs.backgroundImage)) {
+          snap.backgroundImage = 'none';
+        }
+        return snap;
+      });
+
+      const blockBoundsPx: Array<{ top: number; bottom: number }> = [];
 
       const canvas = await html2canvas(reportElement, {
-        scale: 2,
+        scale: captureScale,
         useCORS: true,
         logging: false,
         backgroundColor: '#ffffff',
-        windowWidth: orientation === 'landscape' ? 1200 : 850,
+        windowWidth: targetCaptureWidth + 80,
+        onclone: (clonedDoc, clonedEl) => {
+          // Làm sạch CSS trong tài liệu nhân bản để tránh html2canvas vấp oklch() của Tailwind v4
+          clonedDoc.querySelectorAll('style').forEach((st) => {
+            if (st.textContent) {
+              st.textContent = stripModernColorFunctionsFromCss(st.textContent);
+            }
+          });
+          clonedDoc.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]').forEach((lnk) => {
+            try {
+              const sheet = Array.from(document.styleSheets).find((s) => s.href === lnk.href);
+              if (sheet && sheet.cssRules) {
+                const rawCss = Array.from(sheet.cssRules)
+                  .map((r) => r.cssText)
+                  .join('\n');
+                const safeStyle = clonedDoc.createElement('style');
+                safeStyle.textContent = stripModernColorFunctionsFromCss(rawCss);
+                lnk.parentNode?.insertBefore(safeStyle, lnk);
+                lnk.disabled = true;
+              }
+            } catch {
+              // Bỏ qua stylesheet khác nguồn (CORS) vì màu đã được inline bên dưới
+            }
+          });
+
+          // Gắn màu RGBA đã giải sẵn cho từng phần tử trong bản sao
+          const clonedNodes: HTMLElement[] = [
+            clonedEl,
+            ...Array.from(clonedEl.querySelectorAll<HTMLElement>('*')),
+          ];
+          const len = Math.min(clonedNodes.length, computedSnapshots.length);
+          for (let i = 0; i < len; i++) {
+            const target = clonedNodes[i];
+            const snap = computedSnapshots[i];
+            for (const [prop, val] of Object.entries(snap)) {
+              try {
+                target.style.setProperty(
+                  prop.replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`),
+                  val,
+                  'important'
+                );
+              } catch {}
+            }
+          }
+
+          // Định hình lại khung giấy A4 thuần túy (không viền bóng mờ, không bị co ép chiều ngang)
+          clonedEl.style.width = `${targetCaptureWidth}px`;
+          clonedEl.style.maxWidth = `${targetCaptureWidth}px`;
+          clonedEl.style.minHeight = 'auto';
+          clonedEl.style.margin = '0';
+          clonedEl.style.border = 'none';
+          clonedEl.style.boxShadow = 'none';
+          clonedEl.style.borderRadius = '0';
+          clonedEl.style.padding = '28px 34px';
+          clonedEl.style.backgroundColor = '#ffffff';
+
+          // Đo vị trí các hàng bảng & khối nội dung để cắt trang thông minh không xé đôi chữ
+          const rootRect = clonedEl.getBoundingClientRect();
+          const avoidEls = clonedEl.querySelectorAll<HTMLElement>('tr, [data-pdf-block="true"]');
+          avoidEls.forEach((el) => {
+            const r = el.getBoundingClientRect();
+            const top = (r.top - rootRect.top) * captureScale;
+            const bottom = (r.bottom - rootRect.top) * captureScale;
+            if (bottom > top + 4) {
+              blockBoundsPx.push({ top, bottom });
+            }
+          });
+        },
       });
 
-      const imgData = canvas.toDataURL('image/png');
-      const isLandscape = orientation === 'landscape';
       const pdf = new jsPDF({
         orientation: isLandscape ? 'landscape' : 'portrait',
         unit: 'mm',
@@ -388,36 +574,99 @@ export const GradebookPdfReportModal: React.FC<GradebookPdfReportModalProps> = (
 
       const pageWidth = isLandscape ? 297 : 210;
       const pageHeight = isLandscape ? 210 : 297;
-      const imgWidth = pageWidth;
-      const imgHeight = (canvas.height * imgWidth) / canvas.width;
+      const marginX = 8;
+      const marginY = 8;
+      const footerReserve = 5;
+      const contentW = pageWidth - marginX * 2;
+      const contentH = pageHeight - marginY * 2 - footerReserve;
 
-      let heightLeft = imgHeight;
-      let position = 0;
+      const maxSlicePx = Math.max(120, Math.floor((contentH / contentW) * canvas.width));
+      const slices: Array<{ startY: number; endY: number }> = [];
 
-      // Trang 1
-      pdf.addImage(imgData, 'PNG', 0, position, imgWidth, imgHeight, undefined, 'FAST');
-      heightLeft -= pageHeight;
+      let cursorY = 0;
+      while (cursorY < canvas.height - 10) {
+        const idealEnd = cursorY + maxSlicePx;
+        if (idealEnd >= canvas.height) {
+          slices.push({ startY: cursorY, endY: canvas.height });
+          break;
+        }
 
-      // Các trang sau
-      while (heightLeft > 0) {
-        position = heightLeft - imgHeight;
-        pdf.addPage();
-        pdf.addImage(imgData, 'PNG', 0, position, imgWidth, imgHeight, undefined, 'FAST');
-        heightLeft -= pageHeight;
+        let cutY = idealEnd;
+        const minAcceptCut = cursorY + Math.floor(maxSlicePx * 0.42);
+        for (const blk of blockBoundsPx) {
+          const blkHeight = blk.bottom - blk.top;
+          if (
+            blk.top < idealEnd &&
+            blk.bottom > idealEnd &&
+            blkHeight < maxSlicePx * 0.72
+          ) {
+            const candidate = Math.floor(blk.top) - 2;
+            if (candidate >= minAcceptCut && candidate < cutY) {
+              cutY = candidate;
+            }
+          }
+        }
+
+        if (cutY <= cursorY + 20) {
+          cutY = idealEnd;
+        }
+        slices.push({ startY: cursorY, endY: cutY });
+        cursorY = cutY;
       }
+
+      const sliceCanvas = document.createElement('canvas');
+      sliceCanvas.width = canvas.width;
+      const sliceCtx = sliceCanvas.getContext('2d');
+
+      const totalPages = Math.max(1, slices.length);
+      slices.forEach((slice, pageIdx) => {
+        const slicePxH = Math.max(1, slice.endY - slice.startY);
+        sliceCanvas.height = slicePxH;
+        if (sliceCtx) {
+          sliceCtx.fillStyle = '#ffffff';
+          sliceCtx.fillRect(0, 0, sliceCanvas.width, slicePxH);
+          sliceCtx.drawImage(
+            canvas,
+            0,
+            slice.startY,
+            canvas.width,
+            slicePxH,
+            0,
+            0,
+            canvas.width,
+            slicePxH
+          );
+        }
+
+        const pageImgData = sliceCanvas.toDataURL('image/jpeg', 0.94);
+        const sliceMmH = (slicePxH * contentW) / canvas.width;
+
+        if (pageIdx > 0) {
+          pdf.addPage();
+        }
+        pdf.addImage(pageImgData, 'JPEG', marginX, marginY, contentW, sliceMmH, undefined, 'FAST');
+
+        // Chân trang số trang gọn gàng
+        pdf.setFont('helvetica', 'normal');
+        pdf.setFontSize(8.5);
+        pdf.setTextColor(100, 116, 139);
+        pdf.text(`Trang ${pageIdx + 1} / ${totalPages}`, pageWidth - marginX, pageHeight - 4.5, {
+          align: 'right',
+        });
+      });
 
       const fileSafeName =
         reportType === 'class_summary'
-          ? `Bao_Cao_Diem_${classNameDisplay.replace(/\s+/g, '_')}_${new Date().toISOString().slice(0, 10)}.pdf`
-          : `Phieu_Diem_${selectedIndividualSub?.studentName?.replace(/\s+/g, '_') || 'Hoc_Sinh'}.pdf`;
+          ? `Bao_Cao_Diem_${sanitizeFilenamePart(classNameDisplay, 'Lop')}_${new Date().toISOString().slice(0, 10)}.pdf`
+          : `Phieu_Diem_${sanitizeFilenamePart(selectedIndividualSub?.studentName || '', 'Hoc_Sinh')}.pdf`;
 
       pdf.save(fileSafeName);
-      setExportMessage('Đã tải xuống file PDF thành công!');
+      setExportMessage(`Đã lưu phiếu điểm PDF (${totalPages} trang) thành công!`);
       setTimeout(() => setExportMessage(null), 3500);
     } catch (error) {
       console.error('Lỗi xuất PDF:', error);
-      setExportError('Có lỗi xảy ra khi tạo file PDF. Vui lòng thử lại!');
-      setTimeout(() => setExportError(null), 4000);
+      setExportError('Có lỗi xảy ra khi tạo file PDF. Vui lòng thử lại hoặc dùng nút In / Bản In A4!');
+      setTimeout(() => setExportError(null), 4500);
     } finally {
       setIsExporting(false);
     }
@@ -1317,15 +1566,24 @@ export const GradebookPdfReportModal: React.FC<GradebookPdfReportModalProps> = (
             <style>
               @page {
                 size: ${orientation === 'landscape' ? 'A4 landscape' : 'A4 portrait'};
-                margin: 12mm;
+                margin: 10mm;
               }
               body {
                 font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
                 color: #0f172a;
                 background: #ffffff;
-                padding: 16px;
+                margin: 0;
+                padding: 8px;
                 -webkit-print-color-adjust: exact;
                 print-color-adjust: exact;
+              }
+              tr, [data-pdf-block="true"] {
+                break-inside: avoid;
+                page-break-inside: avoid;
+              }
+              table {
+                width: 100%;
+                border-collapse: collapse;
               }
             </style>
           </head>
@@ -1700,17 +1958,17 @@ export const GradebookPdfReportModal: React.FC<GradebookPdfReportModalProps> = (
         {/* ========================================================= */}
         {/* REPORT PREVIEW CANVAS AREA (A4 CONTAINER)                 */}
         {/* ========================================================= */}
-        <div className="flex-1 overflow-y-auto p-4 sm:p-6 bg-slate-200/70 flex justify-center">
+        <div className="flex-1 overflow-auto p-4 sm:p-6 bg-slate-200/70">
           <div
             ref={reportPrintRef}
-            className={`bg-white shadow-xl border border-slate-300 p-8 sm:p-10 text-slate-900 transition-all ${
+            className={`mx-auto bg-white shadow-xl border border-slate-300 p-8 sm:p-10 text-slate-900 transition-all ${
               orientation === 'landscape' ? 'w-[1020px] min-h-[720px]' : 'w-[780px] min-h-[960px]'
             }`}
             style={{ fontFamily: "'Plus Jakarta Sans', system-ui, sans-serif" }}
           >
             {/* 1. TIÊU NGỮ & TÊN TRƯỜNG CHUẨN BGD */}
-            <div className="flex items-start justify-between border-b-2 border-slate-800 pb-4 mb-6">
-              <div className="text-center sm:text-left">
+            <div data-pdf-block="true" className="flex items-start justify-between gap-4 border-b-2 border-slate-800 pb-4 mb-6">
+              <div className="text-left">
                 <span className="text-[11px] font-bold tracking-wider text-slate-700 block uppercase">
                   SỞ GIÁO DỤC VÀ ĐÀO TẠO HÀ NỘI
                 </span>
@@ -1720,7 +1978,7 @@ export const GradebookPdfReportModal: React.FC<GradebookPdfReportModalProps> = (
                 <span className="text-[10px] text-slate-500 block italic">Tổ Chuyên Môn Toán Học - Tin Học</span>
               </div>
 
-              <div className="text-center hidden sm:block">
+              <div className="text-center shrink-0">
                 <span className="text-[11px] font-bold text-slate-900 block uppercase">
                   CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM
                 </span>
@@ -1734,7 +1992,7 @@ export const GradebookPdfReportModal: React.FC<GradebookPdfReportModalProps> = (
             </div>
 
             {/* 2. TIÊU ĐỀ BÁO CÁO */}
-            <div className="text-center my-6 space-y-1">
+            <div data-pdf-block="true" className="text-center my-6 space-y-1">
               <span className="text-[10px] font-extrabold uppercase tracking-widest text-blue-600 block">
                 CHƯƠNG TRÌNH GIÁO DỤC PHỔ THÔNG 2018
               </span>
@@ -1757,7 +2015,7 @@ export const GradebookPdfReportModal: React.FC<GradebookPdfReportModalProps> = (
               <div className="space-y-6">
                 {/* 3. BẢNG THỐNG KÊ KPI & PHỔ ĐIỂM */}
                 {includeAnalyticsChart && (
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
+                  <div data-pdf-block="true" className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
                     <div className="p-3.5 rounded-2xl border border-slate-300 bg-slate-50">
                       <span className="text-[10px] font-bold uppercase text-slate-500 block">Tổng Bài Nộp</span>
                       <strong className="text-2xl font-black font-mono text-slate-900">{analytics.total}</strong>
@@ -1802,7 +2060,7 @@ export const GradebookPdfReportModal: React.FC<GradebookPdfReportModalProps> = (
 
                 {/* 4. PHÂN TÍCH PHỔ ĐIỂM (THEO THANG ĐIỂM CỦA ĐỀ) */}
                 {includeAnalyticsChart && (
-                  <div className="p-4 rounded-2xl border border-slate-300 bg-slate-50 space-y-2 text-xs">
+                  <div data-pdf-block="true" className="p-4 rounded-2xl border border-slate-300 bg-slate-50 space-y-2 text-xs">
                     <span className="font-extrabold text-slate-800 block text-[11px] uppercase">
                       Phân Bố Xếp Loại Học Lực (
                       {analytics.isUniformScale
@@ -2105,6 +2363,7 @@ export const GradebookPdfReportModal: React.FC<GradebookPdfReportModalProps> = (
                         return (
                           <div
                             key={`ans-${sub.id}`}
+                            data-pdf-block="true"
                             className="rounded-xl border border-slate-300 bg-white overflow-hidden"
                           >
                             <div className="px-3.5 py-2 bg-slate-100 border-b border-slate-300 flex flex-wrap items-center justify-between gap-2 text-[11px]">
@@ -2209,7 +2468,7 @@ export const GradebookPdfReportModal: React.FC<GradebookPdfReportModalProps> = (
 
                 {/* 6. GHI CHÚ NHẬN XÉT CỦA GIÁO VIÊN */}
                 {teacherCustomNotes && (
-                  <div className="p-3.5 rounded-2xl border border-slate-300 bg-slate-50 space-y-1 text-xs">
+                  <div data-pdf-block="true" className="p-3.5 rounded-2xl border border-slate-300 bg-slate-50 space-y-1 text-xs">
                     <span className="font-extrabold uppercase text-[11px] text-slate-800 block">
                       Đánh Giá & Đề Xuất Của Giáo Viên Bộ Môn:
                     </span>
@@ -2225,7 +2484,7 @@ export const GradebookPdfReportModal: React.FC<GradebookPdfReportModalProps> = (
             {reportType === 'individual_student' && selectedIndividualSub && (
               <div className="space-y-6">
                 {/* Thông tin học sinh */}
-                <div className="p-5 rounded-2xl border border-slate-300 bg-blue-50/40 grid grid-cols-2 gap-4 text-xs">
+                <div data-pdf-block="true" className="p-5 rounded-2xl border border-slate-300 bg-blue-50/40 grid grid-cols-2 gap-4 text-xs">
                   <div>
                     <span className="text-slate-500 font-bold block text-[10px] uppercase">Họ và Tên Học Sinh:</span>
                     <strong className="text-base text-slate-900 block mt-0.5 font-bold">
@@ -2254,7 +2513,7 @@ export const GradebookPdfReportModal: React.FC<GradebookPdfReportModalProps> = (
                 </div>
 
                 {/* Tổng điểm và phân bố 3 phần */}
-                <div className="p-6 rounded-2xl border-2 border-blue-600 bg-white text-center space-y-3">
+                <div data-pdf-block="true" className="p-6 rounded-2xl border-2 border-blue-600 bg-white text-center space-y-3">
                   <span className="text-xs font-extrabold uppercase tracking-wider text-slate-500 block">
                     Kết Quả Đánh Giá Tổng Hợp
                   </span>
@@ -2302,7 +2561,7 @@ export const GradebookPdfReportModal: React.FC<GradebookPdfReportModalProps> = (
                 </div>
 
                 {/* Giám sát an toàn thi cử */}
-                <div className="p-4 rounded-xl border border-slate-300 bg-slate-50 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div data-pdf-block="true" className="p-4 rounded-xl border border-slate-300 bg-slate-50 flex flex-wrap items-center justify-between gap-2 text-xs">
                   <div className="flex items-center gap-2">
                     <ShieldCheck size={18} className="text-emerald-600" />
                     <span>
@@ -2406,7 +2665,7 @@ export const GradebookPdfReportModal: React.FC<GradebookPdfReportModalProps> = (
                 )}
 
                 {/* Nhận xét của giáo viên */}
-                <div className="p-4 rounded-xl border border-slate-300 bg-slate-50 space-y-1.5 text-xs">
+                <div data-pdf-block="true" className="p-4 rounded-xl border border-slate-300 bg-slate-50 space-y-1.5 text-xs">
                   <span className="font-extrabold uppercase text-slate-800 block text-[11px]">
                     Nhận Xét & Khuyến Nghị Của Giáo Viên Bộ Môn:
                   </span>
@@ -2422,7 +2681,7 @@ export const GradebookPdfReportModal: React.FC<GradebookPdfReportModalProps> = (
             {/* SIGNATURE BLOCK (CHỮ KÝ XÁC NHẬN CHUẨN VĂN BẢN SƯ PHẠM)    */}
             {/* ========================================================= */}
             {includeTeacherSignature && (
-              <div className="pt-8 mt-6 border-t border-slate-300 grid grid-cols-2 gap-8 text-xs text-center font-bold">
+              <div data-pdf-block="true" className="pt-8 mt-6 border-t border-slate-300 grid grid-cols-2 gap-8 text-xs text-center font-bold">
                 <div>
                   <span className="block uppercase text-[11px] text-slate-600">XÁC NHẬN CỦA PHỤ HUYNH</span>
                   <span className="block text-[10px] text-slate-400 font-normal italic">(Ký và ghi rõ họ tên)</span>

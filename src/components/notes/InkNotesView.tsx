@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlignJustify,
   Check,
+  ChevronDown,
   Copy,
   Download,
   Eraser,
@@ -25,9 +27,9 @@ import {
   Square,
   Trash2,
   Undo2,
+  X,
   ZoomIn,
   ZoomOut,
-  AlignJustify,
 } from 'lucide-react';
 import {
   HIGHLIGHTER_COLOR_SWATCHES,
@@ -881,6 +883,10 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
   const pdfInputRef = useRef<HTMLInputElement | null>(null);
   const activeShapeBtnRef = useRef<HTMLButtonElement | null>(null);
   const shapePopoverRef = useRef<HTMLDivElement | null>(null);
+  const settingsBtnRef = useRef<HTMLButtonElement | null>(null);
+  const settingsPopoverRef = useRef<HTMLDivElement | null>(null);
+  const zoomBtnRef = useRef<HTMLButtonElement | null>(null);
+  const zoomPopoverRef = useRef<HTMLDivElement | null>(null);
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -1332,8 +1338,10 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
       }
 
       if (e.key === 'Escape') {
-        if (showShapeMenu) {
+        if (showShapeMenu || showSettingsMenu || showZoomMenu) {
           setShowShapeMenu(false);
+          setShowSettingsMenu(false);
+          setShowZoomMenu(false);
           return;
         }
         if (isFullscreen) {
@@ -1374,24 +1382,40 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
     handleCommitElementsForPage,
     isFullscreen,
     showShapeMenu,
+    showSettingsMenu,
+    showZoomMenu,
   ]);
 
   useEffect(() => {
-    if (!showShapeMenu) return;
+    if (!showShapeMenu && !showSettingsMenu && !showZoomMenu) return;
     const onPointerDownOutside = (e: PointerEvent) => {
       const target = e.target as Node | null;
       if (!target) return;
       if (
-        shapePopoverRef.current?.contains(target) ||
-        activeShapeBtnRef.current?.contains(target)
+        showShapeMenu &&
+        !shapePopoverRef.current?.contains(target) &&
+        !activeShapeBtnRef.current?.contains(target)
       ) {
-        return;
+        setShowShapeMenu(false);
       }
-      setShowShapeMenu(false);
+      if (
+        showSettingsMenu &&
+        !settingsPopoverRef.current?.contains(target) &&
+        !settingsBtnRef.current?.contains(target)
+      ) {
+        setShowSettingsMenu(false);
+      }
+      if (
+        showZoomMenu &&
+        !zoomPopoverRef.current?.contains(target) &&
+        !zoomBtnRef.current?.contains(target)
+      ) {
+        setShowZoomMenu(false);
+      }
     };
     window.addEventListener('pointerdown', onPointerDownOutside);
     return () => window.removeEventListener('pointerdown', onPointerDownOutside);
-  }, [showShapeMenu]);
+  }, [showShapeMenu, showSettingsMenu, showZoomMenu]);
 
   const insertImageDataUrl = useCallback(
     (rawDataUrl: string) => {
@@ -1924,90 +1948,168 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
     <div
       className={`${
         isFullscreen
-          ? 'fixed inset-0 z-50 bg-white flex flex-col'
+          ? 'fixed inset-0 z-50 bg-slate-100 flex flex-col'
           : 'max-w-[1440px] mx-auto px-1 sm:px-3'
       }`}
     >
       <div
-        className={`relative bg-white border border-slate-200 overflow-hidden flex flex-col shadow-sm ${
+        className={`relative bg-white border border-slate-200/90 overflow-hidden flex flex-col ${
           isFullscreen
             ? 'flex-1 rounded-none border-0'
-            : 'rounded-xl h-[calc(100dvh-8.75rem)] min-h-[540px]'
+            : 'rounded-2xl shadow-[0_2px_12px_-2px_rgba(15,23,42,0.06)] h-[calc(100dvh-8.75rem)] min-h-[540px]'
         }`}
       >
         {/* ============================================================ */}
-        {/* SCRBLE INK SINGLE-ROW MINIMALIST TOP TOOLBAR                 */}
+        {/* CALM TOP DOCUMENT & EXPORT HEADER BAR                        */}
         {/* ============================================================ */}
-        <div className="bg-white border-b border-slate-200 px-2 sm:px-3 py-1.5 flex items-center justify-between gap-2 overflow-x-auto no-scrollbar shrink-0">
-          {/* LEFT GROUP: Drawer, Export PNG/PDF, Undo/Redo, Image, Add Page, Paper Settings */}
-          <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
+        <header className="h-12 bg-white/95 backdrop-blur-sm border-b border-slate-200/80 px-2.5 sm:px-4 flex items-center justify-between gap-2 shrink-0 z-30">
+          {/* LEFT ZONE: Notebook Drawer, Undo/Redo Group, Paper Settings, Zoom */}
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <button
               type="button"
               onClick={() => setSidebarOpen((v) => !v)}
               title="Danh sách sổ ghi chú"
               aria-label="Danh sách sổ ghi chú"
-              className={`h-9 w-9 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
+              className={`h-8 w-8 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
                 sidebarOpen
-                  ? 'bg-slate-900 text-white'
+                  ? 'bg-slate-900 text-white shadow-xs'
                   : 'text-slate-700 hover:bg-slate-100'
               }`}
             >
-              <Menu size={18} />
+              <Menu size={17} />
+            </button>
+
+            <div className="flex items-center bg-slate-100/90 border border-slate-200/70 rounded-lg p-0.5 shrink-0">
+              <button
+                type="button"
+                onClick={handleUndo}
+                disabled={!canUndo}
+                title="Hoàn tác (Ctrl+Z)"
+                aria-label="Hoàn tác"
+                className="h-7 w-7 rounded-md flex items-center justify-center text-slate-700 hover:bg-white hover:shadow-2xs disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:shadow-none transition-all cursor-pointer disabled:cursor-not-allowed"
+              >
+                <Undo2 size={15} />
+              </button>
+              <button
+                type="button"
+                onClick={handleRedo}
+                disabled={!canRedo}
+                title="Làm lại (Ctrl+Y)"
+                aria-label="Làm lại"
+                className="h-7 w-7 rounded-md flex items-center justify-center text-slate-700 hover:bg-white hover:shadow-2xs disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:shadow-none transition-all cursor-pointer disabled:cursor-not-allowed"
+              >
+                <Redo2 size={15} />
+              </button>
+            </div>
+
+            <button
+              ref={settingsBtnRef}
+              type="button"
+              onClick={() => {
+                setShowSettingsMenu((v) => !v);
+                setShowShapeMenu(false);
+                setShowZoomMenu(false);
+              }}
+              title="Kiểu giấy, màu nền & quản lý trang"
+              className={`h-8 px-2 sm:px-2.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                showSettingsMenu
+                  ? 'bg-blue-50 border-blue-300 text-blue-700'
+                  : 'bg-white border-slate-200/90 text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <SlidersHorizontal size={14} className="shrink-0" />
+              <span className="hidden lg:inline">Trang giấy</span>
             </button>
 
             <button
+              ref={zoomBtnRef}
               type="button"
-              onClick={handleExportPng}
-              disabled={isExporting}
-              title="Xuất hình ảnh (PNG)"
-              aria-label="Xuất hình ảnh (PNG)"
-              className="h-8 px-2.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-blue-50 hover:border-blue-300 text-slate-800 text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+              onClick={() => {
+                setShowZoomMenu((v) => !v);
+                setShowSettingsMenu(false);
+                setShowShapeMenu(false);
+              }}
+              title="Thu phóng trang giấy (Ctrl + Lăn chuột)"
+              className={`flex h-8 px-2 rounded-lg border text-xs font-medium items-center gap-1 tabular-nums transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                showZoomMenu
+                  ? 'bg-blue-50 border-blue-300 text-blue-700'
+                  : 'bg-white border-slate-200/90 text-slate-600 hover:bg-slate-50'
+              }`}
             >
-              <Download size={14} className="text-blue-600 shrink-0" />
-              <span>Xuất hình ảnh</span>
+              <span className="hidden sm:inline">
+                {isFitMode ? `Fit ${Math.round(zoom * 100)}%` : `${Math.round(zoom * 100)}%`}
+              </span>
+              <span className="sm:hidden">{Math.round(zoom * 100)}%</span>
+              <ChevronDown size={13} className="text-slate-400" />
             </button>
+          </div>
 
+          {/* CENTER ZONE: Editable Notebook Title · Subject · Page Counter */}
+          <div className="flex items-center justify-center gap-1.5 min-w-0 flex-1 px-1">
+            {editingTitle ? (
+              <input
+                type="text"
+                value={titleDraft}
+                onChange={(e) => setTitleDraft(e.target.value)}
+                onBlur={handleSaveTitle}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') handleSaveTitle();
+                  if (e.key === 'Escape') setEditingTitle(false);
+                }}
+                autoFocus
+                className="h-7 px-2.5 rounded-lg border border-blue-500 bg-white text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none w-36 sm:w-56"
+              />
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setTitleDraft(activeNotebook?.title || '');
+                  setEditingTitle(true);
+                }}
+                title="Nhấn để đổi tên sổ ghi chú"
+                className="font-semibold text-xs sm:text-sm text-slate-900 hover:text-blue-700 truncate max-w-[130px] sm:max-w-[240px] px-1.5 py-1 rounded-md hover:bg-slate-100/80 transition-colors cursor-pointer"
+              >
+                {activeNotebook?.title}
+              </button>
+            )}
+
+            <span className="text-slate-300 hidden md:inline" aria-hidden="true">·</span>
+            <span className="text-xs font-medium text-slate-500 hidden md:inline whitespace-nowrap">
+              {activeNotebook?.subject}
+            </span>
+            <span className="text-slate-300" aria-hidden="true">·</span>
+            <span className="text-xs font-medium text-slate-600 tabular-nums whitespace-nowrap">
+              Trang {activePageIndex + 1}/{activeNotebook?.pages.length || 1}
+            </span>
+          </div>
+
+          {/* RIGHT ZONE: Insert Image, Open PDF, Export PNG, Export PDF, Fullscreen */}
+          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
             <button
               type="button"
-              onClick={handleExportPdf}
-              disabled={isExporting}
-              title="Xuất toàn bộ sổ ghi chú thành tệp PDF"
-              aria-label="Xuất PDF"
-              className="h-8 px-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+              onClick={() => fileInputRef.current?.click()}
+              title="Chèn ảnh vào trang (hoặc Ctrl+V để dán)"
+              aria-label="Chèn ảnh"
+              className="h-8 w-8 sm:w-auto sm:px-2.5 rounded-lg border border-slate-200/90 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
-              <FileDown size={13} />
-              <span className="hidden xl:inline">Xuất PDF</span>
+              <ImagePlus size={15} className="text-slate-600 shrink-0" />
+              <span className="hidden xl:inline">Chèn ảnh</span>
             </button>
-
-            <div className="w-px h-5 bg-slate-200 mx-0.5 shrink-0" />
-
-            <button
-              type="button"
-              onClick={handleUndo}
-              disabled={!canUndo}
-              title="Hoàn tác (Ctrl+Z)"
-              className="h-8 w-8 rounded-lg flex items-center justify-center text-slate-700 hover:bg-slate-100 disabled:opacity-30 disabled:hover:bg-transparent transition-colors cursor-pointer disabled:cursor-not-allowed"
-            >
-              <Undo2 size={16} />
-            </button>
-
-            <button
-              type="button"
-              onClick={handleRedo}
-              disabled={!canRedo}
-              title="Làm lại (Ctrl+Y)"
-              className="h-8 w-8 rounded-lg flex items-center justify-center text-slate-700 hover:bg-slate-100 disabled:opacity-30 disabled:hover:bg-transparent transition-colors cursor-pointer disabled:cursor-not-allowed"
-            >
-              <Redo2 size={16} />
-            </button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*"
+              onChange={handleImageFileChange}
+              className="hidden"
+            />
 
             <button
               type="button"
               onClick={() => pdfInputRef.current?.click()}
               disabled={isImportingPdf}
-              title="Tải file PDF lên để viết bài trực tiếp lên từng trang"
+              title="Tải file PDF lên để viết trực tiếp lên từng trang"
               aria-label="Mở file PDF để viết"
-              className="h-8 px-2.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-emerald-50 hover:border-emerald-300 text-slate-800 text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+              className="h-8 px-2 sm:px-2.5 rounded-lg border border-slate-200/90 bg-white hover:bg-emerald-50/70 hover:border-emerald-300 text-slate-700 text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
             >
               {isImportingPdf ? (
                 <Loader2 size={14} className="text-emerald-600 animate-spin shrink-0" />
@@ -2026,576 +2128,331 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
 
             <button
               type="button"
-              onClick={() => fileInputRef.current?.click()}
-              title="Chèn ảnh (hoặc Ctrl+V để dán)"
-              className="h-8 w-8 rounded-lg flex items-center justify-center text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
+              onClick={handleExportPng}
+              disabled={isExporting}
+              title="Xuất trang hiện tại thành hình ảnh PNG"
+              aria-label="Xuất hình ảnh PNG"
+              className="h-8 w-8 sm:w-auto sm:px-2.5 rounded-lg border border-slate-200/90 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
             >
-              <ImagePlus size={16} />
+              <Download size={14} className="text-slate-600 shrink-0" />
+              <span className="hidden lg:inline">Xuất ảnh</span>
             </button>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/*"
-              onChange={handleImageFileChange}
-              className="hidden"
-            />
 
             <button
               type="button"
-              onClick={() => {
-                setShowSettingsMenu((v) => !v);
-                setShowShapeMenu(false);
-                setShowZoomMenu(false);
-              }}
-              title="Kiểu giấy, màu nền & quản lý trang"
-              className={`h-8 w-8 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
-                showSettingsMenu
-                  ? 'bg-blue-50 text-blue-600'
-                  : 'text-slate-700 hover:bg-slate-100'
-              }`}
+              onClick={handleExportPdf}
+              disabled={isExporting}
+              title="Xuất toàn bộ sổ ghi chú thành tệp PDF"
+              aria-label="Xuất PDF"
+              className="h-8 px-2.5 sm:px-3 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold flex items-center gap-1.5 shadow-2xs transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
             >
-              <SlidersHorizontal size={16} />
+              <FileDown size={14} className="shrink-0" />
+              <span className="hidden sm:inline">Xuất PDF</span>
             </button>
-          </div>
 
-          {/* CENTER GROUP: Title · Page Indicator · Fit/Zoom */}
-          <div className="flex items-center gap-1.5 text-xs text-slate-600 min-w-0 shrink-0 px-1">
-            {editingTitle ? (
-              <div className="flex items-center gap-1">
-                <input
-                  type="text"
-                  value={titleDraft}
-                  onChange={(e) => setTitleDraft(e.target.value)}
-                  onBlur={handleSaveTitle}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') handleSaveTitle();
-                    if (e.key === 'Escape') setEditingTitle(false);
-                  }}
-                  autoFocus
-                  className="h-7 px-2 rounded-md border border-blue-400 text-xs font-semibold text-slate-900 focus:outline-none w-32 sm:w-44"
-                />
-              </div>
-            ) : (
-              <button
-                type="button"
-                onClick={() => {
-                  setTitleDraft(activeNotebook?.title || '');
-                  setEditingTitle(true);
-                }}
-                title="Nhấn để đổi tên sổ ghi chú"
-                className="font-semibold text-slate-800 hover:text-blue-600 truncate max-w-[110px] sm:max-w-[180px] cursor-pointer"
-              >
-                {activeNotebook?.title}
-              </button>
-            )}
-
-            <span className="text-slate-300" aria-hidden="true">·</span>
-            <span className="tabular-nums font-medium text-slate-600 whitespace-nowrap">
-              {activePageIndex + 1} / {activeNotebook?.pages.length || 1}
-            </span>
-            <span className="text-slate-300 hidden sm:inline" aria-hidden="true">·</span>
-
-            <div className="relative hidden sm:block">
-              <button
-                type="button"
-                onClick={() => {
-                  setShowZoomMenu((v) => !v);
-                  setShowSettingsMenu(false);
-                  setShowShapeMenu(false);
-                }}
-                title="Thu phóng trang giấy"
-                className="px-1.5 py-1 rounded-md hover:bg-slate-100 text-slate-600 font-medium tabular-nums whitespace-nowrap cursor-pointer"
-              >
-                {isFitMode ? `Fit (${Math.round(zoom * 100)}%)` : `${Math.round(zoom * 100)}%`}
-              </button>
-            </div>
-          </div>
-
-          {/* RIGHT GROUP: Nib Indicator, Pen Color Dots, Highlighter Circles, Width Dots, Tool Icons */}
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            {/* Active Pen Nib Circle (Scrble Ink signature black circle) */}
             <button
               type="button"
-              onClick={() => setTool('pen')}
-              title="Bút mực viết tay"
-              className="w-8 h-8 rounded-full flex items-center justify-center text-white shadow-xs shrink-0 cursor-pointer transition-transform hover:scale-105"
-              style={{
-                backgroundColor:
-                  tool === 'highlighter'
-                    ? '#1e293b'
-                    : penColor === '#ffffff'
-                    ? '#334155'
-                    : penColor,
-              }}
+              onClick={() => setIsFullscreen((f) => !f)}
+              title={isFullscreen ? 'Thoát toàn màn hình (Esc)' : 'Toàn màn hình'}
+              aria-label={isFullscreen ? 'Thoát toàn màn hình' : 'Toàn màn hình'}
+              className="h-8 w-8 rounded-lg flex items-center justify-center text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors cursor-pointer shrink-0"
             >
-              <PenNibIcon size={15} />
+              {isFullscreen ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
             </button>
-
-            {/* Quick Pen Color Dots */}
-            <div className="flex items-center gap-1.5 px-1">
-              {SCRBLE_PEN_SWATCHES.map((sw) => {
-                const selected = tool !== 'highlighter' && penColor.toLowerCase() === sw.color.toLowerCase();
-                return (
-                  <button
-                    key={sw.color}
-                    type="button"
-                    onClick={() => {
-                      setPenColor(sw.color);
-                      if (tool === 'highlighter' || tool === 'eraser_stroke') {
-                        setTool('pen');
-                      }
-                    }}
-                    title={`Màu mực: ${sw.label}`}
-                    className={`rounded-full transition-transform cursor-pointer shrink-0 ${
-                      selected
-                        ? 'w-3.5 h-3.5 ring-2 ring-blue-500 ring-offset-1 scale-110'
-                        : 'w-2.5 h-2.5 hover:scale-125 opacity-85 hover:opacity-100'
-                    }`}
-                    style={{ backgroundColor: sw.color }}
-                  />
-                );
-              })}
-
-              {/* Custom Color Dot */}
-              <label
-                title="Chọn màu tùy chỉnh"
-                className="w-4 h-4 rounded-full border border-slate-300 overflow-hidden cursor-pointer flex items-center justify-center bg-slate-100 shrink-0"
-              >
-                <Palette size={10} className="text-slate-600" />
-                <input
-                  type="color"
-                  value={activeColor}
-                  onChange={(e) => {
-                    if (tool === 'highlighter') setHighlighterColor(e.target.value);
-                    else {
-                      setPenColor(e.target.value);
-                      if (tool === 'eraser_stroke') setTool('pen');
-                    }
-                  }}
-                  className="sr-only"
-                />
-              </label>
-            </div>
-
-            {/* Highlighter Vibrant Circles (Yellow, Green, Cyan) */}
-            <div className="flex items-center gap-1.5 pl-0.5">
-              {SCRBLE_HIGHLIGHTER_SWATCHES.map((sw) => {
-                const selected =
-                  tool === 'highlighter' &&
-                  highlighterColor.toLowerCase() === sw.color.toLowerCase();
-                return (
-                  <button
-                    key={sw.color}
-                    type="button"
-                    onClick={() => {
-                      setHighlighterColor(sw.color);
-                      setTool('highlighter');
-                    }}
-                    title={`Bút dạ quang: ${sw.label}`}
-                    className={`w-5 h-5 rounded-full transition-transform cursor-pointer shrink-0 ${
-                      selected
-                        ? 'ring-2 ring-slate-900 ring-offset-1 scale-110'
-                        : 'hover:scale-110 opacity-90 hover:opacity-100'
-                    }`}
-                    style={{ backgroundColor: sw.color }}
-                  />
-                );
-              })}
-            </div>
-
-            {/* Stroke Width Dots */}
-            <div className="hidden md:flex items-center gap-1.5 px-1">
-              {(tool === 'highlighter' ? [14, 22, 34] : [2, 3.5, 6.5]).map((w, idx) => {
-                const sizePx = idx === 0 ? 6 : idx === 1 ? 10 : 14;
-                const selected = Math.abs(activeWidth - w) < 0.7;
-                return (
-                  <button
-                    key={w}
-                    type="button"
-                    onClick={() => {
-                      if (tool === 'highlighter') setHighlighterWidth(w);
-                      else setPenWidth(w);
-                    }}
-                    title={`Cỡ nét ${w}px`}
-                    className={`w-6 h-6 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
-                      selected ? 'bg-slate-200/80 ring-1 ring-slate-400' : 'hover:bg-slate-100'
-                    }`}
-                  >
-                    <span
-                      className="rounded-full block bg-slate-900"
-                      style={{ width: sizePx, height: sizePx }}
-                    />
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="w-px h-5 bg-slate-200 mx-0.5 shrink-0" />
-
-            {/* Scrble Ink Tool Icons Strip (Active Ink Pen in solid blue circle) */}
-            <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
-              <button
-                type="button"
-                onClick={() => setTool('pen')}
-                title="Bút mực tự do (hỗ trợ lực nhấn)"
-                className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
-                  tool === 'pen'
-                    ? 'bg-blue-700 text-white shadow-xs'
-                    : 'text-slate-700 hover:bg-slate-100'
-                }`}
-              >
-                <PenLine size={16} />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setTool('pencil')}
-                title="Bút chì nét đều"
-                className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
-                  tool === 'pencil'
-                    ? 'bg-blue-700 text-white shadow-xs'
-                    : 'text-slate-700 hover:bg-slate-100'
-                }`}
-              >
-                <Pencil size={15} />
-              </button>
-
-              <button
-                ref={activeShapeBtnRef}
-                type="button"
-                onClick={() => {
-                  if (!isShapeActive) {
-                    setTool(lastShapeTool);
-                  } else {
-                    setShowShapeMenu((v) => !v);
-                  }
-                  setShowSettingsMenu(false);
-                  setShowZoomMenu(false);
-                }}
-                title="Hình học đang chọn (nhấn để vẽ hoặc mở bảng chọn)"
-                className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
-                  isShapeActive
-                    ? 'bg-blue-700 text-white shadow-xs'
-                    : 'text-slate-700 hover:bg-slate-100'
-                }`}
-              >
-                <ShapeGlyph shape={lastShapeTool} size={17} />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setTool('eraser_stroke')}
-                title="Tẩy nét (chạm hoặc quét qua nét cần xóa)"
-                className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
-                  tool === 'eraser_stroke'
-                    ? 'bg-rose-600 text-white shadow-xs'
-                    : 'text-slate-700 hover:bg-slate-100'
-                }`}
-              >
-                <Eraser size={16} />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setTool('select')}
-                title="Chọn, di chuyển & đổi màu nét vẽ"
-                className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
-                  tool === 'select'
-                    ? 'bg-blue-700 text-white shadow-xs'
-                    : 'text-slate-700 hover:bg-slate-100'
-                }`}
-              >
-                <Lasso size={16} />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setTool('laser')}
-                title="Đèn Laser chỉ bài"
-                className={`w-8 h-8 rounded-full hidden sm:flex items-center justify-center transition-colors cursor-pointer ${
-                  tool === 'laser'
-                    ? 'bg-rose-600 text-white shadow-xs'
-                    : 'text-slate-700 hover:bg-slate-100'
-                }`}
-              >
-                <Sparkles size={15} />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setIsFullscreen((f) => !f)}
-                title={isFullscreen ? 'Thoát toàn màn hình' : 'Toàn màn hình'}
-                className="w-8 h-8 rounded-full flex items-center justify-center text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
-              >
-                {isFullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
-              </button>
-            </div>
           </div>
-        </div>
+        </header>
 
-        {/* Floating 6-Column Scrble Ink Ruler Shape & Text Popover */}
-        {showShapeMenu && (
-          <div
-            ref={shapePopoverRef}
-            role="dialog"
-            aria-label="Bảng chọn hình học và văn bản"
-            className="absolute top-[50px] right-2 sm:right-14 z-40 w-[278px] bg-white border border-slate-200/95 rounded-lg shadow-2xl p-2.5 animate-in fade-in zoom-in-95 duration-100"
-          >
-            <div className="grid grid-cols-6 gap-1">
-              {RULER_GRID_ITEMS.map((item) => {
-                const isActive = tool === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => {
-                      if (item.id === 'text') {
-                        setTool('text');
-                      } else {
-                        setTool(item.id);
-                        setLastShapeTool(item.id);
-                      }
-                      setShowShapeMenu(false);
-                    }}
-                    title={item.label}
-                    aria-label={item.label}
-                    aria-pressed={isActive}
-                    className={`w-10 h-10 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
-                      isActive
-                        ? 'bg-blue-700 text-white shadow-xs'
-                        : 'text-slate-900 hover:bg-slate-100'
-                    }`}
-                  >
-                    <ShapeGlyph shape={item.id} size={20} />
-                  </button>
-                );
-              })}
-            </div>
-            <div className="mt-2 pt-1.5 border-t border-slate-100 flex items-center justify-between px-1 text-[11px] text-slate-400">
-              <span>Chọn công cụ để vẽ hoặc nhập chữ</span>
-              <span>Shift: căn đều</span>
-            </div>
-          </div>
-        )}
-
-        {/* Zoom Quick Bar when Fit (%) clicked */}
+        {/* FLOATING ZOOM POPOVER */}
         {showZoomMenu && (
-          <div className="bg-slate-50 border-b border-slate-200 px-4 py-2 flex items-center justify-center gap-2 shrink-0">
+          <div
+            ref={zoomPopoverRef}
+            role="dialog"
+            aria-label="Điều chỉnh thu phóng"
+            className="absolute top-14 left-3 sm:left-40 z-40 bg-white border border-slate-200 rounded-xl shadow-xl p-2 flex items-center gap-1.5 animate-in fade-in zoom-in-95 duration-100"
+          >
             <button
               type="button"
               onClick={() => {
                 setIsFitMode(false);
                 setZoom((z) => Math.max(0.4, Number((z - 0.1).toFixed(2))));
               }}
-              className="h-7 px-2.5 rounded-md border border-slate-200 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-700 flex items-center gap-1 cursor-pointer"
+              title="Thu nhỏ 10%"
+              className="h-8 w-8 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 flex items-center justify-center cursor-pointer"
             >
-              <ZoomOut size={13} />
-              <span>Thu nhỏ</span>
+              <ZoomOut size={14} />
             </button>
             <button
               type="button"
-              onClick={fitToViewportWidth}
-              className={`h-7 px-3 rounded-md text-xs font-semibold border cursor-pointer ${
+              onClick={() => {
+                fitToViewportWidth();
+                setShowZoomMenu(false);
+              }}
+              className={`h-8 px-2.5 rounded-lg text-xs font-semibold border cursor-pointer whitespace-nowrap ${
                 isFitMode
                   ? 'bg-blue-600 border-blue-600 text-white'
                   : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
               }`}
             >
-              Vừa khung (Fit)
+              Vừa khung
             </button>
-            <button
-              type="button"
-              onClick={() => {
-                setIsFitMode(false);
-                setZoom(1);
-              }}
-              className="h-7 px-2.5 rounded-md border border-slate-200 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-700 cursor-pointer"
-            >
-              100%
-            </button>
+            {[0.75, 1, 1.25].map((preset) => {
+              const active = !isFitMode && Math.abs(zoom - preset) < 0.03;
+              return (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => {
+                    setIsFitMode(false);
+                    setZoom(preset);
+                    setShowZoomMenu(false);
+                  }}
+                  className={`h-8 px-2.5 rounded-lg text-xs font-semibold tabular-nums border cursor-pointer ${
+                    active
+                      ? 'bg-slate-900 border-slate-900 text-white'
+                      : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  {Math.round(preset * 100)}%
+                </button>
+              );
+            })}
             <button
               type="button"
               onClick={() => {
                 setIsFitMode(false);
                 setZoom((z) => Math.min(2.2, Number((z + 0.1).toFixed(2))));
               }}
-              className="h-7 px-2.5 rounded-md border border-slate-200 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-700 flex items-center gap-1 cursor-pointer"
+              title="Phóng to 10%"
+              className="h-8 w-8 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 flex items-center justify-center cursor-pointer"
             >
-              <ZoomIn size={13} />
-              <span>Phóng to</span>
+              <ZoomIn size={14} />
             </button>
           </div>
         )}
 
-        {/* Paper Style, Theme, Stylus-Only & Page Actions Panel (SlidersHorizontal) */}
+        {/* FLOATING PAPER STYLE, THEME & PAGE MANAGEMENT POPOVER */}
         {showSettingsMenu && (
-          <div className="bg-slate-50 border-b border-slate-200 px-4 py-3 flex flex-wrap items-center justify-between gap-3 shrink-0">
+          <div
+            ref={settingsPopoverRef}
+            role="dialog"
+            aria-label="Cài đặt giấy và trang"
+            className="absolute top-14 left-2 sm:left-24 z-40 w-[calc(100%-1rem)] max-w-[430px] bg-white border border-slate-200 rounded-2xl shadow-2xl p-4 space-y-4 animate-in fade-in zoom-in-95 duration-100"
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
+              <div>
+                <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
+                  Giấy & Trang số {activePageIndex + 1}
+                </h3>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Tùy chỉnh kiểu dòng kẻ, màu nền và thao tác trang
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowSettingsMenu(false)}
+                className="w-7 h-7 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 flex items-center justify-center cursor-pointer"
+                aria-label="Đóng"
+              >
+                <X size={15} />
+              </button>
+            </div>
+
             {activePage.backgroundDataUrl ? (
-              <div className="flex items-center gap-2 text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-1.5">
-                <span>Đang ghi chú trực tiếp trên trang PDF (dữ liệu lưu cục bộ trên máy)</span>
+              <div className="text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2.5">
+                Đang ghi chú trực tiếp trên trang PDF nhập vào (nét viết lưu cục bộ trên máy).
               </div>
             ) : (
               <>
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="text-xs font-semibold text-slate-600">Dòng kẻ:</span>
-                  {(
-                    [
-                      { id: 'lined', label: 'Kẻ ngang Scrble', icon: AlignJustify },
-                      { id: 'grid', label: 'Ô ly vuông', icon: Grid3X3 },
-                      { id: 'dots', label: 'Chấm bi', icon: MoreDotsIcon },
-                      { id: 'blank', label: 'Giấy trơn', icon: Square },
-                    ] as const
-                  ).map((ps) => {
-                    const Icon = ps.icon;
-                    const active = activePage.paperStyle === ps.id;
-                    return (
-                      <button
-                        key={ps.id}
-                        type="button"
-                        onClick={() => handleUpdatePaper(ps.id, activePage.paperTheme)}
-                        className={`h-8 px-2.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 border transition-colors cursor-pointer ${
-                          active
-                            ? 'bg-blue-600 border-blue-600 text-white'
-                            : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
-                        }`}
-                      >
-                        <Icon size={13} />
-                        <span>{ps.label}</span>
-                      </button>
-                    );
-                  })}
+                <div className="space-y-2">
+                  <div className="text-xs font-semibold text-slate-700">Kiểu dòng kẻ</div>
+                  <div className="grid grid-cols-4 gap-2">
+                    {(
+                      [
+                        { id: 'lined', label: 'Kẻ ngang', icon: AlignJustify },
+                        { id: 'grid', label: 'Ô ly', icon: Grid3X3 },
+                        { id: 'dots', label: 'Chấm bi', icon: MoreDotsIcon },
+                        { id: 'blank', label: 'Trơn', icon: Square },
+                      ] as const
+                    ).map((ps) => {
+                      const Icon = ps.icon;
+                      const active = activePage.paperStyle === ps.id;
+                      return (
+                        <button
+                          key={ps.id}
+                          type="button"
+                          onClick={() => handleUpdatePaper(ps.id, activePage.paperTheme)}
+                          className={`p-2 rounded-xl border text-xs font-semibold flex flex-col items-center gap-1.5 transition-all cursor-pointer ${
+                            active
+                              ? 'bg-blue-50 border-blue-500 text-blue-700 ring-1 ring-blue-500/30'
+                              : 'bg-slate-50/70 border-slate-200 text-slate-700 hover:bg-slate-100'
+                          }`}
+                        >
+                          <Icon size={16} />
+                          <span className="text-[11px]">{ps.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
 
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="text-xs font-semibold text-slate-600">Nền giấy:</span>
-                  {(Object.keys(PAPER_THEME_META) as PaperTheme[]).map((themeKey) => {
-                    const meta = PAPER_THEME_META[themeKey];
-                    const active = activePage.paperTheme === themeKey;
-                    return (
-                      <button
-                        key={themeKey}
-                        type="button"
-                        onClick={() => handleUpdatePaper(activePage.paperStyle, themeKey)}
-                        className={`h-8 px-2.5 rounded-lg text-xs font-semibold border flex items-center gap-1 transition-all cursor-pointer ${
-                          meta.swatchClass
-                        } ${active ? 'ring-2 ring-blue-500 ring-offset-1' : 'opacity-85 hover:opacity-100'}`}
-                      >
-                        {active && <Check size={12} />}
-                        <span>{meta.label}</span>
-                      </button>
-                    );
-                  })}
+                <div className="space-y-2">
+                  <div className="text-xs font-semibold text-slate-700">Màu nền giấy</div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {(Object.keys(PAPER_THEME_META) as PaperTheme[]).map((themeKey) => {
+                      const meta = PAPER_THEME_META[themeKey];
+                      const active = activePage.paperTheme === themeKey;
+                      return (
+                        <button
+                          key={themeKey}
+                          type="button"
+                          onClick={() => handleUpdatePaper(activePage.paperStyle, themeKey)}
+                          className={`h-9 px-2 rounded-xl text-xs font-semibold border flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                            meta.swatchClass
+                          } ${active ? 'ring-2 ring-blue-600 ring-offset-1' : 'opacity-90 hover:opacity-100'}`}
+                        >
+                          {active && <Check size={12} />}
+                          <span className="truncate">{meta.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               </>
             )}
 
-            <div className="flex items-center gap-2 flex-wrap">
+            <div className="pt-2 border-t border-slate-100 space-y-2.5">
               <button
                 type="button"
                 onClick={() => setStylusOnly((s) => !s)}
-                className={`h-8 px-2.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 cursor-pointer ${
+                className={`w-full h-9 px-3 rounded-xl border text-xs font-semibold flex items-center justify-between transition-colors cursor-pointer ${
                   stylusOnly
-                    ? 'bg-emerald-600 border-emerald-600 text-white'
-                    : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
+                    ? 'bg-emerald-50 border-emerald-400 text-emerald-800'
+                    : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
                 }`}
               >
-                <PenTool size={13} />
-                <span>{stylusOnly ? 'Chỉ bút cảm ứng: BẬT' : 'Chỉ bút cảm ứng'}</span>
+                <span className="flex items-center gap-2">
+                  <PenTool size={14} className={stylusOnly ? 'text-emerald-600' : 'text-slate-500'} />
+                  <span>Chỉ nhận bút cảm ứng (chống tì tay)</span>
+                </span>
+                <span className={`text-[11px] font-bold ${stylusOnly ? 'text-emerald-700' : 'text-slate-400'}`}>
+                  {stylusOnly ? 'ĐANG BẬT' : 'TẮT'}
+                </span>
               </button>
 
-              <button
-                type="button"
-                onClick={() => insertPageAtIndexAndScroll(activePageIndex + 1)}
-                title={`Chèn trang mới ngay sau Trang ${activePageIndex + 1}`}
-                className="h-8 px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-blue-50 hover:border-blue-300 hover:text-blue-700 text-slate-700 text-xs font-semibold flex items-center gap-1 cursor-pointer"
-              >
-                <Plus size={13} className="text-blue-600" />
-                <span>Chèn trang sau trang {activePageIndex + 1}</span>
-              </button>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    insertPageAtIndexAndScroll(activePageIndex + 1);
+                    setShowSettingsMenu(false);
+                  }}
+                  className="h-9 px-3 rounded-xl border border-slate-200 bg-white hover:bg-blue-50 hover:border-blue-300 hover:text-blue-700 text-slate-700 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Plus size={14} className="text-blue-600" />
+                  <span>Chèn trang mới</span>
+                </button>
 
-              <button
-                type="button"
-                onClick={handleDuplicatePage}
-                className="h-8 px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold flex items-center gap-1 cursor-pointer"
-              >
-                <Copy size={13} />
-                <span>Nhân bản trang {activePageIndex + 1}</span>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleDuplicatePage();
+                    setShowSettingsMenu(false);
+                  }}
+                  className="h-9 px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Copy size={14} />
+                  <span>Nhân bản trang</span>
+                </button>
+              </div>
 
-              {activeNotebook && activeNotebook.pages.length > 1 && (
-                !confirmDeletePage ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setConfirmDeletePage(true);
-                      setConfirmClearPage(false);
-                    }}
-                    className="h-8 px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-rose-50 hover:text-rose-600 hover:border-rose-200 text-slate-600 text-xs font-semibold cursor-pointer"
-                  >
-                    Xóa trang {activePageIndex + 1}
-                  </button>
-                ) : (
-                  <div className="flex items-center gap-1 bg-rose-50 border border-rose-200 rounded-lg px-2 py-1">
-                    <button
-                      type="button"
-                      onClick={handleDeleteCurrentPage}
-                      className="px-2 py-0.5 rounded bg-rose-600 text-white text-[11px] font-bold cursor-pointer"
-                    >
-                      Xác nhận xóa
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDeletePage(false)}
-                      className="px-2 py-0.5 rounded bg-white text-slate-700 text-[11px] border border-slate-200 cursor-pointer"
-                    >
-                      Hủy
-                    </button>
-                  </div>
-                )
-              )}
+              {(activeNotebook && activeNotebook.pages.length > 1) || activePage.elements.length > 0 ? (
+                <div className="flex items-center gap-2 flex-wrap pt-1">
+                  {activeNotebook && activeNotebook.pages.length > 1 && (
+                    !confirmDeletePage ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setConfirmDeletePage(true);
+                          setConfirmClearPage(false);
+                        }}
+                        className="flex-1 h-8 px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-rose-50 hover:text-rose-600 hover:border-rose-200 text-slate-600 text-xs font-semibold cursor-pointer"
+                      >
+                        Xóa trang {activePageIndex + 1}
+                      </button>
+                    ) : (
+                      <div className="flex-1 flex items-center justify-between gap-1 bg-rose-50 border border-rose-200 rounded-lg px-2 py-1">
+                        <span className="text-[11px] font-semibold text-rose-700">Xóa trang?</span>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              handleDeleteCurrentPage();
+                              setShowSettingsMenu(false);
+                            }}
+                            className="px-2 py-0.5 rounded bg-rose-600 text-white text-[11px] font-bold cursor-pointer"
+                          >
+                            Xác nhận
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeletePage(false)}
+                            className="px-2 py-0.5 rounded bg-white text-slate-700 text-[11px] border border-slate-200 cursor-pointer"
+                          >
+                            Hủy
+                          </button>
+                        </div>
+                      </div>
+                    )
+                  )}
 
-              {activePage.elements.length > 0 && (
-                !confirmClearPage ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setConfirmClearPage(true);
-                      setConfirmDeletePage(false);
-                    }}
-                    className="h-8 px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-rose-50 hover:text-rose-600 hover:border-rose-200 text-slate-600 text-xs font-semibold flex items-center gap-1 cursor-pointer"
-                  >
-                    <Trash2 size={13} />
-                    <span>Xóa sạch trang {activePageIndex + 1}</span>
-                  </button>
-                ) : (
-                  <div className="flex items-center gap-1 bg-rose-50 border border-rose-200 rounded-lg px-2 py-1">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        handleCommitElementsForPage(activePageIndex, []);
-                        setSelectedIds([]);
-                        setConfirmClearPage(false);
-                      }}
-                      className="px-2 py-0.5 rounded bg-rose-600 text-white text-[11px] font-bold cursor-pointer"
-                    >
-                      Xóa hết nét
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmClearPage(false)}
-                      className="px-2 py-0.5 rounded bg-white text-slate-700 text-[11px] border border-slate-200 cursor-pointer"
-                    >
-                      Hủy
-                    </button>
-                  </div>
-                )
-              )}
+                  {activePage.elements.length > 0 && (
+                    !confirmClearPage ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setConfirmClearPage(true);
+                          setConfirmDeletePage(false);
+                        }}
+                        className="flex-1 h-8 px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-rose-50 hover:text-rose-600 hover:border-rose-200 text-slate-600 text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer"
+                      >
+                        <Trash2 size={13} />
+                        <span>Xóa sạch nét</span>
+                      </button>
+                    ) : (
+                      <div className="flex-1 flex items-center justify-between gap-1 bg-rose-50 border border-rose-200 rounded-lg px-2 py-1">
+                        <span className="text-[11px] font-semibold text-rose-700">Xóa hết?</span>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              handleCommitElementsForPage(activePageIndex, []);
+                              setSelectedIds([]);
+                              setConfirmClearPage(false);
+                              setShowSettingsMenu(false);
+                            }}
+                            className="px-2 py-0.5 rounded bg-rose-600 text-white text-[11px] font-bold cursor-pointer"
+                          >
+                            Xác nhận
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmClearPage(false)}
+                            className="px-2 py-0.5 rounded bg-white text-slate-700 text-[11px] border border-slate-200 cursor-pointer"
+                          >
+                            Hủy
+                          </button>
+                        </div>
+                      </div>
+                    )
+                  )}
+                </div>
+              ) : null}
             </div>
           </div>
         )}
 
         {/* ============================================================ */}
-        {/* MAIN BODY: COLLAPSIBLE NOTEBOOK DRAWER + CONTINUOUS PAGES    */}
+        {/* MAIN BODY: COLLAPSIBLE NOTEBOOK DRAWER + CANVAS STAGE        */}
         {/* ============================================================ */}
         <div className="flex-1 flex min-h-0 relative">
           {sidebarOpen && (
@@ -2607,12 +2464,26 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
           )}
 
           {sidebarOpen && (
-            <aside className="absolute inset-y-0 left-0 md:static w-64 sm:w-72 bg-white border-r border-slate-200 flex flex-col shrink-0 z-30 shadow-xl md:shadow-none">
-              <div className="p-3 border-b border-slate-200 space-y-2.5">
+            <aside className="absolute inset-y-0 left-0 md:static w-72 bg-white border-r border-slate-200/90 flex flex-col shrink-0 z-30 shadow-xl md:shadow-none">
+              <div className="p-3 border-b border-slate-100 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                    Thư viện sổ ghi chú
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setSidebarOpen(false)}
+                    className="md:hidden w-7 h-7 rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 flex items-center justify-center cursor-pointer"
+                    aria-label="Đóng danh sách"
+                  >
+                    <X size={15} />
+                  </button>
+                </div>
+
                 <button
                   type="button"
                   onClick={handleCreateNotebook}
-                  className="w-full h-9 px-3 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  className="w-full h-9 px-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold flex items-center justify-center gap-1.5 shadow-2xs transition-colors cursor-pointer"
                 >
                   <Plus size={15} />
                   <span>Tạo Sổ Ghi Chú Mới</span>
@@ -2629,13 +2500,24 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
                       placeholder="Tìm sổ ghi chú..."
-                      className="w-full h-8 pl-8 pr-2.5 rounded-lg border border-slate-200 bg-slate-50 text-xs text-slate-800 focus:outline-none focus:bg-white focus:border-blue-500"
+                      className="w-full h-8 pl-8 pr-7 rounded-lg border border-slate-200 bg-slate-50 text-xs text-slate-800 focus:outline-none focus:bg-white focus:border-blue-500"
                     />
+                    {searchQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setSearchQuery('')}
+                        className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                        aria-label="Xóa tìm kiếm"
+                      >
+                        <X size={12} />
+                      </button>
+                    )}
                   </div>
                   <select
                     value={activeNotebook?.subject || 'Toán Học'}
                     onChange={(e) => handleChangeSubject(e.target.value as NoteSubject)}
-                    aria-label="Chọn môn học"
+                    aria-label="Chọn môn học cho sổ đang mở"
+                    title="Đổi môn học cho sổ đang mở"
                     className="h-8 px-2 rounded-lg border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
                   >
                     {NOTE_SUBJECTS.map((subj) => (
@@ -2646,16 +2528,16 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
                   </select>
                 </div>
 
-                <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+                <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pb-0.5">
                   {(['Tất cả', ...NOTE_SUBJECTS] as const).map((subj) => (
                     <button
                       key={subj}
                       type="button"
                       onClick={() => setFilterSubject(subj)}
-                      className={`px-2 py-1 rounded-md text-[11px] font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold whitespace-nowrap transition-colors cursor-pointer ${
                         filterSubject === subj
                           ? 'bg-slate-900 text-white'
-                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200/80'
                       }`}
                     >
                       {subj}
@@ -2666,9 +2548,21 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
 
               <div className="flex-1 overflow-y-auto p-2 space-y-1">
                 {filteredNotebooks.length === 0 ? (
-                  <p className="text-xs text-slate-400 text-center py-8 px-3">
-                    Không tìm thấy sổ ghi chú nào phù hợp.
-                  </p>
+                  <div className="text-center py-10 px-4">
+                    <p className="text-xs font-medium text-slate-500">
+                      Không có sổ ghi chú phù hợp.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSearchQuery('');
+                        setFilterSubject('Tất cả');
+                      }}
+                      className="mt-2 text-xs font-semibold text-blue-600 hover:underline cursor-pointer"
+                    >
+                      Xem tất cả sổ
+                    </button>
+                  </div>
                 ) : (
                   filteredNotebooks.map((nb) => {
                     const isActive = nb.id === activeNotebook?.id;
@@ -2676,10 +2570,10 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
                     return (
                       <div
                         key={nb.id}
-                        className={`rounded-xl p-2.5 border transition-colors ${
+                        className={`group rounded-xl p-2.5 border transition-colors ${
                           isActive
-                            ? 'bg-blue-50/80 border-blue-300'
-                            : 'bg-white border-transparent hover:bg-slate-50 hover:border-slate-200'
+                            ? 'bg-blue-50/75 border-blue-200/90'
+                            : 'bg-white border-transparent hover:bg-slate-50 hover:border-slate-200/70'
                         }`}
                       >
                         <div className="flex items-start justify-between gap-2">
@@ -2696,13 +2590,13 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
                             className="flex-1 text-left min-w-0 cursor-pointer"
                           >
                             <div
-                              className={`text-xs font-bold truncate ${
-                                isActive ? 'text-blue-900' : 'text-slate-900'
+                              className={`text-xs font-semibold truncate ${
+                                isActive ? 'text-blue-950' : 'text-slate-900'
                               }`}
                             >
                               {nb.title}
                             </div>
-                            <div className="text-[11px] text-slate-500 mt-0.5 flex items-center gap-1.5">
+                            <div className="text-[11px] text-slate-500 mt-1 flex items-center gap-1.5">
                               <span>{nb.subject}</span>
                               <span aria-hidden="true">·</span>
                               <span className="tabular-nums">{nb.pages.length} trang</span>
@@ -2723,7 +2617,9 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
                               type="button"
                               onClick={() => setConfirmDeleteNoteId(nb.id)}
                               title="Xóa sổ ghi chú"
-                              className="p-1.5 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors shrink-0 cursor-pointer"
+                              className={`p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-opacity shrink-0 cursor-pointer ${
+                                isActive ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
+                              }`}
                             >
                               <Trash2 size={13} />
                             </button>
@@ -2732,14 +2628,14 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
                               <button
                                 type="button"
                                 onClick={() => handleDeleteNotebook(nb.id)}
-                                className="px-2 py-1 rounded bg-rose-600 text-white text-[10px] font-bold hover:bg-rose-700 cursor-pointer"
+                                className="px-2 py-1 rounded-md bg-rose-600 text-white text-[10px] font-bold hover:bg-rose-700 cursor-pointer"
                               >
                                 Xóa
                               </button>
                               <button
                                 type="button"
                                 onClick={() => setConfirmDeleteNoteId(null)}
-                                className="px-1.5 py-1 rounded bg-slate-200 text-slate-700 text-[10px] font-semibold hover:bg-slate-300 cursor-pointer"
+                                className="px-1.5 py-1 rounded-md bg-slate-200 text-slate-700 text-[10px] font-semibold hover:bg-slate-300 cursor-pointer"
                               >
                                 Hủy
                               </button>
@@ -2752,6 +2648,14 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
                 )}
               </div>
 
+              <div className="px-3 py-2 border-t border-slate-100 bg-slate-50/70 text-[10px] text-slate-500 flex items-center justify-between gap-2">
+                <span>Ctrl+Z: Hoàn tác</span>
+                <span>·</span>
+                <span>Space: Kéo trang</span>
+                <span>·</span>
+                <span>Ctrl+V: Dán ảnh</span>
+              </div>
+
               {saveWarning && (
                 <div className="p-2.5 border-t border-amber-200 bg-amber-50 text-[11px] text-amber-800">
                   {saveWarning}
@@ -2761,15 +2665,15 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
           )}
 
           {/* Canvas Interactive Stage */}
-          <div className="flex-1 flex flex-col min-w-0 bg-slate-100 relative">
+          <div className="flex-1 flex flex-col min-w-0 bg-[#edf1f7] relative">
             {/* Floating Selection Bar */}
             {selectedIds.length > 0 && (
-              <div className="absolute top-3 left-1/2 -translate-x-1/2 z-30 bg-white border border-slate-200 shadow-lg rounded-xl px-3 py-1.5 flex items-center gap-2">
+              <div className="absolute top-3 left-1/2 -translate-x-1/2 z-30 bg-white/95 backdrop-blur-md border border-slate-200/90 shadow-lg rounded-xl px-3 py-1.5 flex items-center gap-2 max-w-[calc(100%-1.5rem)] overflow-x-auto no-scrollbar">
                 <span className="text-xs font-semibold text-slate-700 tabular-nums whitespace-nowrap">
                   Đã chọn {selectedIds.length} mục
                 </span>
-                <div className="w-px h-4 bg-slate-200" />
-                <div className="flex items-center gap-1">
+                <div className="w-px h-4 bg-slate-200 shrink-0" />
+                <div className="flex items-center gap-1.5 shrink-0">
                   {INK_COLOR_SWATCHES.slice(0, 6).map((sw) => (
                     <button
                       key={sw.color}
@@ -2781,14 +2685,14 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
                     />
                   ))}
                 </div>
-                <div className="w-px h-4 bg-slate-200" />
+                <div className="w-px h-4 bg-slate-200 shrink-0" />
                 {hasSelectedImage && (
                   <>
                     <button
                       type="button"
                       onClick={() => handleScaleSelectedImages(0.85)}
                       title="Thu nhỏ ảnh"
-                      className="px-2 py-1 rounded-md text-xs font-semibold text-slate-700 hover:bg-slate-100 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                      className="px-2 py-1 rounded-lg text-xs font-semibold text-slate-700 hover:bg-slate-100 flex items-center gap-1 cursor-pointer whitespace-nowrap"
                     >
                       <ZoomOut size={13} />
                       <span>Nhỏ</span>
@@ -2797,18 +2701,18 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
                       type="button"
                       onClick={() => handleScaleSelectedImages(1.18)}
                       title="Phóng to ảnh"
-                      className="px-2 py-1 rounded-md text-xs font-semibold text-slate-700 hover:bg-slate-100 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                      className="px-2 py-1 rounded-lg text-xs font-semibold text-slate-700 hover:bg-slate-100 flex items-center gap-1 cursor-pointer whitespace-nowrap"
                     >
                       <ZoomIn size={13} />
                       <span>Lớn</span>
                     </button>
-                    <div className="w-px h-4 bg-slate-200" />
+                    <div className="w-px h-4 bg-slate-200 shrink-0" />
                   </>
                 )}
                 <button
                   type="button"
                   onClick={handleDuplicateSelected}
-                  className="px-2 py-1 rounded-md text-xs font-semibold text-slate-700 hover:bg-slate-100 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                  className="px-2 py-1 rounded-lg text-xs font-semibold text-slate-700 hover:bg-slate-100 flex items-center gap-1 cursor-pointer whitespace-nowrap"
                 >
                   <Copy size={13} />
                   <span>Nhân bản</span>
@@ -2816,7 +2720,7 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
                 <button
                   type="button"
                   onClick={handleDeleteSelected}
-                  className="px-2 py-1 rounded-md text-xs font-semibold text-rose-600 hover:bg-rose-50 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                  className="px-2 py-1 rounded-lg text-xs font-semibold text-rose-600 hover:bg-rose-50 flex items-center gap-1 cursor-pointer whitespace-nowrap"
                 >
                   <Trash2 size={13} />
                   <span>Xóa</span>
@@ -2826,10 +2730,10 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
 
             {/* Exam Review Import Progress Banner */}
             {examImportProgress && (
-              <div className="absolute top-3 left-1/2 -translate-x-1/2 z-40 bg-blue-700 text-white text-xs font-bold px-4 py-2.5 rounded-xl shadow-xl flex items-center gap-2.5 animate-in fade-in">
+              <div className="absolute top-3 left-1/2 -translate-x-1/2 z-40 bg-blue-700 text-white text-xs font-semibold px-4 py-2.5 rounded-xl shadow-xl flex items-center gap-2.5 animate-in fade-in">
                 <Loader2 size={15} className="animate-spin shrink-0" />
-                <span>
-                  Đang chuyển câu hỏi đề "{examImportProgress.title}" vào ghi chú (
+                <span className="tabular-nums">
+                  Đang chuyển câu hỏi đề &ldquo;{examImportProgress.title}&rdquo; vào ghi chú (
                   {examImportProgress.current}/{examImportProgress.total})...
                 </span>
               </div>
@@ -2837,8 +2741,8 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
 
             {/* Floating Toast Notification */}
             {toastMsg && (
-              <div className="absolute top-3 right-3 z-30 bg-slate-900 text-white text-xs font-semibold px-3.5 py-2 rounded-lg shadow-lg flex items-center gap-2 animate-in fade-in">
-                <Check size={14} className="text-emerald-400" />
+              <div className="absolute top-3 right-3 z-30 bg-slate-900 text-white text-xs font-semibold px-3.5 py-2 rounded-xl shadow-lg flex items-center gap-2 animate-in fade-in">
+                <Check size={14} className="text-emerald-400 shrink-0" />
                 <span>{toastMsg}</span>
               </div>
             )}
@@ -2848,7 +2752,7 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
               ref={viewportRef}
               onScroll={handleViewportScroll}
               onWheel={handleViewportWheel}
-              className="flex-1 overflow-auto p-1.5 sm:p-2.5"
+              className="flex-1 overflow-auto p-2 sm:p-5 pb-24"
             >
               <div className="min-w-full w-max flex flex-col items-center">
                 {(activeNotebook?.pages || [activePage]).map((pg, idx, arr) => (
@@ -2881,16 +2785,297 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
                 ))}
 
                 {/* Bottom Manual Add Page Button */}
-                <div className="py-5 flex items-center justify-center shrink-0">
+                <div className="pt-5 pb-4 flex items-center justify-center shrink-0">
                   <button
                     type="button"
                     onClick={appendPageAndScroll}
-                    className="px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-blue-50 hover:border-blue-300 text-slate-700 text-xs font-semibold shadow-xs flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                    className="h-9 px-4 rounded-xl border border-slate-200/90 bg-white hover:bg-blue-50 hover:border-blue-300 text-slate-700 hover:text-blue-700 text-xs font-semibold shadow-xs flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
                   >
                     <Plus size={14} className="text-blue-600" />
                     <span>Thêm trang mới</span>
                   </button>
                 </div>
+              </div>
+            </div>
+
+            {/* ============================================================ */}
+            {/* FLOATING STUDIO INK DOCK & SHAPE RULER POPOVER               */}
+            {/* ============================================================ */}
+            {showShapeMenu && (
+              <div
+                ref={shapePopoverRef}
+                role="dialog"
+                aria-label="Bảng chọn hình học và văn bản"
+                className="absolute bottom-[70px] left-1/2 -translate-x-1/2 sm:translate-x-0 sm:left-auto sm:right-6 z-40 w-[282px] bg-white/98 backdrop-blur-md border border-slate-200 rounded-2xl shadow-2xl p-3 animate-in fade-in zoom-in-95 duration-100"
+              >
+                <div className="flex items-center justify-between px-1 pb-2 mb-1.5 border-b border-slate-100">
+                  <span className="text-[11px] font-bold text-slate-700 uppercase tracking-wider">
+                    Thước hình & Văn bản
+                  </span>
+                  <span className="text-[10px] font-medium text-slate-400">Giữ Shift: căn đều</span>
+                </div>
+                <div className="grid grid-cols-6 gap-1">
+                  {RULER_GRID_ITEMS.map((item) => {
+                    const isActive = tool === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => {
+                          if (item.id === 'text') {
+                            setTool('text');
+                          } else {
+                            setTool(item.id);
+                            setLastShapeTool(item.id);
+                          }
+                          setShowShapeMenu(false);
+                        }}
+                        title={item.label}
+                        aria-label={item.label}
+                        aria-pressed={isActive}
+                        className={`w-10 h-10 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
+                          isActive
+                            ? 'bg-blue-600 text-white shadow-xs'
+                            : 'text-slate-800 hover:bg-slate-100'
+                        }`}
+                      >
+                        <ShapeGlyph shape={item.id} size={19} />
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            <div
+              aria-label="Thanh công cụ viết tay"
+              className="absolute bottom-3 left-1/2 -translate-x-1/2 z-30 max-w-[calc(100%-1rem)] bg-white/95 backdrop-blur-md border border-slate-200/90 shadow-[0_12px_32px_-4px_rgba(15,23,42,0.14),0_2px_6px_rgba(15,23,42,0.06)] rounded-2xl px-2.5 py-1.5 flex items-center gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar"
+            >
+              {/* Active Pen Nib Circle */}
+              <button
+                type="button"
+                onClick={() => setTool('pen')}
+                title="Bút mực viết tay"
+                className="w-8 h-8 rounded-xl flex items-center justify-center text-white shadow-xs shrink-0 cursor-pointer transition-transform hover:scale-105"
+                style={{
+                  backgroundColor:
+                    tool === 'highlighter'
+                      ? '#1e293b'
+                      : penColor === '#ffffff'
+                      ? '#334155'
+                      : penColor,
+                }}
+              >
+                <PenNibIcon size={15} />
+              </button>
+
+              {/* Pen Color Dots + Custom Picker */}
+              <div className="flex items-center gap-1.5 px-1 shrink-0">
+                {SCRBLE_PEN_SWATCHES.map((sw) => {
+                  const selected =
+                    tool !== 'highlighter' && penColor.toLowerCase() === sw.color.toLowerCase();
+                  return (
+                    <button
+                      key={sw.color}
+                      type="button"
+                      onClick={() => {
+                        setPenColor(sw.color);
+                        if (tool === 'highlighter' || tool === 'eraser_stroke') {
+                          setTool('pen');
+                        }
+                      }}
+                      title={`Màu mực: ${sw.label}`}
+                      className={`rounded-full transition-transform cursor-pointer shrink-0 ${
+                        selected
+                          ? 'w-4 h-4 ring-2 ring-blue-500 ring-offset-1 scale-105'
+                          : 'w-3 h-3 hover:scale-120 opacity-85 hover:opacity-100'
+                      }`}
+                      style={{ backgroundColor: sw.color }}
+                    />
+                  );
+                })}
+
+                <label
+                  title="Chọn màu tùy chỉnh"
+                  className="w-5 h-5 rounded-full border border-slate-300 overflow-hidden cursor-pointer flex items-center justify-center bg-slate-50 hover:bg-slate-100 shrink-0"
+                >
+                  <Palette size={11} className="text-slate-600" />
+                  <input
+                    type="color"
+                    value={activeColor}
+                    onChange={(e) => {
+                      if (tool === 'highlighter') setHighlighterColor(e.target.value);
+                      else {
+                        setPenColor(e.target.value);
+                        if (tool === 'eraser_stroke') setTool('pen');
+                      }
+                    }}
+                    className="sr-only"
+                  />
+                </label>
+              </div>
+
+              <div className="w-px h-5 bg-slate-200/80 shrink-0" />
+
+              {/* Highlighter Vibrant Circles */}
+              <div className="flex items-center gap-1.5 shrink-0">
+                {SCRBLE_HIGHLIGHTER_SWATCHES.map((sw) => {
+                  const selected =
+                    tool === 'highlighter' &&
+                    highlighterColor.toLowerCase() === sw.color.toLowerCase();
+                  return (
+                    <button
+                      key={sw.color}
+                      type="button"
+                      onClick={() => {
+                        setHighlighterColor(sw.color);
+                        setTool('highlighter');
+                      }}
+                      title={`Bút dạ quang: ${sw.label}`}
+                      className={`w-5 h-5 rounded-full transition-transform cursor-pointer shrink-0 ${
+                        selected
+                          ? 'ring-2 ring-slate-900 ring-offset-1 scale-110'
+                          : 'hover:scale-110 opacity-90 hover:opacity-100'
+                      }`}
+                      style={{ backgroundColor: sw.color }}
+                    />
+                  );
+                })}
+              </div>
+
+              <div className="w-px h-5 bg-slate-200/80 shrink-0" />
+
+              {/* Stroke Width Track */}
+              <div className="flex items-center gap-1 bg-slate-100/90 rounded-xl px-1 py-0.5 shrink-0">
+                {(tool === 'highlighter' ? [14, 22, 34] : [2, 3.5, 6.5]).map((w, idx) => {
+                  const sizePx = idx === 0 ? 5 : idx === 1 ? 8 : 12;
+                  const selected = Math.abs(activeWidth - w) < 0.7;
+                  return (
+                    <button
+                      key={w}
+                      type="button"
+                      onClick={() => {
+                        if (tool === 'highlighter') setHighlighterWidth(w);
+                        else setPenWidth(w);
+                      }}
+                      title={`Cỡ nét ${w}px`}
+                      className={`w-6 h-6 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
+                        selected ? 'bg-white shadow-2xs ring-1 ring-slate-300' : 'hover:bg-white/60'
+                      }`}
+                    >
+                      <span
+                        className="rounded-full block bg-slate-900"
+                        style={{ width: sizePx, height: sizePx }}
+                      />
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="w-px h-5 bg-slate-200/80 shrink-0" />
+
+              {/* Primary Drawing Tools */}
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setTool('pen')}
+                  title="Bút mực tự do (hỗ trợ lực nhấn)"
+                  className={`w-8 h-8 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
+                    tool === 'pen'
+                      ? 'bg-blue-600 text-white shadow-xs'
+                      : 'text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  <PenLine size={16} />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setTool('pencil')}
+                  title="Bút chì nét đều"
+                  className={`w-8 h-8 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
+                    tool === 'pencil'
+                      ? 'bg-blue-600 text-white shadow-xs'
+                      : 'text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  <Pencil size={15} />
+                </button>
+
+                <button
+                  ref={activeShapeBtnRef}
+                  type="button"
+                  onClick={() => {
+                    if (!isShapeActive && tool !== 'text') {
+                      setTool(lastShapeTool);
+                    } else {
+                      setShowShapeMenu((v) => !v);
+                    }
+                    setShowSettingsMenu(false);
+                    setShowZoomMenu(false);
+                  }}
+                  title="Thước hình học & Văn bản (nhấn lần nữa để chọn hình)"
+                  className={`h-8 px-2 rounded-xl flex items-center gap-1 transition-colors cursor-pointer ${
+                    isShapeActive || tool === 'text'
+                      ? 'bg-blue-600 text-white shadow-xs'
+                      : 'text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  <ShapeGlyph shape={tool === 'text' ? 'text' : lastShapeTool} size={17} />
+                  <ChevronDown size={12} className="opacity-75" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setTool('eraser_stroke')}
+                  title="Tẩy nét (chạm hoặc quét qua nét cần xóa)"
+                  className={`w-8 h-8 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
+                    tool === 'eraser_stroke'
+                      ? 'bg-rose-600 text-white shadow-xs'
+                      : 'text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  <Eraser size={16} />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setTool('select')}
+                  title="Chọn, di chuyển, phóng to/nhỏ ảnh & đổi màu"
+                  className={`w-8 h-8 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
+                    tool === 'select'
+                      ? 'bg-blue-600 text-white shadow-xs'
+                      : 'text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  <Lasso size={16} />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setTool('laser')}
+                  title="Đèn Laser chỉ bài"
+                  className={`w-8 h-8 rounded-xl hidden sm:flex items-center justify-center transition-colors cursor-pointer ${
+                    tool === 'laser'
+                      ? 'bg-rose-600 text-white shadow-xs'
+                      : 'text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  <Sparkles size={15} />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setStylusOnly((s) => !s)}
+                  title={stylusOnly ? 'Đang bật chế độ chỉ bút cảm ứng' : 'Bật chế độ chỉ bút cảm ứng'}
+                  className={`w-8 h-8 rounded-xl hidden md:flex items-center justify-center transition-colors cursor-pointer ${
+                    stylusOnly
+                      ? 'bg-emerald-600 text-white shadow-xs'
+                      : 'text-slate-500 hover:bg-slate-100 hover:text-slate-700'
+                  }`}
+                >
+                  <PenTool size={15} />
+                </button>
               </div>
             </div>
           </div>
