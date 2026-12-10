@@ -759,8 +759,24 @@ app.post('/api/gemini/parse-pdf', async (req, res) => {
     }
 
     const rawContent = latexText || wordText || extractedPdfText || pdfText || '';
-    // Khử sạch header/footer, số trang, watermark PDF trước khi bóc tách cấu trúc đề
-    const cleanedContent = cleanPdfNoiseAndOcr(rawContent).cleanedText || rawContent;
+    const isLatexPayload = Boolean(latexText && String(latexText).trim().length > 0);
+    // Nếu là mã LaTeX có cấu trúc chuẩn (\begin{ex}, \choice, \choiceTF, \shortans), giải mã chuẩn xác ngay trên server
+    if (
+      isLatexPayload &&
+      /\\begin\{(?:ex|bt|vd|cau|cauhoi|baitap|exercise|question|problem|quiz|tasks|listEX|enumerate)\}|\\choice|\\choiceTFt?|\\choicetf|\\shortans|\\loigiai|\\immini/i.test(
+        String(latexText)
+      )
+    ) {
+      const directLatexExam = parseExamFromLatexOrText(String(latexText), grade, durationMinutes, examTitle);
+      if (directLatexExam && directLatexExam.questions && directLatexExam.questions.length > 0) {
+        return res.json({ success: true, parsedExam: directLatexExam, source: 'latex_parser', textExtracted: false });
+      }
+    }
+
+    // Chỉ chạy bộ lọc rác PDF/OCR cho tài liệu PDF/Word/ảnh scan, không làm biến dạng mã nguồn LaTeX thuần
+    const cleanedContent = isLatexPayload
+      ? String(latexText).normalize('NFC')
+      : cleanPdfNoiseAndOcr(rawContent).cleanedText || rawContent;
 
     // Nếu không có API Key, chuyển sang sử dụng bộ bóc tách thông minh Regex/LaTeX nội bộ
     const activeClient = getActiveGeminiClient();

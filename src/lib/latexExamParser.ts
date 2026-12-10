@@ -421,6 +421,13 @@ export function extractAnswerKeysFromTable(fullText: string, forceTreatAsAnswerS
     answerText = answerSectionMatch[0];
   }
 
+  answerText = answerText
+    .replace(/\\begin\{tabular\}(?:\[[^\]]*\])?\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}/gi, '\n')
+    .replace(/\\end\{tabular\}/gi, '\n')
+    .replace(/\\hline|\\cline\{[^}]*\}/gi, '\n')
+    .replace(/\\\\/g, '\n')
+    .replace(/\\textbf\{([^}]*)\}/gi, '$1');
+
   const lines = answerText.split(/\r?\n/);
   let currentPart: 'unknown' | 'p1' | 'p2' | 'p3' = 'unknown';
   let activeTfQuestionNum: number | null = null;
@@ -441,19 +448,19 @@ export function extractAnswerKeysFromTable(fullText: string, forceTreatAsAnswerS
     if (!line || !nextLine) return false;
 
     // Dạng bảng ngang 2 dòng:
-    // Dòng 1: "Câu | 1 | 2 | 3 | 4" hoặc "Câu 1 | Câu 2 | Câu 3" hoặc "1. 2. 3."
-    // Dòng 2: "Đáp án | A | B | C | D" hoặc "A  B  C  D  A"
+    // Dòng 1: "Câu | 1 | 2 | 3 | 4" hoặc "Câu & 1 & 2 & 3" hoặc "1. 2. 3."
+    // Dòng 2: "Đáp án | A | B | C | D" hoặc "Đáp án & A & B & C & D"
     const numTokens = line
-      .replace(/^(?:Câu|Bài|STT)\s*[:\|]?\s*/i, '')
-      .split(/[\s\|\t,;]+/)
+      .replace(/^(?:Câu|Bài|STT)\s*[:\|&]?\s*/i, '')
+      .split(/[\s\|\t,;&]+/)
       .map((t) => t.replace(/^(?:Câu|Bài)\s*/i, '').replace(/[\.\:\)]+$/, '').trim())
       .filter((t) => /^\d{1,2}$/.test(t))
       .map((t) => parseInt(t, 10));
 
     if (numTokens.length >= 2) {
       const nextTokens = nextLine
-        .replace(/^(?:Đáp\s*án|Đ\.?\s*án|ĐA|Chọn|Kết\s*quả|KQ)\s*[:\|]?\s*/i, '')
-        .split(/[\s\|\t,;]+/)
+        .replace(/^(?:Đáp\s*án|Đ\.?\s*án|ĐA|Chọn|Kết\s*quả|KQ)\s*[:\|&]?\s*/i, '')
+        .split(/[\s\|\t,;&]+/)
         .map((t) => t.trim())
         .filter(Boolean);
 
@@ -525,7 +532,7 @@ export function extractAnswerKeysFromTable(fullText: string, forceTreatAsAnswerS
     }
 
     // 1. Quét đáp án Đúng/Sai dạng tường minh: "Câu 1: a-Đ, b-S, c-Đ, d-S" hoặc "1. aĐ bS cĐ dS"
-    const tfExplicitRegex = /(?:Câu\s*)?(\d+)\s*[:\.\|\-\)\s]+((?:[a-d]\s*[:\.\-–—\)]*\s*(?:Đúng|Sai|True|False|[ĐS])\s*[,;\|\s]*){2,4})/gi;
+    const tfExplicitRegex = /(?:Câu\s*)?(\d+)\s*[:\.\|\-\)\s&]+((?:[a-d]\s*[:\.\-–—\)]*\s*(?:Đúng|Sai|True|False|[ĐS])\s*[,;\|\s&]*){2,4})/gi;
     let tfMatch;
     let matchedTfOnLine = false;
     while ((tfMatch = tfExplicitRegex.exec(line)) !== null) {
@@ -549,7 +556,7 @@ export function extractAnswerKeysFromTable(fullText: string, forceTreatAsAnswerS
     }
 
     // Dạng gọn 4 ký tự Đ/S: "1 | Đ | S | Đ | S" hoặc "Câu 1: Đ - S - Đ - Đ" hoặc "1. ĐSĐS"
-    const tfCompactRegex = /(?:Câu\s*)?(\d+)\s*[:\.\|\-\)\s]+([ĐSTF])\s*[-–,\|\s]*([ĐSTF])\s*[-–,\|\s]*([ĐSTF])\s*[-–,\|\s]*([ĐSTF])(?![a-zA-ZÀ-ỹ])/gi;
+    const tfCompactRegex = /(?:Câu\s*)?(\d+)\s*[:\.\|\-\)\s&]+([ĐSTF])\s*[-–,\|\s&]*([ĐSTF])\s*[-–,\|\s&]*([ĐSTF])\s*[-–,\|\s&]*([ĐSTF])(?![a-zA-ZÀ-ỹ])/gi;
     let tfCompactMatch;
     while ((tfCompactMatch = tfCompactRegex.exec(line)) !== null) {
       if (currentPart === 'p2' || currentPart === 'unknown') {
@@ -591,7 +598,7 @@ export function extractAnswerKeysFromTable(fullText: string, forceTreatAsAnswerS
 
     // 2. Quét đáp án Phần I MCQ: dạng "1.A 2.B", "1-A", "1 | A", "1) A", "1,A", "Câu 1: Đáp án A", "1A 2B 3C"
     if (currentPart === 'p1' || currentPart === 'unknown') {
-      const explicitChoiceMatch = line.match(/^(?:Câu|Bài)?\s*(\d+)\s*[\.\:\-\|\),;]*\s*(?:Đáp\s*án|Chọn|ĐA)?\s*[:\.\-\|\(\[]*\s*([A-D])[\)\]]?\s*$/i);
+      const explicitChoiceMatch = line.match(/^(?:Câu|Bài)?\s*(\d+)\s*[\.\:\-\|\),;&]*\s*(?:Đáp\s*án|Chọn|ĐA)?\s*[:\.\-\|\(\[&]*\s*([A-D])[\)\]]?\s*$/i);
       if (explicitChoiceMatch) {
         const qNum = parseInt(explicitChoiceMatch[1], 10);
         const ans = explicitChoiceMatch[2].toUpperCase() as 'A' | 'B' | 'C' | 'D';
@@ -602,7 +609,7 @@ export function extractAnswerKeysFromTable(fullText: string, forceTreatAsAnswerS
         }
       }
 
-      const mcqRegex = /(?:Câu\s*)?(\d+)\s*[\.\s:\-\|\),;]*\s*(?:Đáp\s*án\s*[:\.]?\s*)?([A-D])(?![a-zA-Z0-9À-ỹ])/gi;
+      const mcqRegex = /(?:Câu\s*)?(\d+)\s*[\.\s:\-\|\),;&]*\s*(?:Đáp\s*án\s*[:\.]?\s*)?([A-D])(?![a-zA-Z0-9À-ỹ])/gi;
       let mMatch;
       while ((mMatch = mcqRegex.exec(line)) !== null) {
         const qNum = parseInt(mMatch[1], 10);
@@ -616,7 +623,7 @@ export function extractAnswerKeysFromTable(fullText: string, forceTreatAsAnswerS
 
     // 3. Quét đáp án Phần III Trả lời ngắn: "Câu 1: 15", "Câu 1. Đáp số: -3,5" hoặc "1 | -3,5" hoặc "1. 2025" hoặc "-12/5"
     if (currentPart === 'p3' || currentPart === 'unknown') {
-      const shortRegex = /(?:Câu\s*)?(\d+)\s*[\.\s:\-\|\)]+(?:\s*(?:Đáp\s*(?:án|số)|KQ|ĐA)\s*[:\.\-\s]*)?\s*([-+]?\d+(?:[\.,\/]\d+)?)(?=\s|$|\||,|;)/gi;
+      const shortRegex = /(?:Câu\s*)?(\d+)\s*[\.\s:\-\|\)&]+(?:\s*(?:Đáp\s*(?:án|số)|KQ|ĐA)\s*[:\.\-\s]*)?\s*([-+]?\d+(?:[\.,\/]\d+)?)(?=\s|$|\||,|;|&)/gi;
       let sMatch;
       while ((sMatch = shortRegex.exec(line)) !== null) {
         const qNum = parseInt(sMatch[1], 10);
@@ -804,7 +811,7 @@ export function parseExamFromLatexOrText(
 
   // Tách các khối câu hỏi đa năng:
   // Hỗ trợ xen kẽ cả môi trường LaTeX (\begin{ex}...\end{ex}) VÀ các thẻ \section*{PHẦN...}, dữ kiện chung, hoặc câu hỏi viết ngoài môi trường
-  const envRegex = /\\begin\{(?:ex|bt|vd|cau|exercise|question)\}(?:\[([^\]]*)\])?([\s\S]*?)\\end\{(?:ex|bt|vd|cau|exercise|question)\}/gi;
+  const envRegex = /\\begin\{(?:ex|bt|vd|cau|cauhoi|baitap|exercise|question|problem|quiz)\}(?:\[([^\]]*)\])?(?:\[([^\]]*)\])?([\s\S]*?)\\end\{(?:ex|bt|vd|cau|cauhoi|baitap|exercise|question|problem|quiz)\}/gi;
   const questionBoundaryRegex = /(?=(?:\\section\*?\{|PHẦN\s+[I|V|X\d]+|(?:\r?\n|^)\s*(?:\\textbf\{|\\bfseries\s+|{\\bf\s+|\*\*|<b>)?\s*(?:\\item\s+(?:\[[^\]]*\]\s*)?)?(?:(?:Câu|CÂU|Bài|BÀI|Ví\s+dụ|VD|Question|Q)\s*\d+|\[(?:Câu|CÂU|Bài|Question)\s*\d+\]|Dữ\s+kiện\s+sau|Dựa\s+vào\s+thông\s+tin|Trích\s+đoạn\s+sau|Thông\s+tin\s+chung)[\.:\-\/\s\)\b]))/gi;
 
   interface RawBlockItem {
@@ -812,6 +819,13 @@ export function parseExamFromLatexOrText(
     citation?: string;
   }
   const rawBlocks: RawBlockItem[] = [];
+
+  const cleanEnvCitation = (c1?: string, c2?: string): string | undefined => {
+    const candidates = [c1, c2].map((s) => (s || '').trim()).filter(Boolean);
+    // Loại bỏ mã ID kiểu ex_test như [2D1H1-2], [0H2K3-1]
+    const meaningful = candidates.filter((c) => !/^\d[A-Z]\d[YHKVG]\d(?:-\d+)?$/i.test(c));
+    return meaningful[0];
+  };
 
   const pushGapBlocks = (gapText: string, seenAnyBlock: boolean) => {
     const trimmedGap = gapText.trim();
@@ -838,8 +852,8 @@ export function parseExamFromLatexOrText(
   while ((match = envRegex.exec(bodyWithoutAnswerSection)) !== null) {
     hasEnvBlocks = true;
     pushGapBlocks(bodyWithoutAnswerSection.slice(lastEnvEnd, match.index), rawBlocks.length > 0);
-    const citation = match[1]?.trim();
-    const body = match[2]?.trim();
+    const citation = cleanEnvCitation(match[1], match[2]);
+    const body = match[3]?.trim();
     if (body && body.length > 8) {
       rawBlocks.push({ body, citation });
     }
@@ -856,11 +870,11 @@ export function parseExamFromLatexOrText(
     for (const b of splitByQuestion) {
       const trimmed = b.trim();
       if (trimmed.length > 8) {
-        const headCitMatch = trimmed.match(/^\\begin\{(?:ex|bt|vd|cau|exercise|question)\}(?:\[([^\]]*)\])?([\s\S]*)$/i);
+        const headCitMatch = trimmed.match(/^\\begin\{(?:ex|bt|vd|cau|cauhoi|baitap|exercise|question|problem|quiz)\}(?:\[([^\]]*)\])?(?:\[([^\]]*)\])?([\s\S]*)$/i);
         if (headCitMatch) {
           rawBlocks.push({
-            body: headCitMatch[2].replace(/\\end\{(?:ex|bt|vd|cau|exercise|question)\}/gi, '').trim(),
-            citation: headCitMatch[1]?.trim(),
+            body: headCitMatch[3].replace(/\\end\{(?:ex|bt|vd|cau|cauhoi|baitap|exercise|question|problem|quiz)\}/gi, '').trim(),
+            citation: cleanEnvCitation(headCitMatch[1], headCitMatch[2]),
           });
         } else {
           rawBlocks.push({ body: trimmed });
@@ -893,33 +907,39 @@ export function parseExamFromLatexOrText(
     let inQuestionCitation = blockItem.citation;
     const lowerBlock = block.toLowerCase();
 
-    // 1. Nhận diện và chuyển đổi section nếu phát hiện tiêu đề phân loại chuẩn BGD
-    if (
-      lowerBlock.includes('phần ii') ||
-      lowerBlock.includes('phần 2') ||
-      lowerBlock.includes('đúng sai') ||
-      lowerBlock.includes('đúng/sai') ||
-      lowerBlock.includes('true/false')
-    ) {
-      activeSectionPart = 'part_2_true_false';
-      activeSharedContext = null; // Reset dữ kiện chung khi sang phần thi mới
-    } else if (
-      lowerBlock.includes('phần iii') ||
-      lowerBlock.includes('phần 3') ||
-      lowerBlock.includes('trả lời ngắn') ||
-      lowerBlock.includes('điền đáp số') ||
-      lowerBlock.includes('short answer')
-    ) {
-      activeSectionPart = 'part_3_short_answer';
-      activeSharedContext = null;
-    } else if (
-      lowerBlock.includes('phần i') ||
-      lowerBlock.includes('phần 1') ||
-      lowerBlock.includes('nhiều phương án') ||
-      lowerBlock.includes('trắc nghiệm 4 lựa chọn')
-    ) {
-      activeSectionPart = 'part_1_mcq';
-      activeSharedContext = null;
+    // 1. Nhận diện và chuyển đổi section chỉ khi đầu khối là tiêu đề PHẦN / \section rõ ràng
+    const headerScope = block.split(/\r?\n/)[0].toLowerCase();
+    const looksLikeSectionHeader =
+      /^\s*(?:\\(?:sub)?section\*?\{|phần\s+[ivx\d])/i.test(block) ||
+      (!inQuestionCitation && block.length < 180 && !/(?:Câu|Bài|Question)\s*\d+|\\choice/i.test(block));
+    if (looksLikeSectionHeader) {
+      if (
+        headerScope.includes('phần ii') ||
+        headerScope.includes('phần 2') ||
+        headerScope.includes('đúng sai') ||
+        headerScope.includes('đúng/sai') ||
+        headerScope.includes('true/false')
+      ) {
+        activeSectionPart = 'part_2_true_false';
+        activeSharedContext = null;
+      } else if (
+        headerScope.includes('phần iii') ||
+        headerScope.includes('phần 3') ||
+        headerScope.includes('trả lời ngắn') ||
+        headerScope.includes('điền đáp số') ||
+        headerScope.includes('short answer')
+      ) {
+        activeSectionPart = 'part_3_short_answer';
+        activeSharedContext = null;
+      } else if (
+        headerScope.includes('phần i') ||
+        headerScope.includes('phần 1') ||
+        headerScope.includes('nhiều phương án') ||
+        headerScope.includes('trắc nghiệm 4 lựa chọn')
+      ) {
+        activeSectionPart = 'part_1_mcq';
+        activeSharedContext = null;
+      }
     }
 
     // 2. Kiểm tra xem block này có phải CHỈ LÀ LỜI DẪN / HƯỚNG DẪN QUY CHẾ PHẦN THI không
@@ -936,7 +956,7 @@ export function parseExamFromLatexOrText(
 
     // 4. Nếu block có chứa tiêu đề phần thi ở đầu và theo sau là câu hỏi, ta giữ lại câu hỏi
     const strippedHeader = block
-      .replace(/^(?:\\section\*?\{[^}]*\}|PHẦN\s+[I|V|X\d]+[^\n\r]*)/i, '')
+      .replace(/^(?:\\(?:sub)?section\*?\{[^}]*\}|PHẦN\s+[I|V|X\d]+[^\n\r]*)/i, '')
       .trim();
 
     if (!strippedHeader || strippedHeader.length < 8) {
@@ -955,20 +975,26 @@ export function parseExamFromLatexOrText(
       }
     }
 
-    // 6. Tách phần lời giải \loigiai{...} hoặc Lời giải:...
-    const loigiaiMatch = questionBody.match(/\\(?:loigiai|huongdan)/);
-    if (loigiaiMatch && loigiaiMatch.index !== undefined) {
-      const loigiaiIdx = loigiaiMatch.index;
-      const extractedLoigiai = extractBalancedBraces(questionBody, loigiaiIdx, 1);
-      if (extractedLoigiai.length > 0) {
-        explanationText = extractedLoigiai[0].trim();
-      }
-      questionBody = questionBody.slice(0, loigiaiIdx).trim();
+    // 6. Tách phần lời giải \loigiai{...}, \begin{loigiai}...\end{loigiai} hoặc Lời giải:...
+    const loigiaiEnvMatch = questionBody.match(/\\begin\{(loigiai|huongdan)\}([\s\S]*?)\\end\{\1\}/i);
+    if (loigiaiEnvMatch && loigiaiEnvMatch.index !== undefined) {
+      explanationText = loigiaiEnvMatch[2].trim() || explanationText;
+      questionBody = (questionBody.slice(0, loigiaiEnvMatch.index) + questionBody.slice(loigiaiEnvMatch.index + loigiaiEnvMatch[0].length)).trim();
     } else {
-      const lgTextMatch = questionBody.match(/(?:Lời giải|Hướng dẫn giải|HDG|HD)\s*[:\.]\s*([\s\S]*)$/i);
-      if (lgTextMatch && lgTextMatch.index !== undefined) {
-        explanationText = lgTextMatch[1].trim();
-        questionBody = questionBody.slice(0, lgTextMatch.index).trim();
+      const loigiaiMatch = questionBody.match(/\\(?:loigiai|huongdan)(?![a-zA-Z])/);
+      if (loigiaiMatch && loigiaiMatch.index !== undefined) {
+        const loigiaiIdx = loigiaiMatch.index;
+        const extractedLoigiai = extractBalancedBraces(questionBody, loigiaiIdx, 1);
+        if (extractedLoigiai.length > 0) {
+          explanationText = extractedLoigiai[0].trim();
+        }
+        questionBody = questionBody.slice(0, loigiaiIdx).trim();
+      } else {
+        const lgTextMatch = questionBody.match(/(?:Lời giải|Hướng dẫn giải|HDG|HD)\s*[:\.]\s*([\s\S]*)$/i);
+        if (lgTextMatch && lgTextMatch.index !== undefined) {
+          explanationText = lgTextMatch[1].trim();
+          questionBody = questionBody.slice(0, lgTextMatch.index).trim();
+        }
       }
     }
 
@@ -1010,7 +1036,7 @@ export function parseExamFromLatexOrText(
     const formatFullPrompt = (rawPrompt: string): string => {
       let result = rawPrompt
         .replace(/^(?:\\item\s+|\[?(?:Câu|CÂU|Bài)\s*\d+\]?[:\.]?\s*)/i, '')
-        .replace(/\\end\{(?:ex|bt|vd|cau)\}/g, '')
+        .replace(/\\end\{(?:ex|bt|vd|cau|cauhoi|baitap|exercise|question|problem|quiz)\}/gi, '')
         .trim();
 
       // Nếu câu có trích dẫn nguồn riêng (In-question citation)
@@ -1182,16 +1208,24 @@ export function parseExamFromLatexOrText(
       let prompt = '';
       const subItems: any[] = [];
 
+      const resolveTfItemCorrectness = (rawItemsList: string[], itemRaw: string): boolean => {
+        const hasAnyExplicitTrue = rawItemsList.some((x) =>
+          /\\True(?:TF)?(?![a-zA-Z])|\(\s*(?:Đúng|True|Đ)\s*\)|\[\s*(?:Đúng|True|Đ)\s*\]/i.test(x)
+        );
+        const hasItemTrue = /\\True(?:TF)?(?![a-zA-Z])|\(\s*(?:Đúng|True|Đ)\s*\)|\[\s*(?:Đúng|True|Đ)\s*\]/i.test(itemRaw);
+        const hasItemFalse = /\\False(?:TF)?(?![a-zA-Z])|\(\s*(?:Sai|S|False|F)\s*\)|\[\s*(?:Sai|S|False|F)\s*\]/i.test(itemRaw);
+        if (hasItemFalse) return false;
+        if (hasAnyExplicitTrue) return hasItemTrue;
+        return true;
+      };
+
       if (hasChoiceTF) {
         const choiceTfIdx = questionBody.indexOf('\\choiceTF');
         prompt = questionBody.slice(0, choiceTfIdx);
         const tfBraces = extractBalancedBraces(questionBody, choiceTfIdx, 4);
         const subKeys = ['a', 'b', 'c', 'd'];
         tfBraces.forEach((bText, idx) => {
-          let isCorrect = !bText.includes('\\False') && !bText.includes('\\FalseTF');
-          if (/\((?:Sai|S|False)\)|\[(?:Sai|S|False)\]/i.test(bText)) {
-            isCorrect = false;
-          }
+          const isCorrect = resolveTfItemCorrectness(tfBraces, bText);
           let cleanText = bText
             .replace(/\\(?:True|False|TrueTF|FalseTF)(?![a-zA-Z])/g, '')
             .replace(/^(?:[a-d]\s*[\)\.]\s*)/i, '')
@@ -1208,13 +1242,10 @@ export function parseExamFromLatexOrText(
         });
       } else if (hasEnumTf && enumMatch) {
         prompt = questionBody.slice(0, enumMatch.index);
-        const tfItems = enumMatch[2].split(/\\item\s*(?:\[[^\]]*\])?/gi).map((t) => t.trim()).filter(Boolean);
+        const tfItems = enumMatch[2].split(/\\item\s*(?:\[[^\]]*\])?/gi).map((t) => t.trim()).filter(Boolean).slice(0, 4);
         const subKeys = ['a', 'b', 'c', 'd'];
-        tfItems.slice(0, 4).forEach((itemRaw, idx) => {
-          const isCorrect =
-            !itemRaw.includes('\\False') &&
-            !itemRaw.includes('\\FalseTF') &&
-            !/(?:\(|\[)\s*(?:Sai|S|False|F)\s*(?:\)|\])/i.test(itemRaw);
+        tfItems.forEach((itemRaw, idx) => {
+          const isCorrect = resolveTfItemCorrectness(tfItems, itemRaw);
           let cleanText = itemRaw
             .replace(/\\(?:True|False|TrueTF|FalseTF)(?![a-zA-Z])/g, '')
             .replace(/\((?:Đúng|Sai|Đ|S|True|False)\)/gi, '')

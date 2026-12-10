@@ -62,7 +62,7 @@ import {
   Wand2,
 } from 'lucide-react';
 import { DeleteConfirmationModal } from '../common/DeleteConfirmationModal';
-import { parseExamFromLatexOrText } from '../../lib/latexExamParser';
+import { parseExamFromLatexOrText, extractExamMetadataFromHeader } from '../../lib/latexExamParser';
 import { normalizeLatexExamSource } from '../../lib/ocrNoiseCleaner';
 import { QuestionCropStudioView } from './QuestionCropStudioView';
 import { QuestionBankPanel } from './QuestionBankPanel';
@@ -305,7 +305,10 @@ export const TeacherPortalView: React.FC<TeacherPortalViewProps> = ({
   const [aiScanStatusText, setAiScanStatusText] = useState<string>('');
   const [aiScanSource, setAiScanSource] = useState<string | null>(null);
   const [isDraggingPdf, setIsDraggingPdf] = useState<boolean>(false);
+  const [isDraggingLatex, setIsDraggingLatex] = useState<boolean>(false);
+  const [showLatexQuickPreview, setShowLatexQuickPreview] = useState<boolean>(false);
   const pdfExamInputRef = useRef<HTMLInputElement>(null);
+  const latexFileInputRef = useRef<HTMLInputElement>(null);
 
   // Cấu hình đề thi khi lưu trực tiếp từ AI / PDF / LaTeX (chỉ lưu vào Kho Đề Thi)
   const [aiMaxAttempts, setAiMaxAttempts] = useState<number>(1);
@@ -385,10 +388,10 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
     setTimeout(() => setPublishSuccessMessage(null), 3200);
   };
 
-  // Phân tích nhanh cấu trúc & lỗi cú pháp ngay khi giáo viên nhập mã LaTeX
+  // Phân tích nhanh cấu trúc, thống kê câu hỏi & lỗi cú pháp ngay khi giáo viên nhập mã LaTeX
   const latexLiveDiag = useMemo(() => {
     if (aiInputMethod !== 'latex' || !aiLatexText.trim()) {
-      return { total: 0, p1: 0, p2: 0, p3: 0, issues: [] as string[] };
+      return { total: 0, p1: 0, p2: 0, p3: 0, issues: [] as string[], previewQuestions: [] as Question[] };
     }
     const issues = validateLatexSyntax(aiLatexText);
     try {
@@ -396,9 +399,9 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
       const p1 = quick.questions.filter((q) => q.part === 'part_1_mcq').length;
       const p2 = quick.questions.filter((q) => q.part === 'part_2_true_false').length;
       const p3 = quick.questions.filter((q) => q.part === 'part_3_short_answer').length;
-      return { total: quick.questions.length, p1, p2, p3, issues };
+      return { total: quick.questions.length, p1, p2, p3, issues, previewQuestions: quick.questions };
     } catch {
-      return { total: 0, p1: 0, p2: 0, p3: 0, issues };
+      return { total: 0, p1: 0, p2: 0, p3: 0, issues, previewQuestions: [] as Question[] };
     }
   }, [aiInputMethod, aiLatexText, aiGrade, aiDuration]);
 
@@ -464,17 +467,24 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
 
     setAiScanError(null);
 
-    // Nếu là file mã nguồn LaTeX (.tex hoặc .txt) -> đọc dạng text và chuyển sang tab LaTeX
+    // Nếu là file mã nguồn LaTeX (.tex hoặc .txt) -> đọc dạng text, chuẩn hóa UTF-8 BOM và chuyển sang tab LaTeX
     if (isTexOrTxt) {
       const reader = new FileReader();
       reader.onload = () => {
-        const textContent = (reader.result as string) || '';
+        const rawText = (reader.result as string) || '';
+        const textContent = rawText.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').normalize('NFC');
+        const meta = extractExamMetadataFromHeader(textContent);
+        const cleanTitle = file.name.replace(/\.(tex|txt|latex)$/i, '').replace(/[-_]/g, ' ').trim();
+
         setAiLatexText(textContent);
+        setAiParsedExam(null);
+        setAiScanError(null);
         setAiInputMethod('latex');
-        const cleanTitle = file.name.replace(/\.(tex|txt|latex)$/i, '').replace(/[-_]/g, ' ');
-        setAiExamTitle(`Đề Thi: ${cleanTitle}`);
-        setPublishSuccessMessage(`Đã nạp thành công mã nguồn LaTeX từ tệp "${file.name}"!`);
-        setTimeout(() => setPublishSuccessMessage(null), 3500);
+        setAiExamTitle(meta.detectedTitle || `Đề Thi: ${cleanTitle}`);
+        if (meta.detectedGrade) setAiGrade(meta.detectedGrade);
+        if (meta.detectedDuration) setAiDuration(meta.detectedDuration);
+        setPublishSuccessMessage(`Đã nạp thành công mã nguồn LaTeX từ tệp "${file.name}" (${textContent.length} ký tự)!`);
+        setTimeout(() => setPublishSuccessMessage(null), 4000);
       };
       reader.readAsText(file, 'UTF-8');
       return;
@@ -637,18 +647,27 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
       const safeAiDuration = Math.max(1, Number(aiDuration) || 90);
       const hasStructuredLatexCommands =
         aiInputMethod === 'latex' &&
-        /\\begin\{(?:ex|bt|vd|cau|exercise|question|tasks|listEX)\}|\\choice|\\choiceTFt?|\\choicetf|\\shortans|\\loigiai|\\immini/i.test(aiLatexText);
+        /\\begin\{(?:ex|bt|vd|cau|cauhoi|baitap|exercise|question|problem|quiz|tasks|listEX|enumerate)\}|\\choice|\\choiceTFt?|\\choicetf|\\shortans|\\loigiai|\\immini|\\section\*?\{/i.test(aiLatexText);
 
-      // Bước 1a: Nếu người dùng nhập mã LaTeX có cấu trúc chuẩn (\begin{ex}, \choice, \choiceTF, \shortans),
-      // ưu tiên bộ giải mã LaTeX chuẩn xác tức thì trước khi nhờ AI (tránh sai lệch công thức).
-      if (hasStructuredLatexCommands) {
+      // Bước 1a: Khi ở chế độ Mã LaTeX, ưu tiên bộ giải mã LaTeX chuẩn xác nếu mã có lệnh LaTeX hoặc đã bóc được bộ câu hỏi rõ ràng
+      if (aiInputMethod === 'latex') {
         const directParsed = parseExamFromLatexOrText(
           aiLatexText,
           aiGrade,
           safeAiDuration,
           aiExamTitle.trim() || undefined
         );
-        if (directParsed && directParsed.questions && directParsed.questions.length > 0) {
+        const hasRealQuestions =
+          directParsed?.questions &&
+          directParsed.questions.length > 0 &&
+          (hasStructuredLatexCommands ||
+            directParsed.questions.some(
+              (q) =>
+                (q.part === 'part_1_mcq' && q.options.some((o) => o.text && !o.text.startsWith('Phương án '))) ||
+                q.part === 'part_2_true_false'
+            ));
+
+        if (hasRealQuestions) {
           parsed = directParsed;
           scanSource = 'Bộ Giải Mã LaTeX Chuẩn Xác';
         }
@@ -2431,13 +2450,34 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
 
             {/* VÙNG NHẬP 2: NHẬP MÃ NGUỒN LATEX */}
             {aiInputMethod === 'latex' && (
-              <div className="space-y-2">
+              <div className="space-y-2.5">
+                <input
+                  ref={latexFileInputRef}
+                  type="file"
+                  accept=".tex,.txt,.latex,text/plain,application/x-tex"
+                  className="hidden"
+                  onChange={(e) => {
+                    if (e.target.files && e.target.files[0]) {
+                      handleProcessPdfFile(e.target.files[0]);
+                      e.target.value = '';
+                    }
+                  }}
+                />
                 <div className="flex items-center justify-between flex-wrap gap-2">
                   <label className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
                     <Code2 size={15} className="text-indigo-600" />
-                    <span>Mã nguồn LaTeX của đề thi (hỗ trợ \begin&#123;ex&#125;, \choice, $...$) *</span>
+                    <span>Mã nguồn LaTeX của đề thi (hỗ trợ \begin&#123;ex&#125;, \choice, \choiceTF, \shortans, $...$) *</span>
                   </label>
                   <div className="flex items-center gap-2 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => latexFileInputRef.current?.click()}
+                      className="px-3 py-1 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 text-xs font-bold flex items-center gap-1.5 transition-colors shadow-2xs"
+                      title="Chọn tệp .tex, .latex hoặc .txt từ máy tính"
+                    >
+                      <FileUp size={13} className="text-blue-600" />
+                      <span>Tải Tệp .TEX / .TXT</span>
+                    </button>
                     <button
                       type="button"
                       onClick={handlePasteClipboardToLatex}
@@ -2469,7 +2509,10 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                     {aiLatexText && (
                       <button
                         type="button"
-                        onClick={() => setAiLatexText('')}
+                        onClick={() => {
+                          setAiLatexText('');
+                          setShowLatexQuickPreview(false);
+                        }}
                         className="px-2.5 py-1 rounded-xl border border-slate-300 text-slate-600 hover:bg-slate-100 text-xs font-semibold"
                       >
                         Xóa Trắng
@@ -2485,27 +2528,66 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                   mode="exam_source"
                 />
 
-                <div className="relative">
+                <div
+                  className={`relative rounded-2xl transition-all ${
+                    isDraggingLatex ? 'ring-2 ring-blue-500 bg-blue-50/40' : ''
+                  }`}
+                  onDragOver={(e) => {
+                    if (e.dataTransfer?.types?.includes('Files')) {
+                      e.preventDefault();
+                      setIsDraggingLatex(true);
+                    }
+                  }}
+                  onDragLeave={(e) => {
+                    e.preventDefault();
+                    setIsDraggingLatex(false);
+                  }}
+                  onDrop={(e) => {
+                    if (e.dataTransfer?.files && e.dataTransfer.files[0]) {
+                      e.preventDefault();
+                      setIsDraggingLatex(false);
+                      handleProcessPdfFile(e.dataTransfer.files[0]);
+                    }
+                  }}
+                >
                   <textarea
                     ref={aiLatexTextareaRef}
                     rows={12}
                     value={aiLatexText}
                     onChange={(e) => setAiLatexText(e.target.value)}
-                    placeholder={`% Dán mã nguồn LaTeX đề thi của bạn vào đây. Ví dụ:\n\\section*{PHẦN I. Câu trắc nghiệm nhiều phương án lựa chọn}\n\\begin{ex}\nCâu 1. Cho hàm số $y = f(x)$ đồng biến trên khoảng nào?\n\\choice\n{\\True $(-\\infty; 1)$}\n{$(1; 3)$}\n{$(3; +\\infty)$}\n{$(0; 2)$}\n\\end{ex}`}
+                    placeholder={`% Dán mã nguồn LaTeX hoặc kéo thả tệp .tex / .txt vào đây. Ví dụ:\n\\section*{PHẦN I. Câu trắc nghiệm nhiều phương án lựa chọn}\n\\begin{ex}\nCâu 1. Cho hàm số $y = f(x)$ đồng biến trên khoảng nào?\n\\choice\n{\\True $(-\\infty; 1)$}\n{$(1; 3)$}\n{$(3; +\\infty)$}\n{$(0; 2)$}\n\\end{ex}`}
                     className="w-full p-4 rounded-2xl border border-slate-300 font-mono text-xs text-slate-800 bg-slate-900/5 focus:bg-white focus:border-blue-600 focus:outline-none leading-relaxed transition-all"
                   />
+                  {isDraggingLatex && (
+                    <div className="absolute inset-0 rounded-2xl bg-blue-50/90 border-2 border-dashed border-blue-500 flex items-center justify-center pointer-events-none">
+                      <div className="text-xs font-extrabold text-blue-700 flex items-center gap-2">
+                        <FileUp size={18} />
+                        <span>Thả tệp mã nguồn LaTeX (.tex / .txt) vào đây</span>
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
                   <span>
-                    Quy ước: hỗ trợ <code className="px-1 py-0.5 rounded bg-slate-100 text-slate-700 font-mono">$...$</code>, <code className="px-1 py-0.5 rounded bg-slate-100 text-slate-700 font-mono">\(...\)</code>, <code className="px-1 py-0.5 rounded bg-slate-100 text-slate-700 font-mono">\immini</code>, <code className="px-1 py-0.5 rounded bg-slate-100 text-slate-700 font-mono">\heva</code>, <code className="px-1 py-0.5 rounded bg-slate-100 text-slate-700 font-mono">\hoac</code> và tự nhận diện công thức trần.
+                    Quy ước: hỗ trợ <code className="px-1 py-0.5 rounded bg-slate-100 text-slate-700 font-mono">$...$</code>, <code className="px-1 py-0.5 rounded bg-slate-100 text-slate-700 font-mono">\(...\)</code>, <code className="px-1 py-0.5 rounded bg-slate-100 text-slate-700 font-mono">\immini</code>, <code className="px-1 py-0.5 rounded bg-slate-100 text-slate-700 font-mono">\begin&#123;tabular&#125;</code>, <code className="px-1 py-0.5 rounded bg-slate-100 text-slate-700 font-mono">\heva</code>, <code className="px-1 py-0.5 rounded bg-slate-100 text-slate-700 font-mono">\hoac</code> và tự nhận diện công thức trần.
                   </span>
                   {aiLatexText && (
                     <div className="flex flex-wrap items-center gap-2">
                       {latexLiveDiag.total > 0 && (
-                        <span className="px-2 py-0.5 rounded-lg bg-blue-50 text-blue-800 border border-blue-200 font-bold">
-                          Nhận diện sơ bộ: {latexLiveDiag.total} câu (P1: {latexLiveDiag.p1} · P2: {latexLiveDiag.p2} · P3: {latexLiveDiag.p3})
-                        </span>
+                        <>
+                          <span className="px-2 py-0.5 rounded-lg bg-blue-50 text-blue-800 border border-blue-200 font-bold">
+                            Nhận diện sơ bộ: {latexLiveDiag.total} câu (P1: {latexLiveDiag.p1} · P2: {latexLiveDiag.p2} · P3: {latexLiveDiag.p3})
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setShowLatexQuickPreview((prev) => !prev)}
+                            className="px-2.5 py-0.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 font-bold flex items-center gap-1 transition-colors cursor-pointer"
+                          >
+                            <Eye size={12} />
+                            <span>{showLatexQuickPreview ? 'Ẩn xem trước' : 'Xem trước hiển thị'}</span>
+                          </button>
+                        </>
                       )}
                       {latexLiveDiag.issues.length > 0 && (
                         <span className="px-2 py-0.5 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 font-semibold">
@@ -2515,6 +2597,67 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                     </div>
                   )}
                 </div>
+
+                {showLatexQuickPreview && latexLiveDiag.previewQuestions.length > 0 && (
+                  <div className="mt-2 rounded-2xl border border-indigo-200 bg-indigo-50/40 p-4 space-y-3 max-h-80 overflow-y-auto">
+                    <div className="flex items-center justify-between text-xs font-extrabold text-indigo-950">
+                      <span>Xem trước {Math.min(5, latexLiveDiag.previewQuestions.length)}/{latexLiveDiag.previewQuestions.length} câu nhận diện từ mã LaTeX</span>
+                      <span className="text-[11px] font-semibold text-indigo-700">Nhấn "Phân Tích & Bóc Tách Mã LaTeX" bên dưới để tạo đề hoàn chỉnh</span>
+                    </div>
+                    <div className="space-y-2.5">
+                      {latexLiveDiag.previewQuestions.slice(0, 5).map((q, idx) => (
+                        <div key={q.id || idx} className="rounded-xl bg-white border border-slate-200 p-3 text-xs space-y-2 shadow-2xs">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-extrabold text-blue-700">Câu {idx + 1}</span>
+                            <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-600 font-bold text-[10px]">
+                              {q.part === 'part_1_mcq' ? 'Phần I · Trắc nghiệm' : q.part === 'part_2_true_false' ? 'Phần II · Đúng/Sai' : 'Phần III · Trả lời ngắn'}
+                            </span>
+                          </div>
+                          <div className="text-slate-900 leading-relaxed">
+                            <MathView math={q.prompt} />
+                          </div>
+                          {q.part === 'part_1_mcq' && (
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-1">
+                              {q.options.map((opt) => (
+                                <div
+                                  key={opt.key}
+                                  className={`px-2.5 py-1.5 rounded-lg border text-[11px] ${
+                                    opt.key === q.correctAnswer
+                                      ? 'bg-emerald-50 border-emerald-300 text-emerald-950 font-semibold'
+                                      : 'bg-slate-50 border-slate-200 text-slate-700'
+                                  }`}
+                                >
+                                  <span className="font-bold mr-1">{opt.key}.</span>
+                                  <MathView math={opt.text} />
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                          {q.part === 'part_2_true_false' && (
+                            <div className="space-y-1 pt-1">
+                              {q.items.map((item) => (
+                                <div key={item.id} className="flex items-start justify-between gap-2 px-2.5 py-1 rounded-lg bg-slate-50 border border-slate-200 text-[11px]">
+                                  <div>
+                                    <span className="font-bold mr-1">{item.subKey})</span>
+                                    <MathView math={item.text} />
+                                  </div>
+                                  <span className={`px-1.5 py-0.5 rounded font-bold shrink-0 text-[10px] ${item.isCorrect ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}`}>
+                                    {item.isCorrect ? 'Đúng' : 'Sai'}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                          {q.part === 'part_3_short_answer' && (
+                            <div className="text-[11px] font-bold text-emerald-700">
+                              Đáp số: <span className="font-mono px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200">{q.correctAnswer}</span>
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
@@ -2667,10 +2810,15 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                     <Loader2 size={16} className="animate-spin" />
                     <span>Đang Phân Tích Đề Thi...</span>
                   </>
+                ) : aiInputMethod === 'latex' ? (
+                  <>
+                    <Code2 size={16} />
+                    <span>Phân Tích &amp; Bóc Tách Mã LaTeX</span>
+                  </>
                 ) : (
                   <>
                     <Sparkles size={16} />
-                    <span>Quét & Bóc Tách Đề Bằng AI</span>
+                    <span>Quét &amp; Bóc Tách Đề Bằng AI</span>
                   </>
                 )}
               </button>

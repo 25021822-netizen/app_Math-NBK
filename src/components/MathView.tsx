@@ -484,7 +484,8 @@ function autoCloseMissingDollarDelimiters(input: string): string {
 
 type MixedSegment =
   | { type: 'text' | 'inline' | 'display'; content: string }
-  | { type: 'html'; content: string };
+  | { type: 'html'; content: string }
+  | { type: 'tabular'; colsSpec: string; body: string };
 
 const STANDALONE_MATH_ENVS = new Set([
   'cases',
@@ -1170,6 +1171,21 @@ function tokenizeMixedMathAndText(input: string): MixedSegment[] {
           continue;
         }
       }
+      // \begin{tabular}{...}...\end{tabular} -> bảng thống kê / bảng giá trị / bảng biến thiên đơn giản
+      const tabularMatch = input
+        .slice(i)
+        .match(/^\\begin\{tabular\}(?:\[[^\]]*\])?\{([^{}]*(?:\{[^{}]*\}[^{}]*)*)\}([\s\S]*?)\\end\{tabular\}/i);
+      if (tabularMatch) {
+        flushText();
+        segments.push({
+          type: 'tabular',
+          colsSpec: tabularMatch[1] || '',
+          body: tabularMatch[2] || '',
+        });
+        i += tabularMatch[0].length;
+        continue;
+      }
+
       // \begin{env}...\end{env}
       const envMatch = input.slice(i).match(/^\\begin\{([^}]+)\}/);
       if (envMatch && STANDALONE_MATH_ENVS.has(envMatch[1])) {
@@ -1339,6 +1355,42 @@ function renderPlainNonLinkText(rawText: string): string {
   return escapeHtml(cleaned).replace(/\r?\n/g, '<br />');
 }
 
+function renderTabularBlock(colsSpec: string, rawBody: string): string {
+  const cleanAligns = colsSpec
+    .replace(/[^lcr]/gi, '')
+    .toLowerCase()
+    .split('');
+
+  const rowStrings = rawBody
+    .replace(/\\(?:hline|toprule|midrule|bottomrule|cline\{[^}]*\})/gi, '')
+    .split(/\\\\(?:\s*\[[^\]]*\])?/)
+    .map((r) => r.trim())
+    .filter((r) => r.length > 0);
+
+  if (rowStrings.length === 0) return '';
+
+  const rowsHtml = rowStrings
+    .map((rowStr, rIdx) => {
+      const cells = rowStr.split('&');
+      const cellsHtml = cells
+        .map((cell, cIdx) => {
+          const align = cleanAligns[cIdx] === 'l' ? 'text-left' : cleanAligns[cIdx] === 'r' ? 'text-right' : 'text-center';
+          const tag = rIdx === 0 ? 'th' : 'td';
+          const cellClass =
+            rIdx === 0
+              ? `border border-slate-300 bg-slate-100/90 px-3 py-1.5 font-bold text-slate-800 ${align}`
+              : `border border-slate-300 bg-white px-3 py-1.5 text-slate-800 ${align}`;
+          const renderedCell = renderMixedMathAndText(cell.trim(), false);
+          return `<${tag} class="${cellClass}">${renderedCell}</${tag}>`;
+        })
+        .join('');
+      return `<tr>${cellsHtml}</tr>`;
+    })
+    .join('');
+
+  return `<div class="my-2 overflow-x-auto"><table class="border-collapse border border-slate-300 text-xs sm:text-sm rounded-lg overflow-hidden mx-auto">${rowsHtml}</table></div>`;
+}
+
 // Render an toàn hỗn hợp văn bản tiếng Việt và công thức toán học KaTeX
 export function renderMixedMathAndText(rawInput: string, defaultBlock: boolean = false): string {
   if (!rawInput) return '';
@@ -1364,6 +1416,8 @@ export function renderMixedMathAndText(rawInput: string, defaultBlock: boolean =
   for (const seg of segments) {
     if (seg.type === 'html') {
       resultHtml += seg.content;
+    } else if (seg.type === 'tabular') {
+      resultHtml += renderTabularBlock(seg.colsSpec, seg.body);
     } else if (seg.type === 'display') {
       resultHtml += renderKatexFormula(seg.content, true);
     } else if (seg.type === 'inline') {
