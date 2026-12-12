@@ -1962,7 +1962,7 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
         {/* ============================================================ */}
         {/* CALM TOP DOCUMENT & EXPORT HEADER BAR                        */}
         {/* ============================================================ */}
-        <header className="h-12 bg-white/95 backdrop-blur-sm border-b border-slate-200/80 px-2.5 sm:px-4 flex items-center justify-between gap-2 shrink-0 z-30">
+        <header className="h-[52px] bg-white/95 backdrop-blur-sm border-b border-slate-200/85 px-2.5 sm:px-4 flex items-center justify-between gap-2.5 shrink-0 z-30">
           {/* LEFT ZONE: Notebook Drawer, Undo/Redo Group, Paper Settings, Zoom */}
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <button
@@ -2489,8 +2489,8 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
                   <span>Tạo Sổ Ghi Chú Mới</span>
                 </button>
 
-                <div className="flex items-center gap-2">
-                  <div className="relative flex-1">
+                <div className="space-y-2">
+                  <div className="relative">
                     <Search
                       size={14}
                       className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400"
@@ -2513,19 +2513,25 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
                       </button>
                     )}
                   </div>
-                  <select
-                    value={activeNotebook?.subject || 'Toán Học'}
-                    onChange={(e) => handleChangeSubject(e.target.value as NoteSubject)}
-                    aria-label="Chọn môn học cho sổ đang mở"
-                    title="Đổi môn học cho sổ đang mở"
-                    className="h-8 px-2 rounded-lg border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
-                  >
-                    {NOTE_SUBJECTS.map((subj) => (
-                      <option key={subj} value={subj}>
-                        {subj}
-                      </option>
-                    ))}
-                  </select>
+
+                  <div className="flex items-center justify-between gap-2 px-0.5">
+                    <span className="text-[11px] font-medium text-slate-500 whitespace-nowrap">
+                      Môn sổ đang mở
+                    </span>
+                    <select
+                      value={activeNotebook?.subject || 'Toán Học'}
+                      onChange={(e) => handleChangeSubject(e.target.value as NoteSubject)}
+                      aria-label="Chọn môn học cho sổ đang mở"
+                      title="Đổi môn học cho sổ đang mở"
+                      className="h-7 px-2 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 cursor-pointer focus:outline-none focus:border-blue-500"
+                    >
+                      {NOTE_SUBJECTS.map((subj) => (
+                        <option key={subj} value={subj}>
+                          {subj}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
 
                 <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pb-0.5">
@@ -2665,7 +2671,7 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
           )}
 
           {/* Canvas Interactive Stage */}
-          <div className="flex-1 flex flex-col min-w-0 bg-[#edf1f7] relative">
+          <div className="flex-1 flex flex-col min-w-0 bg-[#eef2f6] relative">
             {/* Floating Selection Bar */}
             {selectedIds.length > 0 && (
               <div className="absolute top-3 left-1/2 -translate-x-1/2 z-30 bg-white/95 backdrop-blur-md border border-slate-200/90 shadow-lg rounded-xl px-3 py-1.5 flex items-center gap-2 max-w-[calc(100%-1.5rem)] overflow-x-auto no-scrollbar">
@@ -2752,7 +2758,7 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
               ref={viewportRef}
               onScroll={handleViewportScroll}
               onWheel={handleViewportWheel}
-              className="flex-1 overflow-auto p-2 sm:p-5 pb-24"
+              className="flex-1 overflow-auto p-2.5 sm:p-6 pb-28"
             >
               <div className="min-w-full w-max flex flex-col items-center">
                 {(activeNotebook?.pages || [activePage]).map((pg, idx, arr) => (
@@ -2806,13 +2812,13 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
                 ref={shapePopoverRef}
                 role="dialog"
                 aria-label="Bảng chọn hình học và văn bản"
-                className="absolute bottom-[70px] left-1/2 -translate-x-1/2 sm:translate-x-0 sm:left-auto sm:right-6 z-40 w-[282px] bg-white/98 backdrop-blur-md border border-slate-200 rounded-2xl shadow-2xl p-3 animate-in fade-in zoom-in-95 duration-100"
+                className="absolute bottom-[74px] left-1/2 -translate-x-1/2 sm:translate-x-0 sm:left-auto sm:right-6 z-40 w-[292px] bg-white/98 backdrop-blur-md border border-slate-200/95 rounded-2xl shadow-2xl p-3 animate-in fade-in zoom-in-95 duration-100"
               >
-                <div className="flex items-center justify-between px-1 pb-2 mb-1.5 border-b border-slate-100">
-                  <span className="text-[11px] font-bold text-slate-700 uppercase tracking-wider">
-                    Thước hình & Văn bản
+                <div className="flex items-center justify-between px-1 pb-2 mb-2 border-b border-slate-100">
+                  <span className="text-xs font-semibold text-slate-800">
+                    Thước hình &amp; Văn bản
                   </span>
-                  <span className="text-[10px] font-medium text-slate-400">Giữ Shift: căn đều</span>
+                  <span className="text-[11px] font-medium text-slate-400">Giữ Shift: căn đều</span>
                 </div>
                 <div className="grid grid-cols-6 gap-1">
                   {RULER_GRID_ITEMS.map((item) => {
@@ -2849,14 +2855,14 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
 
             <div
               aria-label="Thanh công cụ viết tay"
-              className="absolute bottom-3 left-1/2 -translate-x-1/2 z-30 max-w-[calc(100%-1rem)] bg-white/95 backdrop-blur-md border border-slate-200/90 shadow-[0_12px_32px_-4px_rgba(15,23,42,0.14),0_2px_6px_rgba(15,23,42,0.06)] rounded-2xl px-2.5 py-1.5 flex items-center gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar"
+              className="absolute bottom-3.5 left-1/2 -translate-x-1/2 z-30 max-w-[calc(100%-1rem)] bg-white/95 backdrop-blur-md border border-slate-200/95 shadow-[0_14px_36px_-6px_rgba(15,23,42,0.16),0_2px_8px_rgba(15,23,42,0.06)] rounded-2xl px-3 py-1.5 flex items-center gap-2 overflow-x-auto no-scrollbar"
             >
-              {/* Active Pen Nib Circle */}
+              {/* Active Pen Nib Swatch Button */}
               <button
                 type="button"
                 onClick={() => setTool('pen')}
                 title="Bút mực viết tay"
-                className="w-8 h-8 rounded-xl flex items-center justify-center text-white shadow-xs shrink-0 cursor-pointer transition-transform hover:scale-105"
+                className="w-9 h-9 rounded-xl flex items-center justify-center text-white shadow-xs shrink-0 cursor-pointer transition-transform hover:scale-105 border border-black/10"
                 style={{
                   backgroundColor:
                     tool === 'highlighter'
@@ -2866,7 +2872,7 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
                       : penColor,
                 }}
               >
-                <PenNibIcon size={15} />
+                <PenNibIcon size={16} />
               </button>
 
               {/* Pen Color Dots + Custom Picker */}
@@ -2885,10 +2891,11 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
                         }
                       }}
                       title={`Màu mực: ${sw.label}`}
+                      aria-label={`Màu mực: ${sw.label}`}
                       className={`rounded-full transition-transform cursor-pointer shrink-0 ${
                         selected
-                          ? 'w-4 h-4 ring-2 ring-blue-500 ring-offset-1 scale-105'
-                          : 'w-3 h-3 hover:scale-120 opacity-85 hover:opacity-100'
+                          ? 'w-4 h-4 ring-2 ring-blue-600 ring-offset-2 scale-105'
+                          : 'w-3.5 h-3.5 hover:scale-115 opacity-85 hover:opacity-100'
                       }`}
                       style={{ backgroundColor: sw.color }}
                     />
@@ -2897,9 +2904,9 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
 
                 <label
                   title="Chọn màu tùy chỉnh"
-                  className="w-5 h-5 rounded-full border border-slate-300 overflow-hidden cursor-pointer flex items-center justify-center bg-slate-50 hover:bg-slate-100 shrink-0"
+                  className="w-6 h-6 rounded-full border border-slate-300 overflow-hidden cursor-pointer flex items-center justify-center bg-slate-50 hover:bg-slate-100 shrink-0 transition-colors"
                 >
-                  <Palette size={11} className="text-slate-600" />
+                  <Palette size={12} className="text-slate-600" />
                   <input
                     type="color"
                     value={activeColor}
@@ -2915,7 +2922,7 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
                 </label>
               </div>
 
-              <div className="w-px h-5 bg-slate-200/80 shrink-0" />
+              <div className="w-px h-5 bg-slate-200/90 shrink-0" />
 
               {/* Highlighter Vibrant Circles */}
               <div className="flex items-center gap-1.5 shrink-0">
@@ -2932,9 +2939,10 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
                         setTool('highlighter');
                       }}
                       title={`Bút dạ quang: ${sw.label}`}
+                      aria-label={`Bút dạ quang: ${sw.label}`}
                       className={`w-5 h-5 rounded-full transition-transform cursor-pointer shrink-0 ${
                         selected
-                          ? 'ring-2 ring-slate-900 ring-offset-1 scale-110'
+                          ? 'ring-2 ring-slate-900 ring-offset-2 scale-105'
                           : 'hover:scale-110 opacity-90 hover:opacity-100'
                       }`}
                       style={{ backgroundColor: sw.color }}
@@ -2943,13 +2951,14 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
                 })}
               </div>
 
-              <div className="w-px h-5 bg-slate-200/80 shrink-0" />
+              <div className="w-px h-5 bg-slate-200/90 shrink-0" />
 
-              {/* Stroke Width Track */}
-              <div className="flex items-center gap-1 bg-slate-100/90 rounded-xl px-1 py-0.5 shrink-0">
+              {/* Stroke Width Presets tinted in active color */}
+              <div className="flex items-center gap-1 bg-slate-100/90 rounded-xl p-1 shrink-0">
                 {(tool === 'highlighter' ? [14, 22, 34] : [2, 3.5, 6.5]).map((w, idx) => {
-                  const sizePx = idx === 0 ? 5 : idx === 1 ? 8 : 12;
+                  const sizePx = idx === 0 ? 5 : idx === 1 ? 8.5 : 12.5;
                   const selected = Math.abs(activeWidth - w) < 0.7;
+                  const dotColor = activeColor === '#ffffff' ? '#475569' : activeColor;
                   return (
                     <button
                       key={w}
@@ -2959,20 +2968,21 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
                         else setPenWidth(w);
                       }}
                       title={`Cỡ nét ${w}px`}
-                      className={`w-6 h-6 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
-                        selected ? 'bg-white shadow-2xs ring-1 ring-slate-300' : 'hover:bg-white/60'
+                      aria-label={`Cỡ nét ${w}px`}
+                      className={`w-7 h-7 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
+                        selected ? 'bg-white shadow-xs ring-1 ring-slate-300' : 'hover:bg-white/60'
                       }`}
                     >
                       <span
-                        className="rounded-full block bg-slate-900"
-                        style={{ width: sizePx, height: sizePx }}
+                        className="rounded-full block"
+                        style={{ width: sizePx, height: sizePx, backgroundColor: dotColor }}
                       />
                     </button>
                   );
                 })}
               </div>
 
-              <div className="w-px h-5 bg-slate-200/80 shrink-0" />
+              <div className="w-px h-5 bg-slate-200/90 shrink-0" />
 
               {/* Primary Drawing Tools */}
               <div className="flex items-center gap-1 shrink-0">
@@ -2980,7 +2990,9 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
                   type="button"
                   onClick={() => setTool('pen')}
                   title="Bút mực tự do (hỗ trợ lực nhấn)"
-                  className={`w-8 h-8 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
+                  aria-label="Bút mực tự do"
+                  aria-pressed={tool === 'pen'}
+                  className={`w-9 h-9 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
                     tool === 'pen'
                       ? 'bg-blue-600 text-white shadow-xs'
                       : 'text-slate-700 hover:bg-slate-100'
@@ -2993,7 +3005,9 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
                   type="button"
                   onClick={() => setTool('pencil')}
                   title="Bút chì nét đều"
-                  className={`w-8 h-8 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
+                  aria-label="Bút chì nét đều"
+                  aria-pressed={tool === 'pencil'}
+                  className={`w-9 h-9 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
                     tool === 'pencil'
                       ? 'bg-blue-600 text-white shadow-xs'
                       : 'text-slate-700 hover:bg-slate-100'
@@ -3015,7 +3029,9 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
                     setShowZoomMenu(false);
                   }}
                   title="Thước hình học & Văn bản (nhấn lần nữa để chọn hình)"
-                  className={`h-8 px-2 rounded-xl flex items-center gap-1 transition-colors cursor-pointer ${
+                  aria-label="Thước hình học và văn bản"
+                  aria-pressed={isShapeActive || tool === 'text'}
+                  className={`h-9 px-2.5 rounded-xl flex items-center gap-1 transition-colors cursor-pointer ${
                     isShapeActive || tool === 'text'
                       ? 'bg-blue-600 text-white shadow-xs'
                       : 'text-slate-700 hover:bg-slate-100'
@@ -3029,7 +3045,9 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
                   type="button"
                   onClick={() => setTool('eraser_stroke')}
                   title="Tẩy nét (chạm hoặc quét qua nét cần xóa)"
-                  className={`w-8 h-8 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
+                  aria-label="Tẩy nét"
+                  aria-pressed={tool === 'eraser_stroke'}
+                  className={`w-9 h-9 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
                     tool === 'eraser_stroke'
                       ? 'bg-rose-600 text-white shadow-xs'
                       : 'text-slate-700 hover:bg-slate-100'
@@ -3042,7 +3060,9 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
                   type="button"
                   onClick={() => setTool('select')}
                   title="Chọn, di chuyển, phóng to/nhỏ ảnh & đổi màu"
-                  className={`w-8 h-8 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
+                  aria-label="Khoanh vùng chọn"
+                  aria-pressed={tool === 'select'}
+                  className={`w-9 h-9 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
                     tool === 'select'
                       ? 'bg-blue-600 text-white shadow-xs'
                       : 'text-slate-700 hover:bg-slate-100'
@@ -3055,7 +3075,9 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
                   type="button"
                   onClick={() => setTool('laser')}
                   title="Đèn Laser chỉ bài"
-                  className={`w-8 h-8 rounded-xl hidden sm:flex items-center justify-center transition-colors cursor-pointer ${
+                  aria-label="Đèn Laser chỉ bài"
+                  aria-pressed={tool === 'laser'}
+                  className={`w-9 h-9 rounded-xl hidden sm:flex items-center justify-center transition-colors cursor-pointer ${
                     tool === 'laser'
                       ? 'bg-rose-600 text-white shadow-xs'
                       : 'text-slate-700 hover:bg-slate-100'
@@ -3063,20 +3085,24 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
                 >
                   <Sparkles size={15} />
                 </button>
-
-                <button
-                  type="button"
-                  onClick={() => setStylusOnly((s) => !s)}
-                  title={stylusOnly ? 'Đang bật chế độ chỉ bút cảm ứng' : 'Bật chế độ chỉ bút cảm ứng'}
-                  className={`w-8 h-8 rounded-xl hidden md:flex items-center justify-center transition-colors cursor-pointer ${
-                    stylusOnly
-                      ? 'bg-emerald-600 text-white shadow-xs'
-                      : 'text-slate-500 hover:bg-slate-100 hover:text-slate-700'
-                  }`}
-                >
-                  <PenTool size={15} />
-                </button>
               </div>
+
+              <div className="w-px h-5 bg-slate-200/90 shrink-0 hidden md:block" />
+
+              <button
+                type="button"
+                onClick={() => setStylusOnly((s) => !s)}
+                title={stylusOnly ? 'Đang bật chế độ chỉ bút cảm ứng (chống tì tay)' : 'Bật chế độ chỉ bút cảm ứng (chống tì tay)'}
+                aria-pressed={stylusOnly}
+                className={`h-9 px-2.5 rounded-xl hidden md:flex items-center gap-1.5 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                  stylusOnly
+                    ? 'bg-emerald-600 text-white shadow-xs'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                }`}
+              >
+                <PenTool size={14} />
+                <span className="hidden lg:inline">Chống tì tay</span>
+              </button>
             </div>
           </div>
         </div>

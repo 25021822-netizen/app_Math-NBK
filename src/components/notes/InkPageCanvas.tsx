@@ -54,6 +54,8 @@ const HANDLE_CURSOR_MAP: Record<ResizeHandle, string> = {
   w: 'ew-resize',
 };
 
+const HIGH_CONTRAST_ARROW_CURSOR = `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='22' height='22' viewBox='0 0 22 22'%3E%3Cpath d='M3 2.5L8.2 17.5L10.9 11.4L17 8.8L3 2.5Z' fill='%230f172a' stroke='%23ffffff' stroke-width='1.8' stroke-linejoin='round'/%3E%3C/svg%3E") 3 2, default`;
+
 function computeSelectionBounds(
   elements: InkElement[],
   selSet: Set<string>
@@ -277,6 +279,9 @@ const InkPageCanvasInner: React.FC<InkPageCanvasProps> = ({
     width: number;
     height: number;
   } | null>(null);
+  const liveCursorElRef = useRef<HTMLDivElement | null>(null);
+  const stylusPointerHintRef = useRef<SVGSVGElement | null>(null);
+  const lastClientCursorRef = useRef<{ x: number; y: number } | null>(null);
 
   const handleImageLoaded = useCallback(() => {
     renderedBaseRef.current = null;
@@ -340,6 +345,60 @@ const InkPageCanvasInner: React.FC<InkPageCanvasProps> = ({
       updateHoverCursor(null);
     }
   }, [tool, isActive, selectedIds.length, updateHoverCursor]);
+
+  const hideLiveCursor = useCallback(() => {
+    lastClientCursorRef.current = null;
+    const el = liveCursorElRef.current;
+    if (el) {
+      el.style.opacity = '0';
+    }
+  }, []);
+
+  const positionLiveCursorFromClient = useCallback(
+    (clientX: number, clientY: number, pointerType?: string) => {
+      const el = liveCursorElRef.current;
+      const canvas = overlayCanvasRef.current;
+      if (!el || !canvas) return;
+
+      if (stylusOnly && pointerType === 'touch') {
+        el.style.opacity = '0';
+        return;
+      }
+      if (isSpacePressed || tool === 'text' || Boolean(hoverCursorRef.current)) {
+        el.style.opacity = '0';
+        return;
+      }
+
+      lastClientCursorRef.current = { x: clientX, y: clientY };
+      const rect = canvasRectRef.current || canvas.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+
+      const localX = clientX - rect.left;
+      const localY = clientY - rect.top;
+
+      if (
+        !isPointerDownRef.current &&
+        (localX < -2 || localY < -2 || localX > rect.width + 2 || localY > rect.height + 2)
+      ) {
+        el.style.opacity = '0';
+        return;
+      }
+
+      el.style.transform = `translate3d(${localX.toFixed(1)}px, ${localY.toFixed(1)}px, 0)`;
+      el.style.opacity = '1';
+      if (stylusPointerHintRef.current) {
+        stylusPointerHintRef.current.style.opacity = pointerType === 'pen' ? '1' : '0';
+      }
+    },
+    [isSpacePressed, stylusOnly, tool]
+  );
+
+  useEffect(() => {
+    if (isSpacePressed || tool === 'text' || Boolean(hoverCursor)) {
+      const el = liveCursorElRef.current;
+      if (el) el.style.opacity = '0';
+    }
+  }, [isSpacePressed, tool, hoverCursor]);
 
   const panningRef = useRef<{
     active: boolean;
@@ -927,6 +986,8 @@ const InkPageCanvasInner: React.FC<InkPageCanvasProps> = ({
       return;
     }
 
+    positionLiveCursorFromClient(e.clientX, e.clientY, e.pointerType);
+
     if (tool === 'text') {
       canvasRectRef.current = null;
       const hitText = [...page.elements]
@@ -1091,6 +1152,7 @@ const InkPageCanvasInner: React.FC<InkPageCanvasProps> = ({
             const h = hitTestResizeHandle(selBounds, hoverPt.x, hoverPt.y, handleHitRadius);
             if (h) {
               updateHoverCursor(HANDLE_CURSOR_MAP[h]);
+              hideLiveCursor();
               return;
             }
             if (
@@ -1100,14 +1162,18 @@ const InkPageCanvasInner: React.FC<InkPageCanvasProps> = ({
               hoverPt.y <= selBounds.maxY + 10
             ) {
               updateHoverCursor('move');
+              hideLiveCursor();
               return;
             }
           }
         }
       }
       updateHoverCursor(null);
+      positionLiveCursorFromClient(e.clientX, e.clientY, e.pointerType);
       return;
     }
+
+    positionLiveCursorFromClient(e.clientX, e.clientY, e.pointerType);
 
     if (panningRef.current?.active) {
       const vp = viewportRef.current;
@@ -1220,6 +1286,14 @@ const InkPageCanvasInner: React.FC<InkPageCanvasProps> = ({
         }
       }
       if (added) {
+        const latestSample = samples[samples.length - 1];
+        if (latestSample) {
+          positionLiveCursorFromClient(
+            latestSample.clientX,
+            latestSample.clientY,
+            latestSample.pointerType || e.pointerType
+          );
+        }
         scheduleOverlayRedraw();
       }
     }
@@ -1321,7 +1395,7 @@ const InkPageCanvasInner: React.FC<InkPageCanvasProps> = ({
     }
   };
 
-  // Standard pointer arrow cursor when writing/drawing (never crosshair '+')
+  // Standard pointer arrow cursor when writing/drawing (paired with GPU-composited nib cursor so it never disappears mid-stroke)
   const canvasCursorClass =
     isSpacePressed
       ? 'cursor-grab active:cursor-grabbing'
@@ -1333,6 +1407,24 @@ const InkPageCanvasInner: React.FC<InkPageCanvasProps> = ({
   const scaledH = Math.round(pageHeight * zoom);
   const isDarkPaper = !page.backgroundDataUrl && (page.paperTheme === 'slate' || page.paperTheme === 'chalkboard');
 
+  const liveNibColor =
+    tool === 'highlighter'
+      ? highlighterColor
+      : tool === 'eraser_stroke'
+      ? '#e11d48'
+      : tool === 'laser'
+      ? '#ef4444'
+      : penColor;
+
+  const liveNibDiameter =
+    tool === 'eraser_stroke'
+      ? Math.max(18, Math.min(34, Math.round(26 * zoom)))
+      : tool === 'highlighter'
+      ? Math.max(10, Math.min(36, Math.round(highlighterWidth * zoom)))
+      : tool === 'laser'
+      ? 14
+      : Math.max(5, Math.min(18, Math.round(penWidth * zoom) + 2));
+
   const hasPageContent =
     page.elements.length > 0 || Boolean(page.backgroundDataUrl) || Boolean(page.pageTitle?.trim());
 
@@ -1341,9 +1433,9 @@ const InkPageCanvasInner: React.FC<InkPageCanvasProps> = ({
       {/* Subtle Page Separator + Insert / Delete Page Actions */}
       {(pageIndex > 0 || totalPages > 1) && (
         <div className="w-full flex items-center justify-center py-3.5 select-none">
-          <div className="flex items-center gap-2 text-[11px] font-semibold text-slate-500 flex-wrap justify-center">
+          <div className="flex items-center gap-2 text-[11px] font-medium text-slate-500 flex-wrap justify-center">
             <span className="h-px w-10 sm:w-20 bg-slate-300/75" />
-            <span className="tabular-nums tracking-wide text-slate-500">
+            <span className="tabular-nums tracking-wide text-slate-600 font-semibold">
               Trang {pageIndex + 1} / {totalPages}
             </span>
             {pageIndex > 0 && onInsertPageBefore && (
@@ -1351,7 +1443,7 @@ const InkPageCanvasInner: React.FC<InkPageCanvasProps> = ({
                 type="button"
                 onClick={() => onInsertPageBefore(pageIndex)}
                 title={`Thêm trang mới vào giữa Trang ${pageIndex} và Trang ${pageIndex + 1}`}
-                className="h-6 px-2 rounded-lg border border-slate-200/90 bg-white/90 hover:bg-blue-50 hover:border-blue-300 hover:text-blue-700 text-slate-600 text-[11px] font-semibold shadow-2xs flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
+                className="h-6 px-2.5 rounded-lg border border-slate-200/90 bg-white/95 hover:bg-blue-50 hover:border-blue-300 hover:text-blue-700 text-slate-600 text-[11px] font-semibold shadow-2xs flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
               >
                 <Plus size={11} className="text-blue-600" />
                 <span>Chèn trang</span>
@@ -1369,7 +1461,7 @@ const InkPageCanvasInner: React.FC<InkPageCanvasProps> = ({
                     }
                   }}
                   title={`Xóa Trang ${pageIndex + 1}`}
-                  className="h-6 px-2 rounded-lg border border-slate-200/90 bg-white/90 hover:bg-rose-50 hover:border-rose-300 hover:text-rose-600 text-slate-500 text-[11px] font-semibold shadow-2xs flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
+                  className="h-6 px-2.5 rounded-lg border border-slate-200/90 bg-white/95 hover:bg-rose-50 hover:border-rose-300 hover:text-rose-600 text-slate-500 text-[11px] font-semibold shadow-2xs flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
                 >
                   <Trash2 size={11} />
                   <span>Xóa trang</span>
@@ -1402,10 +1494,10 @@ const InkPageCanvasInner: React.FC<InkPageCanvasProps> = ({
       )}
 
       <div
-        className={`relative shrink-0 rounded-[3px] border transition-shadow duration-150 shadow-[0_6px_24px_-4px_rgba(15,23,42,0.1),0_1px_4px_rgba(15,23,42,0.05)] ${
+        className={`relative shrink-0 rounded-[4px] border transition-shadow duration-150 shadow-[0_12px_34px_-8px_rgba(15,23,42,0.14),0_2px_6px_rgba(15,23,42,0.06)] ${
           isActive && totalPages > 1
-            ? 'border-blue-400/75 ring-2 ring-blue-500/15'
-            : 'border-slate-300/70'
+            ? 'border-blue-400/80 ring-2 ring-blue-500/15'
+            : 'border-slate-300/75'
         }`}
         style={{
           width: scaledW,
@@ -1415,19 +1507,29 @@ const InkPageCanvasInner: React.FC<InkPageCanvasProps> = ({
         {/* Layer 1: Static Paper + Committed Strokes/Images */}
         <canvas
           ref={baseCanvasRef}
-          className="absolute inset-0 block pointer-events-none rounded-[2px]"
+          className="absolute inset-0 block pointer-events-none rounded-[3px]"
           style={{ width: scaledW, height: scaledH }}
         />
 
         {/* Layer 2: Active Ink Stroke, Selection, Laser Overlay */}
         <canvas
           ref={overlayCanvasRef}
+          onPointerEnter={(e) => positionLiveCursorFromClient(e.clientX, e.clientY, e.pointerType)}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
-          onPointerUp={handlePointerUp}
-          onPointerCancel={handlePointerUp}
+          onPointerUp={(e) => {
+            handlePointerUp();
+            positionLiveCursorFromClient(e.clientX, e.clientY, e.pointerType);
+          }}
+          onPointerCancel={() => {
+            handlePointerUp();
+            hideLiveCursor();
+          }}
           onPointerLeave={() => {
-            if (!isPointerDownRef.current) updateHoverCursor(null);
+            if (!isPointerDownRef.current) {
+              updateHoverCursor(null);
+              hideLiveCursor();
+            }
           }}
           onDoubleClick={(e) => {
             const canvas = overlayCanvasRef.current;
@@ -1453,16 +1555,98 @@ const InkPageCanvasInner: React.FC<InkPageCanvasProps> = ({
               });
             }
           }}
-          className={`absolute inset-0 block rounded-[2px] ${canvasCursorClass}`}
+          className={`absolute inset-0 block rounded-[3px] ${canvasCursorClass}`}
           style={{
             width: scaledW,
             height: scaledH,
             touchAction: 'none',
-            cursor: !isSpacePressed && hoverCursor ? hoverCursor : undefined,
+            cursor:
+              !isSpacePressed && hoverCursor
+                ? hoverCursor
+                : !isSpacePressed && tool !== 'text'
+                ? HIGH_CONTRAST_ARROW_CURSOR
+                : undefined,
           }}
         />
 
-        {/* Scrble Ink signature dashed TITLE box on top of Page 1 (hidden for PDF pages) */}
+        {/* Layer 3: Always-Visible Hardware-Accelerated Writing/Tool Cursor Overlay */}
+        <div
+          ref={liveCursorElRef}
+          aria-hidden="true"
+          className="pointer-events-none absolute top-0 left-0 z-20 will-change-transform"
+          style={{
+            opacity: 0,
+            transform: 'translate3d(-999px, -999px, 0)',
+          }}
+        >
+          {tool === 'eraser_stroke' ? (
+            <div
+              className="-translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-rose-500 bg-rose-500/10 shadow-[0_0_0_1.5px_rgba(255,255,255,0.95)] flex items-center justify-center"
+              style={{ width: liveNibDiameter, height: liveNibDiameter }}
+            >
+              <span className="w-1.5 h-1.5 rounded-full bg-rose-600 ring-1 ring-white" />
+            </div>
+          ) : tool === 'highlighter' ? (
+            <div
+              className="-translate-x-1/2 -translate-y-1/2 rounded-full border border-slate-900/60 shadow-[0_0_0_1.5px_rgba(255,255,255,0.9)] flex items-center justify-center"
+              style={{
+                width: liveNibDiameter,
+                height: liveNibDiameter,
+                backgroundColor: `${liveNibColor}55`,
+              }}
+            >
+              <span className="w-1 h-1 rounded-full bg-slate-900 ring-1 ring-white" />
+            </div>
+          ) : tool === 'laser' ? (
+            <div
+              className="-translate-x-1/2 -translate-y-1/2 rounded-full bg-rose-500/35 border border-rose-500 shadow-[0_0_8px_rgba(239,68,68,0.65)] flex items-center justify-center"
+              style={{ width: 16, height: 16 }}
+            >
+              <span className="w-2 h-2 rounded-full bg-white ring-1 ring-rose-600" />
+            </div>
+          ) : isShapeTool(tool) ? (
+            <div className="-translate-x-1/2 -translate-y-1/2 relative w-5 h-5 flex items-center justify-center">
+              <span className="absolute w-4 h-[1.5px] bg-white shadow-[0_0_1px_rgba(15,23,42,0.85)]" />
+              <span className="absolute h-4 w-[1.5px] bg-white shadow-[0_0_1px_rgba(15,23,42,0.85)]" />
+              <span className="absolute w-3.5 h-[1px] bg-blue-600" />
+              <span className="absolute h-3.5 w-[1px] bg-blue-600" />
+            </div>
+          ) : tool === 'select' ? (
+            <div className="-translate-x-1/2 -translate-y-1/2 w-3.5 h-3.5 rounded-full border-2 border-blue-600 bg-blue-500/15 shadow-[0_0_0_1.5px_rgba(255,255,255,0.95)]" />
+          ) : (
+            <div className="relative">
+              {/* Precision nib dot centered exactly on the stroke coordinates */}
+              <div
+                className="-translate-x-1/2 -translate-y-1/2 rounded-full border border-white shadow-[0_0_0_1.5px_rgba(15,23,42,0.6)]"
+                style={{
+                  width: liveNibDiameter,
+                  height: liveNibDiameter,
+                  backgroundColor: liveNibColor,
+                }}
+              />
+              {/* Pointer silhouette revealed for stylus/pen input when OS suppresses native pointer */}
+              <svg
+                ref={stylusPointerHintRef}
+                width="16"
+                height="16"
+                viewBox="0 0 18 18"
+                className="absolute top-0.5 left-0.5 drop-shadow-[0_1px_2px_rgba(15,23,42,0.35)]"
+                style={{ opacity: 0 }}
+                fill="none"
+              >
+                <path
+                  d="M1.5 1.5L6.2 14.2L8.4 9.2L13.5 7.1L1.5 1.5Z"
+                  fill="#0f172a"
+                  stroke="#ffffff"
+                  strokeWidth="1.5"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            </div>
+          )}
+        </div>
+
+        {/* Clean Vietnamese header title box on top of Page 1 (hidden for PDF pages) */}
         {pageIndex === 0 && !page.backgroundDataUrl && (
           <div
             className="absolute pointer-events-none"
@@ -1471,7 +1655,7 @@ const InkPageCanvasInner: React.FC<InkPageCanvasProps> = ({
               right: `${(76.5 / PAGE_WIDTH) * 100}%`,
               top: 0,
               height: `${(132 / pageHeight) * 100}%`,
-              border: `1.5px dashed ${isDarkPaper ? 'rgba(148, 163, 184, 0.4)' : 'rgba(100, 116, 139, 0.45)'}`,
+              border: `1.5px dashed ${isDarkPaper ? 'rgba(148, 163, 184, 0.36)' : 'rgba(100, 116, 139, 0.38)'}`,
               borderTop: 'none',
             }}
           >
@@ -1499,7 +1683,7 @@ const InkPageCanvasInner: React.FC<InkPageCanvasProps> = ({
                 />
               </div>
             ) : (
-              <div className="h-full flex flex-col justify-between px-2.5 py-1.5">
+              <div className="h-full flex flex-col justify-between px-3 py-2">
                 <button
                   type="button"
                   onClick={() => {
@@ -1507,11 +1691,11 @@ const InkPageCanvasInner: React.FC<InkPageCanvasProps> = ({
                     setEditingTitleBox(true);
                   }}
                   title="Nhấn để nhập tiêu đề trang"
-                  className={`pointer-events-auto self-start text-[10px] font-bold tracking-wider uppercase cursor-pointer hover:underline ${
-                    isDarkPaper ? 'text-sky-300/80' : 'text-sky-600/85'
+                  className={`pointer-events-auto self-start text-[11px] font-semibold tracking-wide cursor-pointer hover:underline ${
+                    isDarkPaper ? 'text-sky-300/85' : 'text-blue-600/85'
                   }`}
                 >
-                  TITLE
+                  Tiêu đề trang
                 </button>
                 {page.pageTitle && (
                   <button
@@ -1520,7 +1704,7 @@ const InkPageCanvasInner: React.FC<InkPageCanvasProps> = ({
                       onFocusPage(pageIndex);
                       setEditingTitleBox(true);
                     }}
-                    className={`pointer-events-auto text-left text-base sm:text-xl font-bold truncate cursor-pointer mb-2 ${
+                    className={`pointer-events-auto text-left text-base sm:text-xl font-bold truncate cursor-pointer mb-1.5 ${
                       isDarkPaper ? 'text-slate-100' : 'text-slate-900'
                     }`}
                   >
