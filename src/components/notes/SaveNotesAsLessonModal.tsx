@@ -46,6 +46,7 @@ interface SaveNotesAsLessonModalProps {
   exams: Exam[];
   lessons: ClassroomLesson[];
   onSaveLesson: (lesson: ClassroomLesson) => Promise<void> | void;
+  onDeleteNotebookAfterSave?: (notebookId: string) => void;
   onOpenSavedLesson?: (classId: string, lessonId: string) => void;
   generatePdfBlob: () => Promise<{ blob: Blob; fileName: string; fileSize: string }>;
 }
@@ -84,6 +85,7 @@ export const SaveNotesAsLessonModal: React.FC<SaveNotesAsLessonModalProps> = ({
   exams,
   lessons,
   onSaveLesson,
+  onDeleteNotebookAfterSave,
   onOpenSavedLesson,
   generatePdfBlob,
 }) => {
@@ -119,6 +121,7 @@ export const SaveNotesAsLessonModal: React.FC<SaveNotesAsLessonModalProps> = ({
 
   const [stage, setStage] = useState<SaveStage>('idle');
   const [uploadProgress, setUploadProgress] = useState<number>(0);
+  const [deleteDraftAfterSave, setDeleteDraftAfterSave] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [offerServerFallback, setOfferServerFallback] = useState<boolean>(false);
   const [savedResult, setSavedResult] = useState<{
@@ -192,6 +195,7 @@ export const SaveNotesAsLessonModal: React.FC<SaveNotesAsLessonModalProps> = ({
     setOfferServerFallback(false);
     setStage('idle');
     setUploadProgress(0);
+    setDeleteDraftAfterSave(false);
     setSavedResult(null);
     setExamSearch('');
     setDriveToken(getGoogleDriveAccessToken());
@@ -430,6 +434,9 @@ export const SaveNotesAsLessonModal: React.FC<SaveNotesAsLessonModalProps> = ({
       };
 
       await onSaveLesson(newLesson);
+      if (deleteDraftAfterSave && onDeleteNotebookAfterSave) {
+        onDeleteNotebookAfterSave(notebook.id);
+      }
 
       setStage('done');
       setSavedResult({
@@ -997,6 +1004,24 @@ export const SaveNotesAsLessonModal: React.FC<SaveNotesAsLessonModalProps> = ({
                       </div>
                     )}
                   </div>
+
+                  {onDeleteNotebookAfterSave && (
+                    <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50/70 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={deleteDraftAfterSave}
+                        onChange={(e) => setDeleteDraftAfterSave(e.target.checked)}
+                        disabled={isBusy}
+                        className="mt-0.5 rounded border-slate-300 text-rose-600 focus:ring-rose-500"
+                      />
+                      <span className="text-xs text-slate-700 leading-snug">
+                        <strong className="text-slate-900">
+                          Xóa sổ ghi chú nháp này khỏi mục Ghi chú sau khi đăng bài học thành công
+                        </strong>{' '}
+                        (tệp PDF và đề thi đã được lưu cố định trong bài học nên không cần giữ bản nháp trên máy).
+                      </span>
+                    </label>
+                  )}
                 </>
               )}
             </div>
