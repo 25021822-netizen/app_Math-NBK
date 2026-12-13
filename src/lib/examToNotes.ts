@@ -591,6 +591,8 @@ export async function buildExamReviewNotebook(
     id: createId('nb'),
     title: notebookTitle,
     subject: 'Toán Học',
+    sourceExamId: exam.id,
+    sourceExamTitle: exam.title,
     createdAt: now,
     updatedAt: now,
     activePageIndex: 0,

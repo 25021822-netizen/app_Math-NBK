@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlignJustify,
+  BookOpenCheck,
   Check,
   ChevronDown,
   Copy,
@@ -55,14 +56,21 @@ import {
   translateElement,
 } from './inkRenderer';
 import { InkPageCanvas } from './InkPageCanvas';
-import type { Exam } from '../../types/math';
+import type { Classroom, ClassroomLesson, Exam } from '../../types/math';
 import { buildExamReviewNotebook } from '../../lib/examToNotes';
+import { SaveNotesAsLessonModal } from './SaveNotesAsLessonModal';
 
 interface InkNotesViewProps {
   currentUserId: string;
   currentUserName?: string;
   pendingExamImport?: { exam: Exam; nonce: number } | null;
   onConsumePendingExamImport?: () => void;
+  userRole?: 'student' | 'teacher' | 'admin';
+  classrooms?: Classroom[];
+  exams?: Exam[];
+  lessons?: ClassroomLesson[];
+  onSaveLesson?: (lesson: ClassroomLesson) => Promise<void> | void;
+  onOpenSavedLesson?: (classId: string, lessonId: string) => void;
 }
 
 interface PageHistory {
@@ -187,6 +195,9 @@ function sanitizeNotebooks(rawList: unknown): InkNoteBook[] {
         nb.subject === 'Hóa Học'
           ? nb.subject
           : 'Toán Học',
+      sourceExamId: typeof nb.sourceExamId === 'string' && nb.sourceExamId ? nb.sourceExamId : undefined,
+      sourceExamTitle:
+        typeof nb.sourceExamTitle === 'string' && nb.sourceExamTitle ? nb.sourceExamTitle : undefined,
       createdAt: typeof nb.createdAt === 'string' ? nb.createdAt : new Date().toISOString(),
       updatedAt: typeof nb.updatedAt === 'string' ? nb.updatedAt : new Date().toISOString(),
       activePageIndex: idx,
@@ -597,6 +608,12 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
   currentUserName,
   pendingExamImport,
   onConsumePendingExamImport,
+  userRole,
+  classrooms = [],
+  exams = [],
+  lessons = [],
+  onSaveLesson,
+  onOpenSavedLesson,
 }) => {
   const storageKey = useMemo(
     () => `math_liki_ink_notes_${(currentUserId || 'guest').trim() || 'guest'}`,
@@ -865,6 +882,7 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [isExporting, setIsExporting] = useState<boolean>(false);
   const [isImportingPdf, setIsImportingPdf] = useState<boolean>(false);
+  const [showSaveLessonModal, setShowSaveLessonModal] = useState<boolean>(false);
   const [examImportProgress, setExamImportProgress] = useState<{
     title: string;
     current: number;
@@ -1775,6 +1793,43 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
     }
   };
 
+  const buildNotebookPdfBlob = useCallback(async (): Promise<{
+    blob: Blob;
+    fileName: string;
+    fileSize: string;
+  }> => {
+    if (!activeNotebook) {
+      throw new Error('Không tìm thấy sổ ghi chú đang mở.');
+    }
+    const jspdfMod = await import('jspdf');
+    const JsPdfCtor = jspdfMod.jsPDF || jspdfMod.default;
+    const firstPg = activeNotebook.pages[0];
+    const firstH = firstPg?.height || PAGE_HEIGHT;
+    const pdf = new JsPdfCtor({
+      orientation: firstH > PAGE_WIDTH ? 'portrait' : 'landscape',
+      unit: 'px',
+      format: [PAGE_WIDTH, firstH],
+      hotfixes: ['px_scaling'],
+    });
+    for (let i = 0; i < activeNotebook.pages.length; i++) {
+      const pg = activeNotebook.pages[i];
+      const pgH = pg.height || PAGE_HEIGHT;
+      if (i > 0) pdf.addPage([PAGE_WIDTH, pgH], pgH > PAGE_WIDTH ? 'portrait' : 'landscape');
+      const pageCanvas = await renderPageToCanvas(pg, 1.2);
+      const imgData = pageCanvas.toDataURL('image/jpeg', 0.88);
+      pdf.addImage(imgData, 'JPEG', 0, 0, PAGE_WIDTH, pgH);
+    }
+    const safeTitle = (activeNotebook.title || 'ghi-chu').replace(/[^a-zA-Z0-9\u00C0-\u1EF9_-]+/g, '_');
+    const blob = pdf.output('blob') as Blob;
+    const sizeMb = blob.size / (1024 * 1024);
+    const fileSize = sizeMb >= 0.1 ? `${sizeMb.toFixed(2)} MB` : `${Math.max(1, Math.round(blob.size / 1024))} KB`;
+    return {
+      blob,
+      fileName: `${safeTitle}.pdf`,
+      fileSize,
+    };
+  }, [activeNotebook]);
+
   const handleExportPdf = async () => {
     if (!activeNotebook) return;
     setIsExporting(true);
@@ -2149,6 +2204,20 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
               <FileDown size={14} className="shrink-0" />
               <span className="hidden sm:inline">Xuất PDF</span>
             </button>
+
+            {onSaveLesson && userRole !== 'student' && (
+              <button
+                type="button"
+                onClick={() => setShowSaveLessonModal(true)}
+                disabled={isExporting || !activeNotebook}
+                title="Lưu bài viết PDF & đề đính kèm thành 1 bài học trên Google Drive / Lớp học"
+                aria-label="Lưu thành Bài học"
+                className="h-8 px-2.5 sm:px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1.5 shadow-2xs transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+              >
+                <BookOpenCheck size={14} className="shrink-0" />
+                <span className="hidden md:inline">Lưu thành Bài học</span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -3107,6 +3176,26 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
           </div>
         </div>
       </div>
+
+      {onSaveLesson && activeNotebook && (
+        <SaveNotesAsLessonModal
+          isOpen={showSaveLessonModal}
+          onClose={() => setShowSaveLessonModal(false)}
+          notebook={activeNotebook}
+          currentUserId={currentUserId}
+          currentUserName={currentUserName}
+          userRole={userRole}
+          classrooms={classrooms}
+          exams={exams}
+          lessons={lessons}
+          onSaveLesson={async (lesson) => {
+            await onSaveLesson(lesson);
+            showToast(`Đã đăng bài học "${lesson.title}" vào lớp học!`);
+          }}
+          onOpenSavedLesson={onOpenSavedLesson}
+          generatePdfBlob={buildNotebookPdfBlob}
+        />
+      )}
     </div>
   );
 };

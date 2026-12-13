@@ -41,6 +41,11 @@ import { applyStudentBonusPointDelta } from '../../utils/classroomRanking';
 import { isNotificationsEnabled, setNotificationsEnabled } from '../../utils/notificationService';
 import { normalizeSafeHref, renderTextWithLinks } from '../../lib/linkify';
 import {
+  isGoogleDriveUrl,
+  toGoogleDriveDownloadUrl,
+  toGoogleDrivePreviewUrl,
+} from '../../services/googleDriveService';
+import {
   compareTitlesNatural,
   compareVietnamesePersonNames,
   loadPersistedSortMode,
@@ -1243,8 +1248,19 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
     const finalFileName = fileName.toLowerCase().endsWith('.pdf') ? fileName : `${fileName}.pdf`;
 
     try {
-      // Ưu tiên 1: Tải trực tiếp từ fileUrl máy chủ nếu có
+      // Ưu tiên 1: Tải trực tiếp từ fileUrl (nếu là Google Drive thì dùng link tải Drive trực tiếp để tránh lỗi CORS)
       if (fileUrl) {
+        const driveDownloadUrl = toGoogleDriveDownloadUrl(fileUrl);
+        if (driveDownloadUrl) {
+          const link = document.createElement('a');
+          link.href = driveDownloadUrl;
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+          document.body.appendChild(link);
+          link.click();
+          document.body.removeChild(link);
+          return;
+        }
         try {
           const res = await fetch(fileUrl);
           if (res.ok) {
@@ -1260,7 +1276,19 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
             return;
           }
         } catch (fetchErr) {
-          console.warn('Không thể tải từ fileUrl, chuyển sang xử lý dữ liệu nội bộ:', fetchErr);
+          console.warn('Không thể tải trực tiếp bằng fetch từ fileUrl:', fetchErr);
+        }
+
+        if (fileUrl.startsWith('http://') || fileUrl.startsWith('https://')) {
+          const link = document.createElement('a');
+          link.href = fileUrl;
+          link.download = finalFileName;
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+          document.body.appendChild(link);
+          link.click();
+          document.body.removeChild(link);
+          return;
         }
       }
 
@@ -1348,7 +1376,8 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
     };
     try {
       if (fileUrl) {
-        openOrEmbed(fileUrl, false);
+        const drivePreviewUrl = toGoogleDrivePreviewUrl(fileUrl);
+        openOrEmbed(drivePreviewUrl || fileUrl, false);
         return;
       }
 
@@ -6778,6 +6807,19 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                 </span>
               </div>
               <div className="flex items-center gap-2 shrink-0">
+                {pdfPreviewModal.fileUrl &&
+                  (pdfPreviewModal.fileUrl.startsWith('https://') ||
+                    pdfPreviewModal.fileUrl.startsWith('http://')) && (
+                    <a
+                      href={pdfPreviewModal.fileUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-3 py-2 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 font-semibold text-xs flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                    >
+                      <ExternalLink size={14} className="text-blue-600" />
+                      <span>{isGoogleDriveUrl(pdfPreviewModal.fileUrl) ? 'Mở Drive' : 'Mở tab mới'}</span>
+                    </a>
+                  )}
                 <button
                   type="button"
                   onClick={() =>

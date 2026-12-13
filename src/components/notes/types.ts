@@ -132,6 +132,8 @@ export interface InkNoteBook {
   id: string;
   title: string;
   subject: NoteSubject;
+  sourceExamId?: string;
+  sourceExamTitle?: string;
   createdAt: string;
   updatedAt: string;
   activePageIndex: number;

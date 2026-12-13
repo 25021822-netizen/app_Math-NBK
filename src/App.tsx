@@ -1840,6 +1840,19 @@ export default function App() {
       }
       console.log('[handleSaveLesson] Đồng bộ bài học lên Firestore & Server THÀNH CÔNG:', lesson.id);
       const targetClass = classrooms.find((c) => c.id === lesson.classId);
+      if (
+        targetClass &&
+        Array.isArray(targetClass.chapterOrder) &&
+        lesson.chapter?.trim() &&
+        !targetClass.chapterOrder.includes(lesson.chapter.trim())
+      ) {
+        const updatedClasses = classrooms.map((c) =>
+          c.id === targetClass.id
+            ? { ...c, chapterOrder: [...(c.chapterOrder || []), lesson.chapter.trim()] }
+            : c
+        );
+        handleUpdateClassrooms(updatedClasses);
+      }
       const className = targetClass ? targetClass.name : 'Nhóm lớp';
       triggerPushNotification(`Đã đăng bài học: ${lesson.title}`, {
         message: `Đã xuất bản bài học "${lesson.title}" (${lesson.chapter}) trong ${className}.`,
@@ -2612,6 +2625,20 @@ export default function App() {
           currentUserName={userProfile.name}
           pendingExamImport={pendingExamForNotes}
           onConsumePendingExamImport={() => setPendingExamForNotes(null)}
+          userRole={userRole}
+          classrooms={visibleClassrooms}
+          exams={userRole === 'teacher' ? visibleTeacherExams : examsList}
+          lessons={classroomLessons}
+          onSaveLesson={handleSaveLesson}
+          onOpenSavedLesson={(classId, lessonId) => {
+            setExternalClassJump({
+              classId,
+              tab: 'curriculum',
+              lessonId,
+              nonce: Date.now(),
+            });
+            setCurrentTab('classroom');
+          }}
         />
       );
     }
