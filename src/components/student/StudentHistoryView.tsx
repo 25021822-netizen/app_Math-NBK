@@ -6,6 +6,7 @@ import {
   Classroom,
   InteractiveEmbedConfig,
   canStudentViewExamScore,
+  isPracticeWrongBankSubmission,
 } from '../../types/math';
 import {
   classifyScoreByScale,
@@ -83,11 +84,15 @@ export const StudentHistoryView: React.FC<StudentHistoryViewProps> = ({
     return examObj ? canStudentViewExamScore(examObj) : true;
   };
 
-  // Lọc danh sách bài đã làm của riêng học sinh hiện tại
+  // Lọc danh sách bài đã làm của riêng học sinh hiện tại (không gồm bài tự luyện câu sai)
   const studentSubmissions = useMemo(() => {
     const normStudentId = (currentStudentId || '').trim().toLowerCase();
-    return submissions.filter((s) => (s.studentId || '').trim().toLowerCase() === normStudentId);
-  }, [submissions, currentStudentId]);
+    return submissions.filter(
+      (s) =>
+        (s.studentId || '').trim().toLowerCase() === normStudentId &&
+        !isPracticeWrongBankSubmission(s, examById.get(s.examId))
+    );
+  }, [submissions, currentStudentId, examById]);
 
   // Bộ lọc tìm kiếm và mức điểm (theo % thang điểm thực của đề)
   const filteredSubmissions = useMemo(() => {

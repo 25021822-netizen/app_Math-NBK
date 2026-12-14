@@ -34,6 +34,7 @@ import {
   resolveBroadcastCategory,
   sortAdminBroadcasts,
   compareExamsByTitle,
+  isPracticeWrongBankSubmission,
 } from '../types/math';
 import {
   persistExamImagesEverywhere,
@@ -1363,6 +1364,9 @@ export async function dbDisbandClassroom(classId: string): Promise<boolean> {
  * Lưu kết quả bài làm thi của học sinh
  */
 export async function dbSaveSubmission(submission: StudentExamSubmission): Promise<boolean> {
+  if (isPracticeWrongBankSubmission(submission)) {
+    return true;
+  }
   if (submission.id && deletedSubmissionIdsSet.delete(submission.id)) {
     persistDeletedSubmissionIds();
   }
@@ -1387,7 +1391,9 @@ export async function dbSaveSubmission(submission: StudentExamSubmission): Promi
  * Lưu / cập nhật hàng loạt bài làm của học sinh (ví dụ sau khi chấm lại điểm do sửa đáp án đề thi)
  */
 export async function dbSaveSubmissionsBatch(submissions: StudentExamSubmission[]): Promise<boolean> {
-  const validSubs = submissions.filter((s) => s && typeof s.id === 'string' && s.id.trim());
+  const validSubs = submissions.filter(
+    (s) => s && typeof s.id === 'string' && s.id.trim() && !isPracticeWrongBankSubmission(s)
+  );
   if (validSubs.length === 0) return true;
 
   let deletedUpdated = false;
@@ -4025,7 +4031,13 @@ export function startDbPolling(
     const list: StudentExamSubmission[] = [];
     snapshot.forEach((d) => {
       const sub = d.data() as StudentExamSubmission;
-      if (sub && sub.id && !deletedSubmissionIdsSet.has(sub.id) && !deletedExamIdsSet.has(sub.examId)) {
+      if (
+        sub &&
+        sub.id &&
+        !deletedSubmissionIdsSet.has(sub.id) &&
+        !deletedExamIdsSet.has(sub.examId) &&
+        !isPracticeWrongBankSubmission(sub)
+      ) {
         list.push(sub);
       }
     });

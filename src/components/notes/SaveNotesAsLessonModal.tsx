@@ -46,7 +46,6 @@ interface SaveNotesAsLessonModalProps {
   exams: Exam[];
   lessons: ClassroomLesson[];
   onSaveLesson: (lesson: ClassroomLesson) => Promise<void> | void;
-  onDeleteNotebookAfterSave?: (notebookId: string) => void;
   onOpenSavedLesson?: (classId: string, lessonId: string) => void;
   generatePdfBlob: () => Promise<{ blob: Blob; fileName: string; fileSize: string }>;
 }
@@ -85,7 +84,6 @@ export const SaveNotesAsLessonModal: React.FC<SaveNotesAsLessonModalProps> = ({
   exams,
   lessons,
   onSaveLesson,
-  onDeleteNotebookAfterSave,
   onOpenSavedLesson,
   generatePdfBlob,
 }) => {
@@ -121,7 +119,6 @@ export const SaveNotesAsLessonModal: React.FC<SaveNotesAsLessonModalProps> = ({
 
   const [stage, setStage] = useState<SaveStage>('idle');
   const [uploadProgress, setUploadProgress] = useState<number>(0);
-  const [deleteDraftAfterSave, setDeleteDraftAfterSave] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [offerServerFallback, setOfferServerFallback] = useState<boolean>(false);
   const [savedResult, setSavedResult] = useState<{
@@ -195,7 +192,6 @@ export const SaveNotesAsLessonModal: React.FC<SaveNotesAsLessonModalProps> = ({
     setOfferServerFallback(false);
     setStage('idle');
     setUploadProgress(0);
-    setDeleteDraftAfterSave(false);
     setSavedResult(null);
     setExamSearch('');
     setDriveToken(getGoogleDriveAccessToken());
@@ -383,17 +379,7 @@ export const SaveNotesAsLessonModal: React.FC<SaveNotesAsLessonModalProps> = ({
           ? `Bài viết chữa chi tiết (${notebook.pages.length} trang) kèm đề "${selectedExam.title}".`
           : `Tài liệu viết bảng bài giảng (${notebook.pages.length} trang).`);
 
-      const storageNote =
-        activeDestination === 'firebase_storage'
-          ? 'Tệp PDF được lưu trên Kho đám mây chung của hệ thống (Firebase Storage) để không tốn dung lượng DB.'
-          : activeDestination === 'drive'
-          ? 'Tệp PDF được lưu trên Google Drive để tối ưu bộ nhớ hệ thống.'
-          : 'Tệp PDF bài giảng được đính kèm trực tiếp bên dưới.';
-
-      const theorySummary = [
-        `Tài liệu bài giảng & bài chữa viết tay: "${cleanTitle}" (${notebook.pages.length} trang).`,
-        `${storageNote} Học sinh có thể xem trực tiếp hoặc tải về bên dưới.`,
-      ].join('\n');
+      const theorySummary = `Tài liệu bài giảng & bài chữa: "${cleanTitle}" (${notebook.pages.length} trang).`;
 
       const practiceSummary = selectedExam
         ? `Đề thi / bài tập đi kèm: "${selectedExam.title}" (${selectedExam.questions.length} câu hỏi · ${selectedExam.durationMinutes} phút). Học sinh chuyển sang tab Luyện tập để làm bài trực tiếp.`
@@ -434,9 +420,6 @@ export const SaveNotesAsLessonModal: React.FC<SaveNotesAsLessonModalProps> = ({
       };
 
       await onSaveLesson(newLesson);
-      if (deleteDraftAfterSave && onDeleteNotebookAfterSave) {
-        onDeleteNotebookAfterSave(notebook.id);
-      }
 
       setStage('done');
       setSavedResult({
@@ -479,9 +462,9 @@ export const SaveNotesAsLessonModal: React.FC<SaveNotesAsLessonModalProps> = ({
 
   const destinationLabel =
     savedResult?.destination === 'firebase_storage'
-      ? 'Kho đám mây chung của web (Firebase Storage)'
+      ? 'Kho chung của web'
       : savedResult?.destination === 'drive'
-      ? 'Google Drive cá nhân'
+      ? 'Google Drive'
       : 'Máy chủ ứng dụng';
 
   return (
@@ -540,32 +523,25 @@ export const SaveNotesAsLessonModal: React.FC<SaveNotesAsLessonModalProps> = ({
               </div>
             </div>
 
-            <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-2.5 text-xs">
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-semibold text-slate-600">Nơi lưu trữ tệp PDF:</span>
-                <span className="font-bold text-slate-900">{destinationLabel}</span>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-semibold text-slate-600">Dung lượng tốn trên DB Firestore:</span>
-                <span className="font-bold text-emerald-700">~1 KB (chỉ lưu liên kết)</span>
-              </div>
-              {savedResult.fileUrl && (
-                <div className="pt-2 border-t border-slate-200 flex items-center justify-between gap-3">
-                  <span className="text-slate-600 truncate font-mono text-[11px]">
+            {savedResult.fileUrl && (
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 flex items-center justify-between gap-3 text-xs">
+                <div className="min-w-0">
+                  <div className="font-semibold text-slate-600">{destinationLabel}</div>
+                  <span className="text-slate-500 truncate block font-mono text-[11px]">
                     {savedResult.fileUrl}
                   </span>
-                  <a
-                    href={savedResult.fileUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold flex items-center gap-1.5 shrink-0 transition-colors"
-                  >
-                    <ExternalLink size={13} />
-                    <span>Mở PDF</span>
-                  </a>
                 </div>
-              )}
-            </div>
+                <a
+                  href={savedResult.fileUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold flex items-center gap-1.5 shrink-0 transition-colors"
+                >
+                  <ExternalLink size={13} />
+                  <span>Mở PDF</span>
+                </a>
+              </div>
+            )}
 
             <div className="flex items-center justify-end gap-2.5">
               {onOpenSavedLesson && (
@@ -794,24 +770,14 @@ export const SaveNotesAsLessonModal: React.FC<SaveNotesAsLessonModalProps> = ({
                       </div>
                     </div>
 
-                    <p className="text-[11px] text-slate-500 leading-relaxed">
-                      {selectedExam
-                        ? `Đề "${selectedExam.title}" (${selectedExam.questions.length} câu, ${selectedExam.durationMinutes} phút) sẽ được gắn bằng mã liên kết ID — không sao chép lại câu hỏi vào DB.`
-                        : 'Bạn có thể gắn thêm đề từ kho đề bất kỳ lúc nào để học sinh vừa xem bài chữa PDF vừa làm lại đề.'}
-                    </p>
                   </div>
 
                   {/* Section 3: PDF Storage Destination */}
-                  <div className="rounded-2xl border border-slate-200 p-4 space-y-3.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <FileText size={16} className="text-blue-600 shrink-0" />
-                        <span className="text-xs font-bold text-slate-900">
-                          Kho lưu trữ tệp PDF ({safeBaseFileName})
-                        </span>
-                      </div>
-                      <span className="text-[11px] font-medium text-emerald-700">
-                        Không lưu nặng vào Firestore
+                  <div className="rounded-2xl border border-slate-200 p-4 space-y-3">
+                    <div className="flex items-center gap-2">
+                      <FileText size={16} className="text-blue-600 shrink-0" />
+                      <span className="text-xs font-bold text-slate-900">
+                        Nơi lưu tệp PDF ({safeBaseFileName})
                       </span>
                     </div>
 
@@ -833,9 +799,6 @@ export const SaveNotesAsLessonModal: React.FC<SaveNotesAsLessonModalProps> = ({
                           <CloudUpload size={15} className="text-emerald-600 shrink-0" />
                           <span>Kho chung của web</span>
                         </div>
-                        <p className="text-[11px] text-slate-600 mt-1 leading-snug">
-                          Firebase Storage tổng của dự án. Không cần đăng nhập Google.
-                        </p>
                       </button>
 
                       <button
@@ -855,9 +818,6 @@ export const SaveNotesAsLessonModal: React.FC<SaveNotesAsLessonModalProps> = ({
                           <FolderOpen size={15} className="text-blue-600 shrink-0" />
                           <span>Google Drive</span>
                         </div>
-                        <p className="text-[11px] text-slate-600 mt-1 leading-snug">
-                          Lưu lên tài khoản Google Drive bạn chọn.
-                        </p>
                       </button>
 
                       <button
@@ -877,30 +837,15 @@ export const SaveNotesAsLessonModal: React.FC<SaveNotesAsLessonModalProps> = ({
                           <HardDrive size={15} className="text-slate-700 shrink-0" />
                           <span>Máy chủ web</span>
                         </div>
-                        <p className="text-[11px] text-slate-600 mt-1 leading-snug">
-                          Lưu tạm trên ổ đĩa server nếu không dùng Cloud.
-                        </p>
                       </button>
                     </div>
-
-                    {storageDestination === 'firebase_storage' && (
-                      <div className="rounded-xl bg-emerald-50/70 border border-emerald-200 px-3.5 py-2.5 text-[11px] text-emerald-950 leading-relaxed">
-                        Tệp PDF sẽ được tải trực tiếp vào kho đám mây chung của dự án (
-                        <code className="font-mono text-[10px]">lesson_pdfs/...</code>), giữ cố định kể cả khi khởi động lại máy chủ và học sinh xem trực tiếp không cần đăng nhập Google.
-                      </div>
-                    )}
 
                     {storageDestination === 'drive' && (
                       <div className="pt-1 space-y-3">
                         {!driveToken ? (
                           <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                            <div className="space-y-0.5">
-                              <div className="text-xs font-bold text-slate-900">
-                                Kết nối Google Drive của bạn
-                              </div>
-                              <p className="text-[11px] text-slate-600">
-                                Chỉ cấp quyền tạo &amp; quản lý đúng tệp PDF do ứng dụng này tải lên.
-                              </p>
+                            <div className="text-xs font-bold text-slate-900">
+                              Kết nối Google Drive
                             </div>
 
                             {/* Official Google Sign-In Styled Button */}
@@ -946,11 +891,10 @@ export const SaveNotesAsLessonModal: React.FC<SaveNotesAsLessonModalProps> = ({
                             <div className="rounded-xl bg-emerald-50/70 border border-emerald-200 px-3.5 py-2.5 flex items-center justify-between gap-3">
                               <div className="min-w-0">
                                 <div className="text-xs font-bold text-emerald-950 truncate">
-                                  Đã kết nối Google Drive:{' '}
                                   {driveAccount?.email || driveAccount?.displayName || 'Tài khoản Google'}
                                 </div>
                                 <div className="text-[11px] text-emerald-800 truncate">
-                                  Thư mục lưu: {DEFAULT_DRIVE_FOLDER_NAME}
+                                  Thư mục: {DEFAULT_DRIVE_FOLDER_NAME}
                                 </div>
                               </div>
                               <button
@@ -964,64 +908,33 @@ export const SaveNotesAsLessonModal: React.FC<SaveNotesAsLessonModalProps> = ({
                               </button>
                             </div>
 
-                            <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50/60 cursor-pointer">
+                            <label className="flex items-center gap-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50/60 cursor-pointer">
                               <input
                                 type="checkbox"
                                 checked={shareWithStudents}
                                 onChange={(e) => setShareWithStudents(e.target.checked)}
                                 disabled={isBusy}
-                                className="mt-0.5 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                                className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
                               />
-                              <div className="text-xs text-slate-700 space-y-0.5">
-                                <div className="font-semibold text-slate-900 flex items-center gap-1.5">
-                                  {shareWithStudents ? (
-                                    <Share2 size={13} className="text-blue-600" />
-                                  ) : (
-                                    <Lock size={13} className="text-slate-500" />
-                                  )}
-                                  <span>
-                                    Bật chia sẻ liên kết xem cho học sinh (Bất kỳ ai có link đều xem được)
-                                  </span>
-                                </div>
-                                <p className="text-[11px] text-slate-500">
-                                  {shareWithStudents
-                                    ? 'Ứng dụng sẽ thêm quyền "reader (anyone)" cho tệp PDF mới này trên Drive để học sinh mở được ngay.'
-                                    : 'Tệp sẽ giữ ở chế độ riêng tư trên Drive của bạn (học sinh cần được cấp quyền riêng mới xem được).'}
-                                </p>
-                              </div>
+                              <span className="text-xs font-semibold text-slate-900 flex items-center gap-1.5">
+                                {shareWithStudents ? (
+                                  <Share2 size={13} className="text-blue-600" />
+                                ) : (
+                                  <Lock size={13} className="text-slate-500" />
+                                )}
+                                <span>Chia sẻ liên kết xem cho học sinh</span>
+                              </span>
                             </label>
 
-                            <div className="rounded-xl bg-blue-50/70 border border-blue-200/80 px-3.5 py-2.5 text-[11px] text-blue-950 leading-relaxed">
-                              <strong>Xác nhận thao tác trên Google Drive:</strong> Khi nhấn lưu, ứng dụng
-                              sẽ tạo thư mục <em>&ldquo;{DEFAULT_DRIVE_FOLDER_NAME}&rdquo;</em> (nếu chưa có), tải
-                              tệp <em>&ldquo;{safeBaseFileName}&rdquo;</em> lên Drive của bạn
-                              {shareWithStudents
-                                ? ' và bật quyền xem qua liên kết cho học sinh.'
-                                : ' ở chế độ riêng tư.'}
+                            <div className="rounded-xl bg-blue-50/70 border border-blue-200/80 px-3.5 py-2 text-[11px] text-blue-950">
+                              Xác nhận tải lên thư mục <em>&ldquo;{DEFAULT_DRIVE_FOLDER_NAME}&rdquo;</em>
+                              {shareWithStudents ? ' với quyền xem qua liên kết.' : ' ở chế độ riêng tư.'}
                             </div>
                           </div>
                         )}
                       </div>
                     )}
                   </div>
-
-                  {onDeleteNotebookAfterSave && (
-                    <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50/70 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={deleteDraftAfterSave}
-                        onChange={(e) => setDeleteDraftAfterSave(e.target.checked)}
-                        disabled={isBusy}
-                        className="mt-0.5 rounded border-slate-300 text-rose-600 focus:ring-rose-500"
-                      />
-                      <span className="text-xs text-slate-700 leading-snug">
-                        <strong className="text-slate-900">
-                          Xóa sổ ghi chú nháp này khỏi mục Ghi chú sau khi đăng bài học thành công
-                        </strong>{' '}
-                        (tệp PDF và đề thi đã được lưu cố định trong bài học nên không cần giữ bản nháp trên máy).
-                      </span>
-                    </label>
-                  )}
                 </>
               )}
             </div>

@@ -250,6 +250,18 @@ export function getExamQuestionDisplayModeLabel(mode?: ExamQuestionDisplayMode):
   return mode === 'one_by_one' ? 'Hiện từng câu một' : 'Hiện toàn bộ đề';
 }
 
+export function isPracticeWrongBankSubmission(
+  sub?: Pick<StudentExamSubmission, 'examId' | 'isPracticeWrongBank'> | null,
+  exam?: Pick<Exam, 'isPracticeWrongBank'> | null
+): boolean {
+  if (exam?.isPracticeWrongBank) return true;
+  if (!sub) return false;
+  return Boolean(
+    sub.isPracticeWrongBank ||
+      (typeof sub.examId === 'string' && sub.examId.startsWith('exam_wrong_practice_'))
+  );
+}
+
 export function compareExamsByTitle(
   a: Pick<Exam, 'title' | 'createdAt' | 'id'> | null | undefined,
   b: Pick<Exam, 'title' | 'createdAt' | 'id'> | null | undefined
@@ -395,6 +407,7 @@ export interface StudentExamSubmission {
   infractionCount: number;
   isDisqualified: boolean;
   timeSpentSeconds: number;
+  isPracticeWrongBank?: boolean;
 }
 
 // ==========================================

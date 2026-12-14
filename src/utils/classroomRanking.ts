@@ -7,6 +7,7 @@ import {
   StudentExamSubmission,
   UserProfile,
   canStudentViewExamScore,
+  isPracticeWrongBankSubmission,
 } from '../types/math';
 import { getSubmissionScalePoints } from '../lib/scoringEngine';
 import { compareVietnamesePersonNames } from './sortUtils';
@@ -305,6 +306,8 @@ export function computeClassroomRanking(
 
     submissions.forEach((sub) => {
       if (!sub || !sub.examId) return;
+      const examObj = examById.get(sub.examId);
+      if (isPracticeWrongBankSubmission(sub, examObj)) return;
       const subStuId = (sub.studentId || '').trim().toLowerCase();
       const subStuEmail = (sub.studentEmail || '').trim().toLowerCase();
       const isStudentMatch =
@@ -312,7 +315,6 @@ export function computeClassroomRanking(
         (subStuEmail && st.identities.has(subStuEmail));
       if (!isStudentMatch) return;
 
-      const examObj = examById.get(sub.examId);
       const belongsToClass =
         assignedExamIdSet.has(sub.examId) ||
         (sub.classId === cls.id &&

@@ -1,5 +1,12 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { UserProfile, Classroom, StudentExamSubmission, Exam, resolveTeacherSubject } from '../../types/math';
+import {
+  UserProfile,
+  Classroom,
+  StudentExamSubmission,
+  Exam,
+  resolveTeacherSubject,
+  isPracticeWrongBankSubmission,
+} from '../../types/math';
 import {
   classifyScoreByScale,
   computeGradebookAnalytics,
@@ -88,11 +95,15 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
   const [passwordError, setPasswordError] = useState<string | null>(null);
   const [passwordSuccess, setPasswordSuccess] = useState<string | null>(null);
 
-  // Thống kê cá nhân (tính theo thang điểm thực của từng đề)
+  // Thống kê cá nhân (tính theo thang điểm thực của từng đề, bỏ qua bài tự luyện câu sai)
   const mySubmissions = useMemo(() => {
     const normUserId = (userProfile.id || '').trim().toLowerCase();
-    return submissions.filter((s) => (s.studentId || '').trim().toLowerCase() === normUserId);
-  }, [submissions, userProfile.id]);
+    return submissions.filter(
+      (s) =>
+        (s.studentId || '').trim().toLowerCase() === normUserId &&
+        !isPracticeWrongBankSubmission(s, examsList.find((e) => e.id === s.examId))
+    );
+  }, [submissions, userProfile.id, examsList]);
 
   const profileScoreStats = useMemo(() => {
     if (mySubmissions.length === 0) {

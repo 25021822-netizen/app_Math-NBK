@@ -66,6 +66,7 @@ export type InkTool =
 export type PaperStyle = 'blank' | 'lined' | 'grid' | 'dots';
 export type PaperTheme = 'white' | 'cream' | 'slate' | 'chalkboard';
 export type NoteSubject = 'Chung' | 'Toán Học' | 'Vật Lý' | 'Hóa Học';
+export type StrokeSmoothingLevel = 'light' | 'medium' | 'high';
 
 export interface InkPoint {
   x: number;

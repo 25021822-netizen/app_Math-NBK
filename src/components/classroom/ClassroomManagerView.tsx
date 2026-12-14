@@ -18,6 +18,7 @@ import {
   resolveBroadcastCategory,
   sortAdminBroadcasts,
   getBroadcastAudienceLabel,
+  isPracticeWrongBankSubmission,
 } from '../../types/math';
 import {
   dbFetchClassMessages,
@@ -794,6 +795,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
     let attempts = 0;
     let bestScore = -Infinity;
     (submissions || []).forEach((sub) => {
+      if (isPracticeWrongBankSubmission(sub)) return;
       if (sub.examId !== examId) return;
       const sid = (sub.studentId || '').trim().toLowerCase();
       const semail = (sub.studentEmail || '').trim().toLowerCase();
@@ -3075,7 +3077,10 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                             enrolledStudents.map((st) => (st.id || '').trim().toLowerCase())
                           );
                           const examClassSubmissions = submissions.filter(
-                            (s) => s.examId === examId && enrolledLowerSet.has((s.studentId || '').trim().toLowerCase())
+                            (s) =>
+                              !isPracticeWrongBankSubmission(s) &&
+                              s.examId === examId &&
+                              enrolledLowerSet.has((s.studentId || '').trim().toLowerCase())
                           );
                           const submittedByStudent = new Map<string, { bestScore: number; attempts: number }>();
                           examClassSubmissions.forEach((s) => {

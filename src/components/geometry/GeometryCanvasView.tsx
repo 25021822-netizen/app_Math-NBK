@@ -1995,9 +1995,6 @@ export const GeometryCanvasView: React.FC<GeometryCanvasViewProps> = ({
                 </>
               )}
             </button>
-            <p className="text-[10px] text-slate-400 text-center">
-              Hình ảnh sẽ được chuyển đổi sang chuẩn PNG độ phân giải cao để đính kèm vào đề thi hoặc bài giảng.
-            </p>
           </div>
         </div>
 

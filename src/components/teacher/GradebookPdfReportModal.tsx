@@ -29,7 +29,12 @@ import {
   Loader2,
   Info,
 } from 'lucide-react';
-import { Classroom, StudentExamSubmission, Exam } from '../../types/math';
+import {
+  Classroom,
+  StudentExamSubmission,
+  Exam,
+  isPracticeWrongBankSubmission,
+} from '../../types/math';
 import {
   GradebookAnalytics,
   classifyScoreByScale,
@@ -240,11 +245,18 @@ export const GradebookPdfReportModal: React.FC<GradebookPdfReportModalProps> = (
   selectedClassId,
   selectedExamId,
   examsList,
-  submissions,
+  submissions: rawSubmissions,
   analytics,
   teacherName,
   initialStudentSubmission,
 }) => {
+  const submissions = React.useMemo(
+    () =>
+      rawSubmissions.filter(
+        (sub) => !isPracticeWrongBankSubmission(sub, examsList.find((e) => e.id === sub.examId))
+      ),
+    [rawSubmissions, examsList]
+  );
   // Định dạng file xuất: PDF, Excel, hoặc Word
   const [fileFormat, setFileFormat] = useState<ReportFileFormat>('pdf');
 

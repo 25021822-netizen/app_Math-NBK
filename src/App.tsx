@@ -29,6 +29,7 @@ import {
   canStudentViewExamScore,
   canAccessSubjectTab,
   getTeacherSubjectTab,
+  isPracticeWrongBankSubmission,
 } from './types/math';
 import {
   classifyScoreByScale,
@@ -750,13 +751,20 @@ export default function App() {
   }, [examsList, classrooms, classroomLessons, userProfile.id, userProfile.email, userProfile.role]);
 
   const visibleTeacherSubmissions = useMemo(() => {
-    if (userProfile.role !== 'teacher') return submissions;
-    return submissions.filter(
+    const examById = new Map<string, Exam>();
+    examsList.forEach((ex) => {
+      if (ex && ex.id) examById.set(ex.id, ex);
+    });
+    const nonPracticeSubs = submissions.filter(
+      (sub) => !isPracticeWrongBankSubmission(sub, examById.get(sub.examId))
+    );
+    if (userProfile.role !== 'teacher') return nonPracticeSubs;
+    return nonPracticeSubs.filter(
       (sub) =>
         (sub.classId && teacherOwnedClassIdSet.has(sub.classId)) ||
         (sub.examId && visibleTeacherExamIdSet.has(sub.examId))
     );
-  }, [submissions, userProfile.role, teacherOwnedClassIdSet, visibleTeacherExamIdSet]);
+  }, [submissions, examsList, userProfile.role, teacherOwnedClassIdSet, visibleTeacherExamIdSet]);
 
   // Tính toán số lượng tin nhắn chưa đọc trong các nhóm lớp mà người dùng tham gia
   const unreadClassroomMessagesCount = useMemo(() => {
@@ -1150,7 +1158,7 @@ export default function App() {
       }
 
       if (remoteData.submissions && Array.isArray(remoteData.submissions)) {
-        setSubmissions(remoteData.submissions);
+        setSubmissions(remoteData.submissions.filter((sub) => !isPracticeWrongBankSubmission(sub)));
       }
 
       if (remoteData.cheatLogs && Array.isArray(remoteData.cheatLogs)) {
@@ -2401,6 +2409,10 @@ export default function App() {
 
   // Xử lý nộp bài thi của học sinh: tự động ghi nhận vào submissions & cộng XP (chỉ cộng 1 lần duy nhất cho lần làm đầu tiên mỗi đề) & phát thông báo kết quả & sync DB
   const handleAddSubmission = (submission: StudentExamSubmission) => {
+    const matchedExam = examsListRef.current.find((e) => e.id === submission.examId);
+    if (isPracticeWrongBankSubmission(submission, matchedExam)) {
+      return;
+    }
     const normStudentId = (submission.studentId || '').trim().toLowerCase();
     const normStudentEmail = (submission.studentEmail || '').trim().toLowerCase();
     const isFirstAttemptForExam = !submissionsRef.current.some((s) => {

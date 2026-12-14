@@ -13,12 +13,11 @@ import {
   PAGE_WIDTH,
   PaperStyle,
   PaperTheme,
+  StrokeSmoothingLevel,
   isShapeTool,
 } from './types';
 import {
-  PenCursorState,
   drawElement,
-  drawInkPenIncremental,
   drawInkShape,
   drawInkStroke,
   drawPageBackgroundImage,
@@ -28,6 +27,7 @@ import {
   hitTestElement,
   isElementInLasso,
   scaleElement,
+  simplifyInkPoints,
   translateElement,
 } from './inkRenderer';
 
@@ -205,6 +205,7 @@ export interface InkPageCanvasProps {
   highlighterColor: string;
   highlighterWidth: number;
   stylusOnly: boolean;
+  strokeSmoothing?: StrokeSmoothingLevel;
   isSpacePressed: boolean;
   selectedIds: string[];
   viewportRef: React.RefObject<HTMLDivElement | null>;
@@ -223,6 +224,15 @@ function createId(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 }
 
+const SMOOTHING_PRESETS: Record<
+  StrokeSmoothingLevel,
+  { baseAlpha: number; fastAlpha: number; cornerBoost: number }
+> = {
+  light: { baseAlpha: 0.72, fastAlpha: 0.94, cornerBoost: 0.22 },
+  medium: { baseAlpha: 0.48, fastAlpha: 0.86, cornerBoost: 0.34 },
+  high: { baseAlpha: 0.28, fastAlpha: 0.74, cornerBoost: 0.45 },
+};
+
 const InkPageCanvasInner: React.FC<InkPageCanvasProps> = ({
   page,
   pageIndex,
@@ -235,6 +245,7 @@ const InkPageCanvasInner: React.FC<InkPageCanvasProps> = ({
   highlighterColor,
   highlighterWidth,
   stylusOnly,
+  strokeSmoothing = 'medium',
   isSpacePressed,
   selectedIds,
   viewportRef,
@@ -268,10 +279,16 @@ const InkPageCanvasInner: React.FC<InkPageCanvasProps> = ({
     imageLoadTick: number;
   } | null>(null);
 
-  const penOverlayCursorRef = useRef<{
-    strokeId: string;
-    cursor: PenCursorState;
+  const strokeFilterRef = useRef<{
+    fx: number;
+    fy: number;
+    fp: number;
+    lastRawX: number;
+    lastRawY: number;
+    lastRawT: number;
   } | null>(null);
+  const pendingClearOverlayRef = useRef<boolean>(false);
+  const lastEraserPtRef = useRef<{ x: number; y: number } | null>(null);
 
   const canvasRectRef = useRef<{
     left: number;
@@ -579,18 +596,15 @@ const InkPageCanvasInner: React.FC<InkPageCanvasProps> = ({
         canvas.width = 0;
         canvas.height = 0;
       }
-      penOverlayCursorRef.current = null;
       return;
     }
 
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const targetW = Math.round(PAGE_WIDTH * dpr);
     const targetH = Math.round(pageHeight * dpr);
-    const resized = canvas.width !== targetW || canvas.height !== targetH;
-    if (resized) {
+    if (canvas.width !== targetW || canvas.height !== targetH) {
       canvas.width = targetW;
       canvas.height = targetH;
-      penOverlayCursorRef.current = null;
     }
 
     const ctx = canvas.getContext('2d');
@@ -598,38 +612,8 @@ const InkPageCanvasInner: React.FC<InkPageCanvasProps> = ({
 
     const drag = draggingSelectionRef.current;
     const resize = resizingSelectionRef.current;
-
-    // Fast O(1) incremental path when actively drawing with the opaque Pen tool
     const activeStroke = activeStrokeRef.current;
-    const canUseIncrementalPen =
-      Boolean(activeStroke && activeStroke.tool === 'pen') &&
-      !drag?.active &&
-      !resize?.active &&
-      !activeShapeRef.current &&
-      pageSelectedIds.length === 0 &&
-      !lassoPointsRef.current &&
-      laserStrokesRef.current.length === 0;
 
-    if (canUseIncrementalPen && activeStroke) {
-      const existingCursor =
-        !resized && penOverlayCursorRef.current?.strokeId === activeStroke.id
-          ? penOverlayCursorRef.current.cursor
-          : null;
-      if (!existingCursor) {
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
-      }
-      ctx.save();
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      const nextCursor = drawInkPenIncremental(ctx, activeStroke, existingCursor);
-      ctx.restore();
-      penOverlayCursorRef.current = {
-        strokeId: activeStroke.id,
-        cursor: nextCursor,
-      };
-      return;
-    }
-
-    penOverlayCursorRef.current = null;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
     ctx.save();
@@ -847,6 +831,10 @@ const InkPageCanvasInner: React.FC<InkPageCanvasProps> = ({
 
   useEffect(() => {
     redrawBaseCanvas();
+    if (pendingClearOverlayRef.current) {
+      activeStrokeRef.current = null;
+      pendingClearOverlayRef.current = false;
+    }
     redrawOverlayCanvas();
   }, [redrawBaseCanvas, redrawOverlayCanvas]);
 
@@ -915,22 +903,28 @@ const InkPageCanvasInner: React.FC<InkPageCanvasProps> = ({
     const x = Math.max(0, Math.min(PAGE_WIDTH, (clientX - rect.left) * scaleX));
     const y = Math.max(0, Math.min(pageHeight, (clientY - rect.top) * scaleY));
     if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
-    const p = pointerType === 'pen' && pressure > 0 ? pressure : 0.5;
-    return { x, y, p, t: typeof timeStamp === 'number' && timeStamp > 0 ? timeStamp : performance.now() };
+    const p =
+      pointerType === 'pen' && pressure > 0 ? Math.max(0.08, Math.min(1, pressure)) : 0.5;
+    const t = typeof timeStamp === 'number' && timeStamp > 0 ? timeStamp : performance.now();
+    return { x, y, p, t };
   };
 
   const getCanvasPoint = (e: React.PointerEvent<HTMLCanvasElement>): InkPoint | null =>
-    getCanvasPointFromClient(e.clientX, e.clientY, e.pointerType, e.pressure, performance.now());
+    getCanvasPointFromClient(e.clientX, e.clientY, e.pointerType, e.pressure, e.timeStamp);
 
-  const applyStrokeEraserAt = (x: number, y: number) => {
+  const collectEraserHitsAt = (x: number, y: number): boolean => {
     const hit = page.elements.filter(
       (el) =>
         el.kind !== 'image' &&
         !erasedThisGestureRef.current.has(el.id) &&
         hitTestElement(el, x, y, 16)
     );
-    if (hit.length === 0) return;
+    if (hit.length === 0) return false;
     hit.forEach((h) => erasedThisGestureRef.current.add(h.id));
+    return true;
+  };
+
+  const flushEraserHits = () => {
     const pushHistoryOnce = !eraserHistoryPushedRef.current;
     eraserHistoryPushedRef.current = true;
     onEraseElements(pageIndex, new Set(erasedThisGestureRef.current), pushHistoryOnce);
@@ -939,6 +933,11 @@ const InkPageCanvasInner: React.FC<InkPageCanvasProps> = ({
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     onFocusPage(pageIndex);
     onDismissPopovers();
+
+    if (pendingClearOverlayRef.current) {
+      pendingClearOverlayRef.current = false;
+      activeStrokeRef.current = null;
+    }
 
     if (stylusOnly && e.pointerType === 'touch') {
       return;
@@ -1031,7 +1030,10 @@ const InkPageCanvasInner: React.FC<InkPageCanvasProps> = ({
     if (tool === 'eraser_stroke') {
       erasedThisGestureRef.current.clear();
       eraserHistoryPushedRef.current = false;
-      applyStrokeEraserAt(pt.x, pt.y);
+      lastEraserPtRef.current = { x: pt.x, y: pt.y };
+      if (collectEraserHitsAt(pt.x, pt.y)) {
+        flushEraserHits();
+      }
       return;
     }
 
@@ -1128,6 +1130,14 @@ const InkPageCanvasInner: React.FC<InkPageCanvasProps> = ({
     if (tool === 'pen' || tool === 'pencil' || tool === 'highlighter') {
       onSelectIds([]);
       const isHighlight = tool === 'highlighter';
+      strokeFilterRef.current = {
+        fx: pt.x,
+        fy: pt.y,
+        fp: pt.p,
+        lastRawX: pt.x,
+        lastRawY: pt.y,
+        lastRawT: pt.t,
+      };
       activeStrokeRef.current = {
         id: createId('str'),
         kind: 'stroke',
@@ -1137,7 +1147,8 @@ const InkPageCanvasInner: React.FC<InkPageCanvasProps> = ({
         opacity: isHighlight ? 0.34 : tool === 'pencil' ? 0.88 : 1,
         points: [pt],
       };
-      scheduleOverlayRedraw();
+      // Paint initial dot immediately without waiting for next rAF
+      redrawOverlayCanvas();
     }
   };
 
@@ -1194,7 +1205,36 @@ const InkPageCanvasInner: React.FC<InkPageCanvasProps> = ({
     }
 
     if (tool === 'eraser_stroke') {
-      applyStrokeEraserAt(pt.x, pt.y);
+      const nativeEvent = e.nativeEvent;
+      const coalesced =
+        typeof nativeEvent.getCoalescedEvents === 'function'
+          ? nativeEvent.getCoalescedEvents()
+          : null;
+      const samples = coalesced && coalesced.length > 0 ? coalesced : [nativeEvent];
+      let anyNewHit = false;
+      for (const sample of samples) {
+        const sPt = getCanvasPointFromClient(
+          sample.clientX,
+          sample.clientY,
+          sample.pointerType || e.pointerType,
+          sample.pressure,
+          sample.timeStamp
+        );
+        if (!sPt) continue;
+        const prev = lastEraserPtRef.current || sPt;
+        const dist = Math.hypot(sPt.x - prev.x, sPt.y - prev.y);
+        const steps = Math.max(1, Math.ceil(dist / 8));
+        for (let i = 1; i <= steps; i++) {
+          const t = i / steps;
+          if (collectEraserHitsAt(prev.x + (sPt.x - prev.x) * t, prev.y + (sPt.y - prev.y) * t)) {
+            anyNewHit = true;
+          }
+        }
+        lastEraserPtRef.current = { x: sPt.x, y: sPt.y };
+      }
+      if (anyNewHit) {
+        flushEraserHits();
+      }
       return;
     }
 
@@ -1269,19 +1309,73 @@ const InkPageCanvasInner: React.FC<InkPageCanvasProps> = ({
           : null;
       const samples = coalesced && coalesced.length > 0 ? coalesced : [nativeEvent];
       const pts = activeStrokeRef.current.points;
+      const preset = SMOOTHING_PRESETS[strokeSmoothing] || SMOOTHING_PRESETS.medium;
+      let filter = strokeFilterRef.current;
       let added = false;
+
       for (const sample of samples) {
         const sPt = getCanvasPointFromClient(
           sample.clientX,
           sample.clientY,
           sample.pointerType || e.pointerType,
           sample.pressure,
-          performance.now()
+          sample.timeStamp
         );
         if (!sPt) continue;
-        const last = pts[pts.length - 1];
-        if (!last || Math.hypot(sPt.x - last.x, sPt.y - last.y) >= 1.5) {
-          pts.push(sPt);
+
+        if (!filter) {
+          filter = {
+            fx: sPt.x,
+            fy: sPt.y,
+            fp: sPt.p,
+            lastRawX: sPt.x,
+            lastRawY: sPt.y,
+            lastRawT: sPt.t,
+          };
+          strokeFilterRef.current = filter;
+        }
+
+        const t = Math.max(filter.lastRawT, sPt.t);
+        const dt = Math.max(1, t - filter.lastRawT);
+        const rawDx = sPt.x - filter.lastRawX;
+        const rawDy = sPt.y - filter.lastRawY;
+        const rawDist = Math.hypot(rawDx, rawDy);
+        const speed = rawDist / dt;
+
+        // Fast movements reduce filter lag; sharp corners boost responsiveness
+        const speedMix = Math.min(1, speed / 1.8);
+        let alpha = preset.baseAlpha + (preset.fastAlpha - preset.baseAlpha) * speedMix;
+
+        const prevPt = pts[pts.length - 1];
+        if (prevPt && rawDist >= 1.5) {
+          const prevDx = filter.lastRawX - prevPt.x;
+          const prevDy = filter.lastRawY - prevPt.y;
+          const prevLen = Math.hypot(prevDx, prevDy);
+          if (prevLen >= 1.5) {
+            const cosAngle = (prevDx * rawDx + prevDy * rawDy) / (prevLen * rawDist);
+            if (cosAngle < 0.35) {
+              alpha = Math.min(
+                0.96,
+                alpha + preset.cornerBoost * (1 - Math.max(-1, cosAngle))
+              );
+            }
+          }
+        }
+
+        filter.fx = filter.fx + (sPt.x - filter.fx) * alpha;
+        filter.fy = filter.fy + (sPt.y - filter.fy) * alpha;
+        filter.fp = filter.fp + (sPt.p - filter.fp) * 0.55;
+        filter.lastRawX = sPt.x;
+        filter.lastRawY = sPt.y;
+        filter.lastRawT = t;
+
+        if (!prevPt || Math.hypot(filter.fx - prevPt.x, filter.fy - prevPt.y) >= 0.6) {
+          pts.push({
+            x: filter.fx,
+            y: filter.fy,
+            p: filter.fp,
+            t,
+          });
           added = true;
         }
       }
@@ -1302,6 +1396,7 @@ const InkPageCanvasInner: React.FC<InkPageCanvasProps> = ({
   const handlePointerUp = () => {
     isPointerDownRef.current = false;
     canvasRectRef.current = null;
+    lastEraserPtRef.current = null;
     onDrawingStateChange?.(false);
     eraserHistoryPushedRef.current = false;
     erasedThisGestureRef.current.clear();
@@ -1385,11 +1480,36 @@ const InkPageCanvasInner: React.FC<InkPageCanvasProps> = ({
 
     if (activeStrokeRef.current) {
       const str = activeStrokeRef.current;
-      activeStrokeRef.current = null;
-      penOverlayCursorRef.current = null;
+      const filter = strokeFilterRef.current;
+      strokeFilterRef.current = null;
+
+      // Catch up smooth filtered tail toward exact pointer-lift tip
+      if (filter && str.points.length > 0) {
+        const last = str.points[str.points.length - 1];
+        const tailDist = Math.hypot(filter.lastRawX - last.x, filter.lastRawY - last.y);
+        if (tailDist > 0.6) {
+          str.points.push({
+            x: last.x + (filter.lastRawX - last.x) * 0.72,
+            y: last.y + (filter.lastRawY - last.y) * 0.72,
+            p: filter.fp,
+            t: Math.max(last.t, filter.lastRawT),
+          });
+        }
+      }
+
       if (str.points.length > 0) {
-        onCommitElements(pageIndex, [...page.elements, str]);
+        const finalizedStroke: InkStroke = {
+          ...str,
+          points: simplifyInkPoints(str.points, 0.16),
+        };
+        // Keep stroke visible on overlay until baseCanvas commits it (zero-flicker handoff)
+        activeStrokeRef.current = finalizedStroke;
+        pendingClearOverlayRef.current = true;
+        redrawOverlayCanvas();
+        onCommitElements(pageIndex, [...page.elements, finalizedStroke]);
       } else {
+        activeStrokeRef.current = null;
+        pendingClearOverlayRef.current = false;
         scheduleOverlayRedraw();
       }
     }
@@ -1429,7 +1549,7 @@ const InkPageCanvasInner: React.FC<InkPageCanvasProps> = ({
     page.elements.length > 0 || Boolean(page.backgroundDataUrl) || Boolean(page.pageTitle?.trim());
 
   return (
-    <div ref={pageContainerRef} data-page-index={pageIndex} className="flex flex-col items-center shrink-0">
+    <div ref={pageContainerRef} data-page-index={pageIndex} className="flex flex-col items-center shrink-0 select-none">
       {/* Subtle Page Separator + Insert / Delete Page Actions */}
       {(pageIndex > 0 || totalPages > 1) && (
         <div className="w-full flex items-center justify-center py-3.5 select-none">

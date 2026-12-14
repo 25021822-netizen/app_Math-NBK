@@ -1,5 +1,11 @@
 import React, { useState, useMemo, lazy, Suspense } from 'react';
-import { Classroom, StudentExamSubmission, Exam, UserRole } from '../../types/math';
+import {
+  Classroom,
+  StudentExamSubmission,
+  Exam,
+  UserRole,
+  isPracticeWrongBankSubmission,
+} from '../../types/math';
 import { MathView } from '../MathView';
 import { ExamImage } from '../common/ExamImage';
 import { DeleteConfirmationModal } from '../common/DeleteConfirmationModal';
@@ -179,9 +185,21 @@ export const TeacherGradebookView: React.FC<TeacherGradebookViewProps> = ({
     setSearchStudentTerm('');
   };
 
+  const examById = useMemo(() => {
+    const map = new Map<string, Exam>();
+    examsList.forEach((e) => {
+      if (e && e.id) map.set(e.id, e);
+    });
+    return map;
+  }, [examsList]);
+
+  const validSubmissions = useMemo(() => {
+    return submissions.filter((sub) => !isPracticeWrongBankSubmission(sub, examById.get(sub.examId)));
+  }, [submissions, examById]);
+
   // Lọc và sắp xếp danh sách bài nộp
   const filteredSubmissions = useMemo(() => {
-    return submissions
+    return validSubmissions
       .filter((sub) => {
         if (selectedClassId !== 'all' && sub.classId !== selectedClassId) {
           return false;
@@ -225,7 +243,7 @@ export const TeacherGradebookView: React.FC<TeacherGradebookViewProps> = ({
           ? new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime()
           : new Date(a.submittedAt).getTime() - new Date(b.submittedAt).getTime();
       });
-  }, [submissions, examsList, selectedClassId, selectedExamId, scoreRangeFilter, searchStudentTerm, sortField, sortOrder]);
+  }, [validSubmissions, examsList, selectedClassId, selectedExamId, scoreRangeFilter, searchStudentTerm, sortField, sortOrder]);
 
   // Thống kê tổng quan
   const analytics = useMemo(
@@ -663,7 +681,7 @@ export const TeacherGradebookView: React.FC<TeacherGradebookViewProps> = ({
               {analytics.total}
             </div>
             <span className="text-[11px] text-slate-500 mt-1 block">
-              {hasActiveFilters ? `trên ${submissions.length} bài toàn bộ` : 'tổng lượt nộp hợp lệ'}
+              {hasActiveFilters ? `trên ${validSubmissions.length} bài toàn bộ` : 'tổng lượt nộp hợp lệ'}
             </span>
           </div>
 
@@ -1069,12 +1087,12 @@ export const TeacherGradebookView: React.FC<TeacherGradebookViewProps> = ({
               <Users size={36} className="mx-auto text-slate-300" />
               <div className="space-y-1">
                 <p className="font-bold text-slate-700 text-sm">
-                  {submissions.length === 0
+                  {validSubmissions.length === 0
                     ? 'Chưa có bài nộp nào được ghi nhận'
                     : 'Không tìm thấy bài thi phù hợp với bộ lọc'}
                 </p>
                 <p className="text-xs text-slate-500">
-                  {submissions.length === 0
+                  {validSubmissions.length === 0
                     ? 'Khi học sinh hoàn thành và nộp bài thi, kết quả sẽ hiển thị tại đây.'
                     : 'Hãy thử đổi lớp, chọn đề thi khác hoặc đặt lại bộ lọc để xem toàn bộ danh sách.'}
                 </p>

@@ -275,6 +275,9 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
   };
 
   // Số lượt làm bài đã thực hiện của học sinh đối với đề thi này
+  const isWrongBankPractice = Boolean(
+    exam.isPracticeWrongBank || (typeof exam.id === 'string' && exam.id.startsWith('exam_wrong_practice_'))
+  );
   const studentId = studentProfile?.id || 'usr_student_01';
   const normStudentId = studentId.trim().toLowerCase();
   const examSubmissions = submissions.filter(
@@ -282,7 +285,8 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
   );
   const currentAttemptCount = examSubmissions.length;
   const maxAttemptsAllowed = exam.maxAttempts && exam.maxAttempts > 0 ? exam.maxAttempts : 0;
-  const isMaxAttemptsReached = maxAttemptsAllowed > 0 && currentAttemptCount >= maxAttemptsAllowed;
+  const isMaxAttemptsReached =
+    !isWrongBankPractice && maxAttemptsAllowed > 0 && currentAttemptCount >= maxAttemptsAllowed;
 
   // Kiểm tra thời gian mở / đóng đề thi
   const currentTime = new Date();
@@ -507,7 +511,7 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
 
     const timeSpent = (exam.durationMinutes || 90) * 60 - latestTimeLeft;
 
-    if (onSubmitExam) {
+    if (onSubmitExam && !isWrongBankPractice) {
       const submission: StudentExamSubmission = {
         id: `sub_${Date.now()}`,
         examId: exam.id,
@@ -682,7 +686,7 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
             ) : (
               <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-2xl border border-slate-200 bg-slate-100 text-slate-600 text-xs font-bold">
                 <BookOpen size={15} className="text-slate-500" />
-                <span>Luyện tập tự do</span>
+                <span>{isWrongBankPractice ? 'Tự luyện câu sai · Không ghi điểm lớp' : 'Luyện tập tự do'}</span>
               </div>
             )}
 
@@ -801,7 +805,9 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
                 <p className="text-xs text-emerald-600 font-bold mt-1 flex items-center gap-1.5">
                   <Sparkles size={14} className="text-amber-500 shrink-0" />
                   <span>
-                    Chúc mừng bạn đã hoàn thành và nộp bài thi thành công!
+                    {isWrongBankPractice
+                      ? 'Hoàn thành bài tự luyện câu sai! Kết quả chỉ hiển thị cá nhân, không đưa lên bảng điểm lớp của giáo viên.'
+                      : 'Chúc mừng bạn đã hoàn thành và nộp bài thi thành công!'}
                   </span>
                 </p>
               )}
@@ -948,7 +954,7 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
                 className="flex-1 py-3 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs flex items-center justify-center gap-2 transition-colors"
               >
                 <RotateCcw size={15} />
-                <span>Làm Lại Đề Thi Này</span>
+                <span>{isWrongBankPractice ? 'Làm Lại Bài Tự Luyện' : 'Làm Lại Đề Thi Này'}</span>
               </button>
             )}
             {onViewHistory && (
@@ -1838,9 +1844,13 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
             </div>
 
             <div className="text-center space-y-1">
-              <h4 className="text-lg font-black text-slate-900">Xác Nhận Nộp Bài Thi?</h4>
+              <h4 className="text-lg font-black text-slate-900">
+                {isWrongBankPractice ? 'Xác Nhận Chấm Bài Tự Luyện?' : 'Xác Nhận Nộp Bài Thi?'}
+              </h4>
               <p className="text-xs text-slate-500">
-                Hệ thống sẽ ghi nhận và chấm điểm tự động toàn bộ bài thi của bạn.
+                {isWrongBankPractice
+                  ? 'Hệ thống sẽ chấm điểm tự động ngay trên màn hình để bạn tự ôn tập. Kết quả này không gửi lên bảng điểm lớp của giáo viên.'
+                  : 'Hệ thống sẽ ghi nhận và chấm điểm tự động toàn bộ bài thi của bạn.'}
               </p>
             </div>
 

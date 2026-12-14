@@ -3,7 +3,6 @@ import {
   AlignJustify,
   BookOpenCheck,
   Check,
-  CheckSquare,
   ChevronDown,
   Copy,
   Download,
@@ -49,6 +48,7 @@ import {
   PAPER_THEME_META,
   PaperStyle,
   PaperTheme,
+  StrokeSmoothingLevel,
   isShapeTool,
 } from './types';
 import {
@@ -137,10 +137,6 @@ function formatShortDate(iso: string): string {
   } catch {
     return '';
   }
-}
-
-function isNotebookEmpty(nb: InkNoteBook): boolean {
-  return nb.pages.every((pg) => pg.elements.length === 0 && !pg.backgroundDataUrl);
 }
 
 function sanitizeNotebooks(rawList: unknown): InkNoteBook[] {
@@ -878,17 +874,27 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
   const [confirmClearPage, setConfirmClearPage] = useState<boolean>(false);
   const [confirmDeleteNoteId, setConfirmDeleteNoteId] = useState<string | null>(null);
   const [confirmDeletePage, setConfirmDeletePage] = useState<boolean>(false);
-  const [cleanupMode, setCleanupMode] = useState<boolean>(false);
-  const [selectedBulkNoteIds, setSelectedBulkNoteIds] = useState<string[]>([]);
-  const [confirmBulkAction, setConfirmBulkAction] = useState<
-    null | { kind: 'selected' | 'empty' | 'others' | 'all'; ids: string[]; label: string }
-  >(null);
 
   const [penColor, setPenColor] = useState<string>('#0f172a');
   const [penWidth, setPenWidth] = useState<number>(3.5);
   const [highlighterColor, setHighlighterColor] = useState<string>('#facc15');
   const [highlighterWidth, setHighlighterWidth] = useState<number>(22);
   const [stylusOnly, setStylusOnly] = useState<boolean>(false);
+  const [strokeSmoothing, setStrokeSmoothing] = useState<StrokeSmoothingLevel>(() => {
+    try {
+      const saved = localStorage.getItem('math_liki_ink_smoothing');
+      if (saved === 'light' || saved === 'medium' || saved === 'high') {
+        return saved;
+      }
+    } catch {}
+    return 'medium';
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('math_liki_ink_smoothing', strokeSmoothing);
+    } catch {}
+  }, [strokeSmoothing]);
 
   const [zoom, setZoom] = useState<number>(0.85);
   const [isFitMode, setIsFitMode] = useState<boolean>(true);
@@ -1583,43 +1589,6 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
     showToast('Đã xóa sổ ghi chú');
   };
 
-  const handleBulkDeleteNotebooks = (targetIds: string[], toastLabel?: string) => {
-    const idSet = new Set(targetIds);
-    if (idSet.size === 0) return;
-
-    for (const id of idSet) {
-      deletedNotebookIdsRef.current.add(id);
-      dirtyNotebookIdsRef.current.delete(id);
-      delete activePageIndexMapRef.current[id];
-    }
-    metaDirtyRef.current = true;
-
-    const remaining = notebooks.filter((n) => !idSet.has(n.id));
-    if (remaining.length === 0) {
-      const fresh = createNewNotebook('Nháp mới', 'Toán Học', 'lined', 'white');
-      dirtyNotebookIdsRef.current.add(fresh.id);
-      activePageIndexMapRef.current[fresh.id] = 0;
-      setNotebooks([fresh]);
-      setActiveNotebookId(fresh.id);
-      setActivePageIndexState(0);
-    } else {
-      setNotebooks(remaining);
-      if (idSet.has(activeNotebookId) && remaining[0]) {
-        setActiveNotebookId(remaining[0].id);
-        setActivePageIndexState(
-          activePageIndexMapRef.current[remaining[0].id] ?? remaining[0].activePageIndex ?? 0
-        );
-      }
-    }
-
-    setConfirmDeleteNoteId(null);
-    setSelectedBulkNoteIds([]);
-    setConfirmBulkAction(null);
-    setSelectedIds([]);
-    scheduleBackgroundSave(150);
-    showToast(toastLabel || `Đã xóa ${idSet.size} sổ ghi chú`);
-  };
-
   const handleSaveTitle = () => {
     if (!activeNotebook) return;
     const cleaned = titleDraft.trim() || 'Ghi chú chưa đặt tên';
@@ -2045,16 +2014,6 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
     });
   }, [notebooks, searchQuery, filterSubject]);
 
-  const emptyNotebookIds = useMemo(() => {
-    const empties = notebooks.filter((nb) => isNotebookEmpty(nb)).map((nb) => nb.id);
-    // Keep 1 empty notebook if every notebook in the library is empty and there is > 0
-    if (empties.length === notebooks.length && empties.length > 0) {
-      const keepId = empties.includes(activeNotebook?.id || '') ? activeNotebook?.id : empties[0];
-      return empties.filter((id) => id !== keepId);
-    }
-    return empties;
-  }, [notebooks, activeNotebook?.id]);
-
   const isShapeActive = isShapeTool(tool);
 
   const activeColor = tool === 'highlighter' ? highlighterColor : penColor;
@@ -2271,7 +2230,7 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
                 type="button"
                 onClick={() => setShowSaveLessonModal(true)}
                 disabled={isExporting || !activeNotebook}
-                title="Lưu bài viết PDF & đề đính kèm thành 1 bài học trên Google Drive / Lớp học"
+                title="Lưu thành bài học"
                 aria-label="Lưu thành Bài học"
                 className="h-8 px-2.5 sm:px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1.5 shadow-2xs transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
               >
@@ -2369,14 +2328,9 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
             className="absolute top-14 left-2 sm:left-24 z-40 w-[calc(100%-1rem)] max-w-[430px] bg-white border border-slate-200 rounded-2xl shadow-2xl p-4 space-y-4 animate-in fade-in zoom-in-95 duration-100"
           >
             <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
-              <div>
-                <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
-                  Giấy & Trang số {activePageIndex + 1}
-                </h3>
-                <p className="text-[11px] text-slate-500 mt-0.5">
-                  Tùy chỉnh kiểu dòng kẻ, màu nền và thao tác trang
-                </p>
-              </div>
+              <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
+                Giấy & Trang số {activePageIndex + 1}
+              </h3>
               <button
                 type="button"
                 onClick={() => setShowSettingsMenu(false)}
@@ -2387,11 +2341,7 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
               </button>
             </div>
 
-            {activePage.backgroundDataUrl ? (
-              <div className="text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2.5">
-                Đang ghi chú trực tiếp trên trang PDF nhập vào (nét viết lưu cục bộ trên máy).
-              </div>
-            ) : (
+            {!activePage.backgroundDataUrl && (
               <>
                 <div className="space-y-2">
                   <div className="text-xs font-semibold text-slate-700">Kiểu dòng kẻ</div>
@@ -2468,6 +2418,47 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
                   {stylusOnly ? 'ĐANG BẬT' : 'TẮT'}
                 </span>
               </button>
+
+              <div className="rounded-xl border border-slate-200 bg-slate-50/75 p-2.5 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-700">
+                    <Sparkles size={13} className="text-blue-600" />
+                    <span>Độ mượt nét bút</span>
+                  </span>
+                  <span className="text-[11px] font-medium text-slate-500">
+                    {strokeSmoothing === 'light'
+                      ? 'Nhanh & sắc nét'
+                      : strokeSmoothing === 'high'
+                      ? 'Chống rung tối đa'
+                      : 'Cân bằng tự nhiên'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      { id: 'light', label: 'Nhẹ' },
+                      { id: 'medium', label: 'Mượt' },
+                      { id: 'high', label: 'Siêu mượt' },
+                    ] as const
+                  ).map((opt) => {
+                    const active = strokeSmoothing === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setStrokeSmoothing(opt.id)}
+                        className={`h-8 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-blue-600 border-blue-600 text-white shadow-2xs'
+                            : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
 
               <div className="grid grid-cols-2 gap-2">
                 <button
@@ -2596,147 +2587,19 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
           {sidebarOpen && (
             <aside className="absolute inset-y-0 left-0 md:static w-72 bg-white border-r border-slate-200/90 flex flex-col shrink-0 z-30 shadow-xl md:shadow-none">
               <div className="p-3 border-b border-slate-100 space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center justify-between">
                   <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
                     Thư viện ({notebooks.length})
                   </span>
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setCleanupMode((v) => !v);
-                        setSelectedBulkNoteIds([]);
-                        setConfirmBulkAction(null);
-                        setConfirmDeleteNoteId(null);
-                      }}
-                      title="Dọn dẹp các sổ ghi chú không cần thiết"
-                      className={`h-7 px-2 rounded-lg text-[11px] font-semibold flex items-center gap-1 transition-colors cursor-pointer ${
-                        cleanupMode
-                          ? 'bg-rose-600 text-white'
-                          : 'bg-slate-100 hover:bg-rose-50 text-slate-600 hover:text-rose-700'
-                      }`}
-                    >
-                      <CheckSquare size={12} />
-                      <span>{cleanupMode ? 'Xong' : 'Dọn dẹp'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setSidebarOpen(false)}
-                      className="md:hidden w-7 h-7 rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 flex items-center justify-center cursor-pointer"
-                      aria-label="Đóng danh sách"
-                    >
-                      <X size={15} />
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSidebarOpen(false)}
+                    className="md:hidden w-7 h-7 rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 flex items-center justify-center cursor-pointer"
+                    aria-label="Đóng danh sách"
+                  >
+                    <X size={15} />
+                  </button>
                 </div>
-
-                {cleanupMode && (
-                  <div className="rounded-xl bg-rose-50/70 border border-rose-200/90 p-2.5 space-y-2">
-                    <div className="flex flex-wrap gap-1.5">
-                      {emptyNotebookIds.length > 0 && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setConfirmBulkAction({
-                              kind: 'empty',
-                              ids: emptyNotebookIds,
-                              label: `Xóa ${emptyNotebookIds.length} sổ trống chưa viết gì?`,
-                            })
-                          }
-                          className="px-2 py-1 rounded-lg bg-white hover:bg-rose-100 border border-rose-200 text-rose-700 text-[11px] font-semibold cursor-pointer"
-                        >
-                          Xóa sổ trống ({emptyNotebookIds.length})
-                        </button>
-                      )}
-                      {notebooks.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const otherIds = notebooks
-                              .filter((n) => n.id !== activeNotebook?.id)
-                              .map((n) => n.id);
-                            if (otherIds.length === 0) return;
-                            setConfirmBulkAction({
-                              kind: 'others',
-                              ids: otherIds,
-                              label: `Xóa ${otherIds.length} sổ khác (chỉ giữ lại sổ đang mở)?`,
-                            });
-                          }}
-                          className="px-2 py-1 rounded-lg bg-white hover:bg-rose-100 border border-rose-200 text-rose-700 text-[11px] font-semibold cursor-pointer"
-                        >
-                          Chỉ giữ sổ đang mở
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setConfirmBulkAction({
-                            kind: 'all',
-                            ids: notebooks.map((n) => n.id),
-                            label: `Xóa sạch toàn bộ ${notebooks.length} sổ ghi chú và tạo 1 nháp trắng mới?`,
-                          })
-                        }
-                        className="px-2 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold cursor-pointer"
-                      >
-                        Xóa tất cả
-                      </button>
-                    </div>
-
-                    {selectedBulkNoteIds.length > 0 && (
-                      <div className="flex items-center justify-between gap-2 pt-1 border-t border-rose-200/70">
-                        <span className="text-[11px] font-semibold text-rose-900">
-                          Đã chọn {selectedBulkNoteIds.length} sổ
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setConfirmBulkAction({
-                              kind: 'selected',
-                              ids: selectedBulkNoteIds,
-                              label: `Xóa ${selectedBulkNoteIds.length} sổ ghi chú đã chọn?`,
-                            })
-                          }
-                          className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold cursor-pointer"
-                        >
-                          Xóa mục đã chọn
-                        </button>
-                      </div>
-                    )}
-
-                    {confirmBulkAction && (
-                      <div className="rounded-lg bg-white border border-rose-300 p-2 space-y-2">
-                        <p className="text-[11px] font-semibold text-rose-900 leading-snug">
-                          {confirmBulkAction.label}
-                        </p>
-                        <div className="flex items-center justify-end gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => setConfirmBulkAction(null)}
-                            className="px-2 py-1 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-semibold cursor-pointer"
-                          >
-                            Hủy
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const act = confirmBulkAction;
-                              handleBulkDeleteNotebooks(
-                                act.ids,
-                                act.kind === 'all'
-                                  ? 'Đã dọn sạch toàn bộ ghi chú cũ'
-                                  : `Đã xóa ${act.ids.length} sổ ghi chú`
-                              );
-                              setCleanupMode(false);
-                            }}
-                            className="px-2.5 py-1 rounded-md bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold cursor-pointer"
-                          >
-                            Xác nhận xóa
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )}
 
                 <button
                   type="button"
@@ -2831,48 +2694,19 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
                   filteredNotebooks.map((nb) => {
                     const isActive = nb.id === activeNotebook?.id;
                     const isConfirmingDel = confirmDeleteNoteId === nb.id;
-                    const isCheckedBulk = selectedBulkNoteIds.includes(nb.id);
-                    const emptyFlag = isNotebookEmpty(nb);
                     return (
                       <div
                         key={nb.id}
                         className={`group rounded-xl p-2.5 border transition-colors ${
-                          isCheckedBulk
-                            ? 'bg-rose-50/75 border-rose-200'
-                            : isActive
+                          isActive
                             ? 'bg-blue-50/75 border-blue-200/90'
                             : 'bg-white border-transparent hover:bg-slate-50 hover:border-slate-200/70'
                         }`}
                       >
                         <div className="flex items-start justify-between gap-2">
-                          {cleanupMode && (
-                            <input
-                              type="checkbox"
-                              checked={isCheckedBulk}
-                              onChange={() => {
-                                setConfirmBulkAction(null);
-                                setSelectedBulkNoteIds((prev) =>
-                                  prev.includes(nb.id)
-                                    ? prev.filter((x) => x !== nb.id)
-                                    : [...prev, nb.id]
-                                );
-                              }}
-                              aria-label={`Chọn sổ ${nb.title}`}
-                              className="mt-1 rounded border-slate-300 text-rose-600 focus:ring-rose-500 cursor-pointer shrink-0"
-                            />
-                          )}
                           <button
                             type="button"
                             onClick={() => {
-                              if (cleanupMode) {
-                                setConfirmBulkAction(null);
-                                setSelectedBulkNoteIds((prev) =>
-                                  prev.includes(nb.id)
-                                    ? prev.filter((x) => x !== nb.id)
-                                    : [...prev, nb.id]
-                                );
-                                return;
-                              }
                               setActiveNotebookId(nb.id);
                               setSelectedIds([]);
                               setConfirmDeleteNoteId(null);
@@ -2893,13 +2727,7 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
                               <span>{nb.subject}</span>
                               <span aria-hidden="true">·</span>
                               <span className="tabular-nums">{nb.pages.length} trang</span>
-                              {emptyFlag && (
-                                <>
-                                  <span aria-hidden="true">·</span>
-                                  <span className="text-amber-600 font-medium">Trống</span>
-                                </>
-                              )}
-                              {currentUserName && isActive && !emptyFlag && (
+                              {currentUserName && isActive && (
                                 <>
                                   <span aria-hidden="true">·</span>
                                   <span className="truncate">{currentUserName}</span>
@@ -2911,49 +2739,40 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
                             </div>
                           </button>
 
-                          {!cleanupMode &&
-                            (!isConfirmingDel ? (
+                          {!isConfirmingDel ? (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteNoteId(nb.id)}
+                              title="Xóa sổ ghi chú"
+                              className={`p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-opacity shrink-0 cursor-pointer ${
+                                isActive ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
+                              }`}
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          ) : (
+                            <div className="flex items-center gap-1 shrink-0">
                               <button
                                 type="button"
-                                onClick={() => setConfirmDeleteNoteId(nb.id)}
-                                title="Xóa sổ ghi chú"
-                                className={`p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-opacity shrink-0 cursor-pointer ${
-                                  isActive ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
-                                }`}
+                                onClick={() => handleDeleteNotebook(nb.id)}
+                                className="px-2 py-1 rounded-md bg-rose-600 text-white text-[10px] font-bold hover:bg-rose-700 cursor-pointer"
                               >
-                                <Trash2 size={13} />
+                                Xóa
                               </button>
-                            ) : (
-                              <div className="flex items-center gap-1 shrink-0">
-                                <button
-                                  type="button"
-                                  onClick={() => handleDeleteNotebook(nb.id)}
-                                  className="px-2 py-1 rounded-md bg-rose-600 text-white text-[10px] font-bold hover:bg-rose-700 cursor-pointer"
-                                >
-                                  Xóa
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setConfirmDeleteNoteId(null)}
-                                  className="px-1.5 py-1 rounded-md bg-slate-200 text-slate-700 text-[10px] font-semibold hover:bg-slate-300 cursor-pointer"
-                                >
-                                  Hủy
-                                </button>
-                              </div>
-                            ))}
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteNoteId(null)}
+                                className="px-1.5 py-1 rounded-md bg-slate-200 text-slate-700 text-[10px] font-semibold hover:bg-slate-300 cursor-pointer"
+                              >
+                                Hủy
+                              </button>
+                            </div>
+                          )}
                         </div>
                       </div>
                     );
                   })
                 )}
-              </div>
-
-              <div className="px-3 py-2 border-t border-slate-100 bg-slate-50/70 text-[10px] text-slate-500 flex items-center justify-between gap-2">
-                <span>Ctrl+Z: Hoàn tác</span>
-                <span>·</span>
-                <span>Space: Kéo trang</span>
-                <span>·</span>
-                <span>Ctrl+V: Dán ảnh</span>
               </div>
 
               {saveWarning && (
@@ -3052,7 +2871,7 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
               ref={viewportRef}
               onScroll={handleViewportScroll}
               onWheel={handleViewportWheel}
-              className="flex-1 overflow-auto p-2.5 sm:p-6 pb-28"
+              className="flex-1 overflow-auto overscroll-contain select-none p-2.5 sm:p-6 pb-28"
             >
               <div className="min-w-full w-max flex flex-col items-center">
                 {(activeNotebook?.pages || [activePage]).map((pg, idx, arr) => (
@@ -3069,6 +2888,7 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
                     highlighterColor={highlighterColor}
                     highlighterWidth={highlighterWidth}
                     stylusOnly={stylusOnly}
+                    strokeSmoothing={strokeSmoothing}
                     isSpacePressed={isSpacePressed}
                     selectedIds={idx === activePageIndex ? selectedIds : EMPTY_SELECTED_IDS}
                     viewportRef={viewportRef}
@@ -3112,7 +2932,6 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
                   <span className="text-xs font-semibold text-slate-800">
                     Thước hình &amp; Văn bản
                   </span>
-                  <span className="text-[11px] font-medium text-slate-400">Giữ Shift: căn đều</span>
                 </div>
                 <div className="grid grid-cols-6 gap-1">
                   {RULER_GRID_ITEMS.map((item) => {
@@ -3416,9 +3235,6 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
           onSaveLesson={async (lesson) => {
             await onSaveLesson(lesson);
             showToast(`Đã đăng bài học "${lesson.title}" vào lớp học!`);
-          }}
-          onDeleteNotebookAfterSave={(notebookId) => {
-            handleBulkDeleteNotebooks([notebookId], 'Đã đăng bài học và dọn sổ nháp khỏi Ghi chú');
           }}
           onOpenSavedLesson={onOpenSavedLesson}
           generatePdfBlob={buildNotebookPdfBlob}

@@ -101,6 +101,92 @@ export function drawPaperBackground(
   ctx.restore();
 }
 
+function catmullRomSegmentControlPoints(
+  p0: { x: number; y: number },
+  p1: { x: number; y: number },
+  p2: { x: number; y: number },
+  p3: { x: number; y: number }
+): { c1x: number; c1y: number; c2x: number; c2y: number } {
+  const d1 = Math.max(0.05, Math.sqrt(Math.hypot(p1.x - p0.x, p1.y - p0.y)));
+  const d2 = Math.max(0.05, Math.sqrt(Math.hypot(p2.x - p1.x, p2.y - p1.y)));
+  const d3 = Math.max(0.05, Math.sqrt(Math.hypot(p3.x - p2.x, p3.y - p2.y)));
+
+  const d1sq = d1 * d1;
+  const d2sq = d2 * d2;
+  const d3sq = d3 * d3;
+
+  const denom1 = 3 * d1 * (d1 + d2);
+  const denom2 = 3 * d3 * (d3 + d2);
+
+  let c1x = (d1sq * p2.x - d2sq * p0.x + (2 * d1sq + 3 * d1 * d2 + d2sq) * p1.x) / denom1;
+  let c1y = (d1sq * p2.y - d2sq * p0.y + (2 * d1sq + 3 * d1 * d2 + d2sq) * p1.y) / denom1;
+  let c2x = (d3sq * p1.x - d2sq * p3.x + (2 * d3sq + 3 * d3 * d2 + d2sq) * p2.x) / denom2;
+  let c2y = (d3sq * p1.y - d2sq * p3.y + (2 * d3sq + 3 * d3 * d2 + d2sq) * p2.y) / denom2;
+
+  if (!Number.isFinite(c1x) || !Number.isFinite(c1y)) {
+    c1x = p1.x + (p2.x - p1.x) / 3;
+    c1y = p1.y + (p2.y - p1.y) / 3;
+  }
+  if (!Number.isFinite(c2x) || !Number.isFinite(c2y)) {
+    c2x = p2.x - (p2.x - p1.x) / 3;
+    c2y = p2.y - (p2.y - p1.y) / 3;
+  }
+  return { c1x, c1y, c2x, c2y };
+}
+
+function traceUniformCatmullRomPath(
+  ctx: CanvasRenderingContext2D,
+  rawPts: ReadonlyArray<{ x: number; y: number }>
+) {
+  // Deduplicate ultra-close samples so Catmull-Rom tangents stay stable
+  const pts: Array<{ x: number; y: number }> = [rawPts[0]];
+  for (let i = 1; i < rawPts.length; i++) {
+    const prev = pts[pts.length - 1];
+    if (Math.hypot(rawPts[i].x - prev.x, rawPts[i].y - prev.y) >= 0.45 || i === rawPts.length - 1) {
+      if (Math.hypot(rawPts[i].x - prev.x, rawPts[i].y - prev.y) >= 0.15) {
+        pts.push(rawPts[i]);
+      }
+    }
+  }
+
+  ctx.beginPath();
+  ctx.moveTo(pts[0].x, pts[0].y);
+  if (pts.length === 1) return;
+  if (pts.length === 2) {
+    ctx.lineTo(pts[1].x, pts[1].y);
+    return;
+  }
+
+  const n = pts.length;
+  for (let i = 0; i < n - 1; i++) {
+    const p1 = pts[i];
+    const p2 = pts[i + 1];
+    const p0 =
+      i > 0
+        ? pts[i - 1]
+        : { x: p1.x + (p1.x - p2.x), y: p1.y + (p1.y - p2.y) };
+    const p3 =
+      i + 2 < n
+        ? pts[i + 2]
+        : { x: p2.x + (p2.x - p1.x), y: p2.y + (p2.y - p1.y) };
+
+    const { c1x, c1y, c2x, c2y } = catmullRomSegmentControlPoints(p0, p1, p2, p3);
+    ctx.bezierCurveTo(c1x, c1y, c2x, c2y, p2.x, p2.y);
+  }
+}
+
+function getPenPointTargetRadius(
+  baseWidth: number,
+  pressure: number,
+  smoothedSpeed: number
+): number {
+  const hasRealPressure = pressure !== 0.5 && pressure > 0;
+  const factor = hasRealPressure
+    ? 0.44 + Math.pow(Math.max(0.05, Math.min(1, pressure)), 0.85) * 0.82
+    : Math.max(0.74, Math.min(1.08, 1.06 - smoothedSpeed * 0.085));
+  return Math.max(0.65, (baseWidth * factor) / 2);
+}
+
 export function drawInkStroke(ctx: CanvasRenderingContext2D, stroke: InkStroke) {
   const pts = stroke.points;
   if (!pts || pts.length === 0) return;
@@ -114,21 +200,14 @@ export function drawInkStroke(ctx: CanvasRenderingContext2D, stroke: InkStroke) 
   if (stroke.tool === 'highlighter') {
     ctx.globalAlpha = stroke.opacity ?? 0.34;
     ctx.lineWidth = stroke.width;
-    ctx.beginPath();
     if (pts.length === 1) {
+      ctx.beginPath();
       ctx.arc(pts[0].x, pts[0].y, stroke.width / 2, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
       return;
     }
-    ctx.moveTo(pts[0].x, pts[0].y);
-    for (let i = 1; i < pts.length - 1; i++) {
-      const midX = (pts[i].x + pts[i + 1].x) / 2;
-      const midY = (pts[i].y + pts[i + 1].y) / 2;
-      ctx.quadraticCurveTo(pts[i].x, pts[i].y, midX, midY);
-    }
-    const last = pts[pts.length - 1];
-    ctx.lineTo(last.x, last.y);
+    traceUniformCatmullRomPath(ctx, pts);
     ctx.stroke();
     ctx.restore();
     return;
@@ -137,88 +216,200 @@ export function drawInkStroke(ctx: CanvasRenderingContext2D, stroke: InkStroke) 
   if (stroke.tool === 'pencil') {
     ctx.globalAlpha = stroke.opacity ?? 0.88;
     ctx.lineWidth = stroke.width;
-    ctx.beginPath();
     if (pts.length === 1) {
+      ctx.beginPath();
       ctx.arc(pts[0].x, pts[0].y, Math.max(0.75, stroke.width / 2), 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
       return;
     }
-    ctx.moveTo(pts[0].x, pts[0].y);
-    for (let i = 1; i < pts.length - 1; i++) {
-      const midX = (pts[i].x + pts[i + 1].x) / 2;
-      const midY = (pts[i].y + pts[i + 1].y) / 2;
-      ctx.quadraticCurveTo(pts[i].x, pts[i].y, midX, midY);
-    }
-    const last = pts[pts.length - 1];
-    ctx.lineTo(last.x, last.y);
+    traceUniformCatmullRomPath(ctx, pts);
     ctx.stroke();
     ctx.restore();
     return;
   }
 
-  // Ink pen: pressure & velocity responsive quadratic segments
+  // Ink pen: smooth centripetal Catmull-Rom variable-width ribbon outline
   ctx.globalAlpha = stroke.opacity ?? 1;
-  if (pts.length === 1) {
-    const r = Math.max(1, (stroke.width * (0.65 + pts[0].p * 0.55)) / 2);
+
+  // Deduplicate ultra-close samples while keeping final tip
+  const cleanPts: typeof pts = [pts[0]];
+  for (let i = 1; i < pts.length; i++) {
+    const prev = cleanPts[cleanPts.length - 1];
+    const dist = Math.hypot(pts[i].x - prev.x, pts[i].y - prev.y);
+    if (dist >= 0.55 || (i === pts.length - 1 && dist >= 0.15)) {
+      cleanPts.push(pts[i]);
+    }
+  }
+
+  if (cleanPts.length === 1) {
+    const r = getPenPointTargetRadius(stroke.width, cleanPts[0].p, 0.35);
     ctx.beginPath();
-    ctx.arc(pts[0].x, pts[0].y, r, 0, Math.PI * 2);
+    ctx.arc(cleanPts[0].x, cleanPts[0].y, r, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
     return;
   }
 
-  let prevX = pts[0].x;
-  let prevY = pts[0].y;
-  let prevWidth = stroke.width * (0.65 + Math.min(1, Math.max(0.15, pts[0].p)) * 0.55);
+  // 1. Compute smoothed per-point radius (bidirectional EMA for zero step notches)
+  const n = cleanPts.length;
+  const radii = new Array<number>(n);
+  let smoothedSpeed = 0.4;
+  radii[0] = getPenPointTargetRadius(stroke.width, cleanPts[0].p, smoothedSpeed);
 
-  // Batch consecutive quadratic segments with nearly identical lineWidth to cut stroke() calls
-  let batchStarted = false;
-  let batchWidth = prevWidth;
-
-  for (let i = 1; i < pts.length; i++) {
-    const pCurr = pts[i];
-    const pNext = pts[i + 1];
-    const endX = pNext ? (pCurr.x + pNext.x) / 2 : pCurr.x;
-    const endY = pNext ? (pCurr.y + pNext.y) / 2 : pCurr.y;
-
-    const dx = pCurr.x - pts[i - 1].x;
-    const dy = pCurr.y - pts[i - 1].y;
+  for (let i = 1; i < n; i++) {
+    const dx = cleanPts[i].x - cleanPts[i - 1].x;
+    const dy = cleanPts[i].y - cleanPts[i - 1].y;
     const dist = Math.hypot(dx, dy);
-    const dt = Math.max(1, pCurr.t - pts[i - 1].t);
-    const speed = dist / dt; // px per ms
-    const speedTapering = Math.max(0.72, Math.min(1.12, 1.08 - speed * 0.1));
-    const pressureFactor = pCurr.p !== 0.5 ? 0.58 + pCurr.p * 0.68 : speedTapering;
-    const targetWidth = Math.max(1, stroke.width * pressureFactor);
-    const segWidth = prevWidth * 0.65 + targetWidth * 0.35;
+    const dt = Math.max(4, Math.min(80, cleanPts[i].t - cleanPts[i - 1].t || 12));
+    const speed = dist / dt;
+    smoothedSpeed = smoothedSpeed * 0.72 + speed * 0.28;
+    const targetR = getPenPointTargetRadius(stroke.width, cleanPts[i].p, smoothedSpeed);
+    radii[i] = radii[i - 1] * 0.62 + targetR * 0.38;
+  }
 
-    if (!batchStarted) {
-      batchStarted = true;
-      batchWidth = segWidth;
-      ctx.beginPath();
-      ctx.lineWidth = batchWidth;
-      ctx.moveTo(prevX, prevY);
-      ctx.quadraticCurveTo(pCurr.x, pCurr.y, endX, endY);
-    } else if (Math.abs(segWidth - batchWidth) <= 0.22) {
-      ctx.quadraticCurveTo(pCurr.x, pCurr.y, endX, endY);
-    } else {
-      ctx.stroke();
-      batchWidth = segWidth;
-      ctx.beginPath();
-      ctx.lineWidth = batchWidth;
-      ctx.moveTo(prevX, prevY);
-      ctx.quadraticCurveTo(pCurr.x, pCurr.y, endX, endY);
+  for (let i = n - 2; i >= 0; i--) {
+    radii[i] = radii[i] * 0.68 + radii[i + 1] * 0.32;
+  }
+
+  // Gentle natural pen-lift taper on the final tip when ending in motion
+  if (n >= 4 && smoothedSpeed > 0.75) {
+    radii[n - 1] = Math.max(0.6, radii[n - 1] * 0.84);
+  }
+
+  // 2. Subdivide centripetal Catmull-Rom segments into smooth centerline points
+  const spine: Array<{ x: number; y: number; r: number }> = [
+    { x: cleanPts[0].x, y: cleanPts[0].y, r: radii[0] },
+  ];
+
+  for (let i = 0; i < n - 1; i++) {
+    const p1 = cleanPts[i];
+    const p2 = cleanPts[i + 1];
+    const r1 = radii[i];
+    const r2 = radii[i + 1];
+    const segLen = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+
+    if (n === 2) {
+      const steps = Math.max(2, Math.min(6, Math.ceil(segLen / 6)));
+      for (let k = 1; k <= steps; k++) {
+        const t = k / steps;
+        spine.push({
+          x: p1.x + (p2.x - p1.x) * t,
+          y: p1.y + (p2.y - p1.y) * t,
+          r: r1 + (r2 - r1) * t,
+        });
+      }
+      continue;
     }
 
-    prevX = endX;
-    prevY = endY;
-    prevWidth = segWidth;
+    const p0 = i > 0 ? cleanPts[i - 1] : { x: 2 * p1.x - p2.x, y: 2 * p1.y - p2.y };
+    const p3 = i + 2 < n ? cleanPts[i + 2] : { x: 2 * p2.x - p1.x, y: 2 * p2.y - p1.y };
+    const { c1x, c1y, c2x, c2y } = catmullRomSegmentControlPoints(p0, p1, p2, p3);
+    const steps = segLen <= 2.5 ? 1 : Math.min(8, Math.max(2, Math.ceil(segLen / 4)));
+
+    for (let k = 1; k <= steps; k++) {
+      const t = k / steps;
+      const mt = 1 - t;
+      const mt2 = mt * mt;
+      const t2 = t * t;
+      const bx = mt2 * mt * p1.x + 3 * mt2 * t * c1x + 3 * mt * t2 * c2x + t2 * t * p2.x;
+      const by = mt2 * mt * p1.y + 3 * mt2 * t * c1y + 3 * mt * t2 * c2y + t2 * t * p2.y;
+      spine.push({
+        x: bx,
+        y: by,
+        r: r1 + (r2 - r1) * t,
+      });
+    }
   }
 
-  if (batchStarted) {
-    ctx.stroke();
+  const m = spine.length;
+  if (m < 2) {
+    ctx.beginPath();
+    ctx.arc(spine[0].x, spine[0].y, spine[0].r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    return;
   }
 
+  // 3. Build left/right ribbon offset contours with inner-bend pivot clamping
+  const leftPts: Array<{ x: number; y: number }> = new Array(m);
+  const rightPts: Array<{ x: number; y: number }> = new Array(m);
+  let startTheta = 0;
+  let endTheta = 0;
+
+  for (let j = 0; j < m; j++) {
+    let tx = 0;
+    let ty = 0;
+    if (j === 0) {
+      tx = spine[1].x - spine[0].x;
+      ty = spine[1].y - spine[0].y;
+    } else if (j === m - 1) {
+      tx = spine[m - 1].x - spine[m - 2].x;
+      ty = spine[m - 1].y - spine[m - 2].y;
+    } else {
+      const dx1 = spine[j].x - spine[j - 1].x;
+      const dy1 = spine[j].y - spine[j - 1].y;
+      const l1 = Math.hypot(dx1, dy1) || 1;
+      const dx2 = spine[j + 1].x - spine[j].x;
+      const dy2 = spine[j + 1].y - spine[j].y;
+      const l2 = Math.hypot(dx2, dy2) || 1;
+      tx = dx1 / l1 + dx2 / l2;
+      ty = dy1 / l1 + dy2 / l2;
+      if (Math.hypot(tx, ty) < 1e-4) {
+        tx = dx2;
+        ty = dy2;
+      }
+    }
+
+    const tLen = Math.hypot(tx, ty) || 1;
+    const ux = tx / tLen;
+    const uy = ty / tLen;
+    const nx = -uy;
+    const ny = ux;
+    const r = spine[j].r;
+
+    if (j === 0) startTheta = Math.atan2(uy, ux);
+    if (j === m - 1) endTheta = Math.atan2(uy, ux);
+
+    let lx = spine[j].x + nx * r;
+    let ly = spine[j].y + ny * r;
+    let rx = spine[j].x - nx * r;
+    let ry = spine[j].y - ny * r;
+
+    if (j > 0) {
+      const segDx = spine[j].x - spine[j - 1].x;
+      const segDy = spine[j].y - spine[j - 1].y;
+      const prevL = leftPts[j - 1];
+      const prevR = rightPts[j - 1];
+      if ((lx - prevL.x) * segDx + (ly - prevL.y) * segDy < -0.05) {
+        lx = prevL.x;
+        ly = prevL.y;
+      }
+      if ((rx - prevR.x) * segDx + (ry - prevR.y) * segDy < -0.05) {
+        rx = prevR.x;
+        ry = prevR.y;
+      }
+    }
+
+    leftPts[j] = { x: lx, y: ly };
+    rightPts[j] = { x: rx, y: ry };
+  }
+
+  // 4. Fill single closed ribbon path with smooth round start & end caps
+  const first = spine[0];
+  const last = spine[m - 1];
+
+  ctx.beginPath();
+  ctx.arc(first.x, first.y, first.r, startTheta - Math.PI / 2, startTheta + Math.PI / 2, true);
+  for (let j = 1; j < m; j++) {
+    ctx.lineTo(leftPts[j].x, leftPts[j].y);
+  }
+  ctx.arc(last.x, last.y, last.r, endTheta + Math.PI / 2, endTheta - Math.PI / 2, true);
+  for (let j = m - 2; j >= 0; j--) {
+    ctx.lineTo(rightPts[j].x, rightPts[j].y);
+  }
+  ctx.closePath();
+  ctx.fill();
   ctx.restore();
 }
 
@@ -229,129 +420,73 @@ export interface PenCursorState {
   prevWidth: number;
 }
 
-/**
- * Draws only newly appended pen points onto the overlay canvas in O(1) per frame.
- */
 export function drawInkPenIncremental(
   ctx: CanvasRenderingContext2D,
   stroke: InkStroke,
-  cursor: PenCursorState | null
+  _cursor: PenCursorState | null
 ): PenCursorState {
-  const pts = stroke.points;
-  const len = pts.length;
-  if (len === 0) {
-    return { drawnCount: 0, prevX: 0, prevY: 0, prevWidth: stroke.width };
-  }
-
-  ctx.save();
-  ctx.strokeStyle = stroke.color;
-  ctx.fillStyle = stroke.color;
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-  ctx.globalAlpha = stroke.opacity ?? 1;
-
-  if (!cursor || cursor.drawnCount === 0) {
-    if (len === 1) {
-      const r = Math.max(1, (stroke.width * (0.65 + pts[0].p * 0.55)) / 2);
-      ctx.beginPath();
-      ctx.arc(pts[0].x, pts[0].y, r, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-      return {
-        drawnCount: 1,
-        prevX: pts[0].x,
-        prevY: pts[0].y,
-        prevWidth: stroke.width * (0.65 + Math.min(1, Math.max(0.15, pts[0].p)) * 0.55),
-      };
-    }
-  }
-
-  let prevX = cursor && cursor.drawnCount > 0 ? cursor.prevX : pts[0].x;
-  let prevY = cursor && cursor.drawnCount > 0 ? cursor.prevY : pts[0].y;
-  let prevWidth =
-    cursor && cursor.drawnCount > 0
-      ? cursor.prevWidth
-      : stroke.width * (0.65 + Math.min(1, Math.max(0.15, pts[0].p)) * 0.55);
-
-  const startIdx = cursor && cursor.drawnCount > 1 ? cursor.drawnCount - 1 : 1;
-  // Draw up to len - 1 using midpoints, and finalize the tail to pts[len - 1]
-  // Note: because penultimate segment used midpoint when next point existed, startIdx >= 1 seamlessly connects
-  // from (prevX, prevY) stored at index (drawnCount - 2) if we only finalize non-last points, OR connect smoothly.
-  // To guarantee 0 gaps and 0 overdraw on pen (opacity=1), advance prevX/prevY only through i < len - 1,
-  // and render the trailing tip to pts[len - 1] cleanly.
-  const limit = Math.max(1, len - 1);
-  let batchStarted = false;
-  let batchWidth = prevWidth;
-
-  for (let i = startIdx; i < limit; i++) {
-    const pCurr = pts[i];
-    const pNext = pts[i + 1];
-    const endX = (pCurr.x + pNext.x) / 2;
-    const endY = (pCurr.y + pNext.y) / 2;
-
-    const dx = pCurr.x - pts[i - 1].x;
-    const dy = pCurr.y - pts[i - 1].y;
-    const dist = Math.hypot(dx, dy);
-    const dt = Math.max(1, pCurr.t - pts[i - 1].t);
-    const speed = dist / dt;
-    const speedTapering = Math.max(0.72, Math.min(1.12, 1.08 - speed * 0.1));
-    const pressureFactor = pCurr.p !== 0.5 ? 0.58 + pCurr.p * 0.68 : speedTapering;
-    const targetWidth = Math.max(1, stroke.width * pressureFactor);
-    const segWidth = prevWidth * 0.65 + targetWidth * 0.35;
-
-    if (!batchStarted) {
-      batchStarted = true;
-      batchWidth = segWidth;
-      ctx.beginPath();
-      ctx.lineWidth = batchWidth;
-      ctx.moveTo(prevX, prevY);
-      ctx.quadraticCurveTo(pCurr.x, pCurr.y, endX, endY);
-    } else if (Math.abs(segWidth - batchWidth) <= 0.22) {
-      ctx.quadraticCurveTo(pCurr.x, pCurr.y, endX, endY);
-    } else {
-      ctx.stroke();
-      batchWidth = segWidth;
-      ctx.beginPath();
-      ctx.lineWidth = batchWidth;
-      ctx.moveTo(prevX, prevY);
-      ctx.quadraticCurveTo(pCurr.x, pCurr.y, endX, endY);
-    }
-
-    prevX = endX;
-    prevY = endY;
-    prevWidth = segWidth;
-  }
-
-  if (batchStarted) {
-    ctx.stroke();
-  }
-
-  // Draw final trailing segment up to latest point for immediate visual tip response
-  if (len >= 2) {
-    const last = pts[len - 1];
-    const prevPt = pts[len - 2];
-    const dx = last.x - prevPt.x;
-    const dy = last.y - prevPt.y;
-    const dist = Math.hypot(dx, dy);
-    const dt = Math.max(1, last.t - prevPt.t);
-    const speed = dist / dt;
-    const speedTapering = Math.max(0.72, Math.min(1.12, 1.08 - speed * 0.1));
-    const pressureFactor = last.p !== 0.5 ? 0.58 + last.p * 0.68 : speedTapering;
-    const segWidth = prevWidth * 0.65 + Math.max(1, stroke.width * pressureFactor) * 0.35;
-    ctx.beginPath();
-    ctx.lineWidth = segWidth;
-    ctx.moveTo(prevX, prevY);
-    ctx.lineTo(last.x, last.y);
-    ctx.stroke();
-  }
-
-  ctx.restore();
+  drawInkStroke(ctx, stroke);
+  const last = stroke.points[stroke.points.length - 1];
   return {
-    drawnCount: len,
-    prevX,
-    prevY,
-    prevWidth,
+    drawnCount: stroke.points.length,
+    prevX: last?.x ?? 0,
+    prevY: last?.y ?? 0,
+    prevWidth: stroke.width,
   };
+}
+
+/**
+ * Gentle Ramer-Douglas-Peucker simplification to trim redundant collinear samples
+ * without altering visible curves.
+ */
+export function simplifyInkPoints<T extends { x: number; y: number }>(
+  points: ReadonlyArray<T>,
+  epsilon: number = 0.16
+): T[] {
+  if (points.length <= 12) return [...points];
+
+  const keep = new Uint8Array(points.length);
+  keep[0] = 1;
+  keep[points.length - 1] = 1;
+  const stack: Array<[number, number]> = [[0, points.length - 1]];
+
+  while (stack.length > 0) {
+    const [start, end] = stack.pop()!;
+    if (end - start <= 1) continue;
+    const a = points[start];
+    const b = points[end];
+    const abx = b.x - a.x;
+    const aby = b.y - a.y;
+    const abLenSq = abx * abx + aby * aby;
+
+    let maxDist = -1;
+    let maxIdx = -1;
+    for (let i = start + 1; i < end; i++) {
+      const p = points[i];
+      let d: number;
+      if (abLenSq < 1e-6) {
+        d = Math.hypot(p.x - a.x, p.y - a.y);
+      } else {
+        const cross = Math.abs(abx * (p.y - a.y) - aby * (p.x - a.x));
+        d = cross / Math.sqrt(abLenSq);
+      }
+      if (d > maxDist) {
+        maxDist = d;
+        maxIdx = i;
+      }
+    }
+
+    if (maxDist > epsilon && maxIdx !== -1) {
+      keep[maxIdx] = 1;
+      stack.push([start, maxIdx], [maxIdx, end]);
+    }
+  }
+
+  const result: T[] = [];
+  for (let i = 0; i < points.length; i++) {
+    if (keep[i]) result.push(points[i]);
+  }
+  return result;
 }
 
 function drawArrowHead(

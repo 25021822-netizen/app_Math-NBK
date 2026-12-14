@@ -1719,6 +1719,14 @@ interface ServerDatabase {
   };
 }
 
+function isPracticeWrongBankSubmissionRecord(sub: any): boolean {
+  if (!sub || typeof sub !== 'object') return false;
+  return Boolean(
+    sub.isPracticeWrongBank ||
+      (typeof sub.examId === 'string' && sub.examId.startsWith('exam_wrong_practice_'))
+  );
+}
+
 function hashPasswordScrypt(plainPassword: string): string {
   const salt = crypto.randomBytes(16).toString('hex');
   const derived = crypto.scryptSync(plainPassword, salt, 64).toString('hex');
@@ -1912,7 +1920,11 @@ function loadDatabase(): ServerDatabase {
     parsed.deletedSubmissionIds = Array.isArray(parsed.deletedSubmissionIds) ? parsed.deletedSubmissionIds : [];
     const deletedSubSet = new Set(parsed.deletedSubmissionIds);
     parsed.submissions = (parsed.submissions || []).filter(
-      (s: any) => s && !deletedSubSet.has(s.id) && !deletedExamSet.has(s.examId)
+      (s: any) =>
+        s &&
+        !deletedSubSet.has(s.id) &&
+        !deletedExamSet.has(s.examId) &&
+        !isPracticeWrongBankSubmissionRecord(s)
     );
     parsed.deletedCheatLogIds = Array.isArray(parsed.deletedCheatLogIds) ? parsed.deletedCheatLogIds : [];
     const deletedCheatSet = new Set(parsed.deletedCheatLogIds);
@@ -2475,14 +2487,28 @@ async function hydrateDatabaseFromFirestoreOnBoot() {
       const deletedSubSet = new Set(serverDb.deletedSubmissionIds || []);
       const subMap = new Map<string, any>();
       (serverDb.submissions || []).forEach((s: any) => {
-        if (s && s.id && !deletedSubSet.has(s.id) && !deletedExamSet.has(s.examId)) {
+        if (
+          s &&
+          s.id &&
+          !deletedSubSet.has(s.id) &&
+          !deletedExamSet.has(s.examId) &&
+          !isPracticeWrongBankSubmissionRecord(s)
+        ) {
           subMap.set(s.id, s);
         }
       });
       submissionsRes.value.forEach((d) => {
         const raw = d.data();
         const sid = String(raw?.id || d.id || '').trim();
-        if (!raw || !sid || deletedSubSet.has(sid) || deletedExamSet.has(raw.examId)) return;
+        if (
+          !raw ||
+          !sid ||
+          deletedSubSet.has(sid) ||
+          deletedExamSet.has(raw.examId) ||
+          isPracticeWrongBankSubmissionRecord(raw)
+        ) {
+          return;
+        }
         const existing = subMap.get(sid);
         const normalized = { ...raw, id: sid };
         if (!existing || JSON.stringify(normalized) !== JSON.stringify(existing)) {
@@ -3327,7 +3353,7 @@ app.post('/api/db/classroom/delete', (req, res) => {
 // 8. Lưu kết quả nộp bài thi của học sinh
 app.post('/api/db/submissions', (req, res) => {
   const { submission } = req.body || {};
-  if (submission) {
+  if (submission && !isPracticeWrongBankSubmissionRecord(submission)) {
     serverDb.submissions = [submission, ...serverDb.submissions.filter((s) => s.id !== submission.id)];
     serverDb.deletedSubmissionIds = (serverDb.deletedSubmissionIds || []).filter((id) => id !== submission.id);
     serverDb.version = (serverDb.version || 1) + 1;
@@ -3342,7 +3368,7 @@ app.post('/api/db/submissions/batch', (req, res) => {
   if (Array.isArray(submissions) && submissions.length > 0) {
     const incomingMap = new Map<string, any>();
     submissions.forEach((s: any) => {
-      if (s && typeof s.id === 'string' && s.id.trim()) {
+      if (s && typeof s.id === 'string' && s.id.trim() && !isPracticeWrongBankSubmissionRecord(s)) {
         incomingMap.set(s.id, s);
       }
     });
