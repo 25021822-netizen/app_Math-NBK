@@ -3,6 +3,7 @@ import {
   Exam,
   LiveQuizParticipant,
   LiveQuizSession,
+  LiveQuizTimeByType,
   Question,
   QuestionPart2TrueFalseItem,
   UserRole,
@@ -94,6 +95,60 @@ function isLiveCompatibleQuestion(q: Question): boolean {
   }
   if (getLegacyOptions(q).length > 0) return true;
   return false;
+}
+
+const DEFAULT_TIME_BY_TYPE: LiveQuizTimeByType = {
+  part_1_mcq: 30,
+  part_2_true_false: 60,
+  part_3_short_answer: 45,
+};
+
+function clampLiveSeconds(val: unknown, fallback = 30): number {
+  const num = Number(val);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(5, Math.min(300, Math.round(num)));
+}
+
+function getLiveQuestionPart(q: Question | null): keyof LiveQuizTimeByType {
+  if (q?.part === 'part_2_true_false') return 'part_2_true_false';
+  if (q?.part === 'part_3_short_answer') return 'part_3_short_answer';
+  return 'part_1_mcq';
+}
+
+function getLiveQuestionSeconds(quiz: LiveQuizSession | null, q: Question | null): number {
+  const baseFallback = clampLiveSeconds(quiz?.secondsPerQuestion, DEFAULT_TIME_BY_TYPE.part_1_mcq);
+  const part = getLiveQuestionPart(q);
+  const custom = quiz?.timeByQuestionType?.[part];
+  if (typeof custom === 'number' && Number.isFinite(custom) && custom > 0) {
+    return clampLiveSeconds(custom, baseFallback);
+  }
+  if (quiz?.secondsPerQuestion && Number.isFinite(quiz.secondsPerQuestion)) {
+    return baseFallback;
+  }
+  return DEFAULT_TIME_BY_TYPE[part];
+}
+
+function getLivePartSortRank(q: Question): number {
+  if (q.part === 'part_1_mcq') return 0;
+  if (q.part === 'part_2_true_false') return 1;
+  if (q.part === 'part_3_short_answer') return 2;
+  return 0;
+}
+
+function sortLiveQuestionsByExamOrder(questions: Question[]): Question[] {
+  return questions
+    .map((q, idx) => ({ q, idx }))
+    .sort((a, b) => {
+      const partDiff = getLivePartSortRank(a.q) - getLivePartSortRank(b.q);
+      if (partDiff !== 0) return partDiff;
+      const numA = Number(a.q.questionNumber);
+      const numB = Number(b.q.questionNumber);
+      if (Number.isFinite(numA) && Number.isFinite(numB) && numA !== numB) {
+        return numA - numB;
+      }
+      return a.idx - b.idx;
+    })
+    .map((item) => item.q);
 }
 
 function isQuestionMcq(q: Question | null): boolean {
@@ -325,6 +380,18 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
     setTrueFalseDraft({});
   }, [classId]);
 
+  // Tự động gắn selectedQuizId khi có phòng mới hoặc phòng đang chọn bị xóa
+  useEffect(() => {
+    if (selectedQuizId && classQuizzes.some((q) => q.id === selectedQuizId)) {
+      return;
+    }
+    if (activeOrLatestQuiz?.id) {
+      setSelectedQuizId(activeOrLatestQuiz.id);
+    } else if (selectedQuizId) {
+      setSelectedQuizId('');
+    }
+  }, [classQuizzes, selectedQuizId, activeOrLatestQuiz]);
+
   const currentQuiz = useMemo(() => {
     if (selectedQuizId) {
       const found = classQuizzes.find((q) => q.id === selectedQuizId);
@@ -347,12 +414,36 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
 
   const [sourceExamId, setSourceExamId] = useState<string>('');
   const [quizTitle, setQuizTitle] = useState<string>('');
-  const [secondsPerQuestion, setSecondsPerQuestion] = useState<number>(30);
+  const [timePart1Mcq, setTimePart1Mcq] = useState<number>(DEFAULT_TIME_BY_TYPE.part_1_mcq);
+  const [timePart2TrueFalse, setTimePart2TrueFalse] = useState<number>(
+    DEFAULT_TIME_BY_TYPE.part_2_true_false
+  );
+  const [timePart3ShortAnswer, setTimePart3ShortAnswer] = useState<number>(
+    DEFAULT_TIME_BY_TYPE.part_3_short_answer
+  );
   const [maxQuestionCount, setMaxQuestionCount] = useState<number>(10);
   const [createError, setCreateError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [isCreating, setIsCreating] = useState<boolean>(false);
   const [isUpdatingRoom, setIsUpdatingRoom] = useState<boolean>(false);
+  const transitionLockRef = useRef<boolean>(false);
+
+  const selectedSourceExam = useMemo(
+    () => eligibleExams.find((ex) => ex.id === sourceExamId) || null,
+    [eligibleExams, sourceExamId]
+  );
+
+  const selectedExamPartCounts = useMemo(() => {
+    const counts = { part_1_mcq: 0, part_2_true_false: 0, part_3_short_answer: 0 };
+    if (!selectedSourceExam) return counts;
+    const compatible = sortLiveQuestionsByExamOrder(
+      (selectedSourceExam.questions || []).filter(isLiveCompatibleQuestion)
+    ).slice(0, Math.max(1, Math.min(25, maxQuestionCount)));
+    compatible.forEach((q) => {
+      counts[getLiveQuestionPart(q)] += 1;
+    });
+    return counts;
+  }, [selectedSourceExam, maxQuestionCount]);
 
   // Trạng thái trả lời của học sinh
   const [shortAnswerInput, setShortAnswerInput] = useState<string>('');
@@ -386,20 +477,30 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
     return () => clearInterval(timer);
   }, [classId, currentQuiz?.id, currentQuiz?.status]);
 
+  const safeQuestionIndex = useMemo(() => {
+    if (!currentQuiz || !Array.isArray(currentQuiz.questions) || currentQuiz.questions.length === 0) {
+      return 0;
+    }
+    const raw = Number(currentQuiz.currentQuestionIndex);
+    if (!Number.isFinite(raw)) return 0;
+    return Math.max(0, Math.min(currentQuiz.questions.length - 1, Math.floor(raw)));
+  }, [currentQuiz]);
+
   // Đếm ngược mượt mỗi 300ms khi câu hỏi đang diễn ra
   useEffect(() => {
     if (!currentQuiz || currentQuiz.status !== 'in_progress') return;
     setNowMs(Date.now());
     const timer = setInterval(() => setNowMs(Date.now()), 300);
     return () => clearInterval(timer);
-  }, [currentQuiz?.id, currentQuiz?.status, currentQuiz?.currentQuestionIndex, currentQuiz?.questionStartedAt]);
+  }, [currentQuiz?.id, currentQuiz?.status, safeQuestionIndex, currentQuiz?.questionStartedAt]);
 
   // Reset input khi chuyển câu
   useEffect(() => {
     setShortAnswerInput('');
     setTrueFalseDraft({});
+    setIsSubmittingAns(false);
     setActionError(null);
-  }, [currentQuiz?.id, currentQuiz?.currentQuestionIndex]);
+  }, [currentQuiz?.id, safeQuestionIndex]);
 
   const handleManualSync = async () => {
     setIsSyncingRooms(true);
@@ -411,11 +512,13 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
   };
 
   const currentQuestion: Question | null = useMemo(() => {
-    if (!currentQuiz || !Array.isArray(currentQuiz.questions)) return null;
-    return currentQuiz.questions[currentQuiz.currentQuestionIndex] || null;
-  }, [currentQuiz]);
+    if (!currentQuiz || !Array.isArray(currentQuiz.questions) || currentQuiz.questions.length === 0) {
+      return null;
+    }
+    return currentQuiz.questions[safeQuestionIndex] || null;
+  }, [currentQuiz, safeQuestionIndex]);
 
-  const totalSec = Math.max(10, currentQuiz?.secondsPerQuestion || 30);
+  const totalSec = getLiveQuestionSeconds(currentQuiz, currentQuestion);
   const remainingSeconds = useMemo(() => {
     if (!currentQuiz || currentQuiz.status !== 'in_progress') return 0;
     const startedAt = currentQuiz.questionStartedAt
@@ -468,7 +571,7 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
     );
   }, [currentQuiz?.participants, currentUserId, normCurrentUserId, safeCurrentUserKey]);
 
-  const currentQKey = currentQuiz ? String(currentQuiz.currentQuestionIndex) : '0';
+  const currentQKey = currentQuiz ? String(safeQuestionIndex) : '0';
   const localAttempt = currentQuiz ? localAnsweredMap[`${currentQuiz.id}_${currentQKey}`] : undefined;
   const submittedAnswerForCurrentQ =
     myParticipantRecord?.answeredIndices?.[currentQKey] ?? localAttempt?.answer;
@@ -494,7 +597,7 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
 
   const handleCreateLiveQuiz = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!onSaveLiveQuiz) return;
+    if (!onSaveLiveQuiz || transitionLockRef.current) return;
     setCreateError(null);
 
     const exam = eligibleExams.find((ex) => ex.id === sourceExamId);
@@ -503,8 +606,10 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
       return;
     }
 
-    const pickedQuestions: Question[] = (exam.questions || [])
-      .filter(isLiveCompatibleQuestion)
+    const sortedCompatible = sortLiveQuestionsByExamOrder(
+      (exam.questions || []).filter(isLiveCompatibleQuestion)
+    );
+    const pickedQuestions: Question[] = sortedCompatible
       .slice(0, Math.max(1, Math.min(25, maxQuestionCount)))
       .map((q, idx) => {
         if (
@@ -526,6 +631,19 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
       return;
     }
 
+    const normalizedTimeByType: LiveQuizTimeByType = {
+      part_1_mcq: clampLiveSeconds(timePart1Mcq, DEFAULT_TIME_BY_TYPE.part_1_mcq),
+      part_2_true_false: clampLiveSeconds(
+        timePart2TrueFalse,
+        DEFAULT_TIME_BY_TYPE.part_2_true_false
+      ),
+      part_3_short_answer: clampLiveSeconds(
+        timePart3ShortAnswer,
+        DEFAULT_TIME_BY_TYPE.part_3_short_answer
+      ),
+    };
+
+    transitionLockRef.current = true;
     setIsCreating(true);
     try {
       const nowIso = new Date().toISOString();
@@ -538,7 +656,9 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
         teacherName: currentUserName,
         status: 'waiting',
         currentQuestionIndex: 0,
-        secondsPerQuestion: Math.max(10, Math.min(120, secondsPerQuestion)),
+        secondsPerQuestion: normalizedTimeByType.part_1_mcq,
+        timeByQuestionType: normalizedTimeByType,
+        stateVersion: 1,
         questions: pickedQuestions,
         participants: {},
         createdAt: nowIso,
@@ -555,85 +675,189 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
       setCreateError('Có lỗi xảy ra khi mở phòng Live. Vui lòng thử lại.');
     } finally {
       setIsCreating(false);
+      transitionLockRef.current = false;
     }
   };
 
-  const handleStartQuiz = async () => {
-    if (!currentQuiz || !onSaveLiveQuiz || isUpdatingRoom) return;
+  const handleUpdateWaitingTimeByType = async (
+    partKey: keyof LiveQuizTimeByType,
+    seconds: number
+  ) => {
+    if (
+      !currentQuiz ||
+      currentQuiz.status !== 'waiting' ||
+      !onSaveLiveQuiz ||
+      transitionLockRef.current ||
+      isUpdatingRoom
+    ) {
+      return;
+    }
+    const clamped = clampLiveSeconds(seconds, DEFAULT_TIME_BY_TYPE[partKey]);
+    const mergedTimeByType: LiveQuizTimeByType = {
+      part_1_mcq: clampLiveSeconds(
+        currentQuiz.timeByQuestionType?.part_1_mcq ?? currentQuiz.secondsPerQuestion,
+        DEFAULT_TIME_BY_TYPE.part_1_mcq
+      ),
+      part_2_true_false: clampLiveSeconds(
+        currentQuiz.timeByQuestionType?.part_2_true_false ?? currentQuiz.secondsPerQuestion,
+        DEFAULT_TIME_BY_TYPE.part_2_true_false
+      ),
+      part_3_short_answer: clampLiveSeconds(
+        currentQuiz.timeByQuestionType?.part_3_short_answer ?? currentQuiz.secondsPerQuestion,
+        DEFAULT_TIME_BY_TYPE.part_3_short_answer
+      ),
+      [partKey]: clamped,
+    };
+
+    transitionLockRef.current = true;
     setIsUpdatingRoom(true);
     setActionError(null);
     try {
       await onSaveLiveQuiz({
         ...currentQuiz,
+        secondsPerQuestion: mergedTimeByType.part_1_mcq,
+        timeByQuestionType: mergedTimeByType,
+        stateVersion: (currentQuiz.stateVersion || 1) + 1,
+        updatedAt: new Date().toISOString(),
+      });
+    } catch {
+      setActionError('Không thể cập nhật thời gian lúc này. Vui lòng thử lại.');
+    } finally {
+      setIsUpdatingRoom(false);
+      transitionLockRef.current = false;
+    }
+  };
+
+  const handleStartQuiz = async () => {
+    if (
+      !currentQuiz ||
+      currentQuiz.status !== 'waiting' ||
+      !onSaveLiveQuiz ||
+      isUpdatingRoom ||
+      transitionLockRef.current
+    ) {
+      return;
+    }
+    transitionLockRef.current = true;
+    setIsUpdatingRoom(true);
+    setActionError(null);
+    try {
+      const nowIso = new Date().toISOString();
+      await onSaveLiveQuiz({
+        ...currentQuiz,
         status: 'in_progress',
         currentQuestionIndex: 0,
-        questionStartedAt: new Date().toISOString(),
+        questionStartedAt: nowIso,
+        stateVersion: (currentQuiz.stateVersion || 1) + 1,
+        updatedAt: nowIso,
       });
     } catch {
       setActionError('Không thể bắt đầu trận đấu lúc này. Vui lòng thử lại.');
     } finally {
       setIsUpdatingRoom(false);
+      transitionLockRef.current = false;
     }
   };
 
   const handleNextQuestion = async () => {
-    if (!currentQuiz || !onSaveLiveQuiz || isUpdatingRoom) return;
+    if (
+      !currentQuiz ||
+      currentQuiz.status !== 'in_progress' ||
+      !onSaveLiveQuiz ||
+      isUpdatingRoom ||
+      transitionLockRef.current
+    ) {
+      return;
+    }
+    transitionLockRef.current = true;
     setIsUpdatingRoom(true);
     setActionError(null);
     try {
-      const nextIdx = currentQuiz.currentQuestionIndex + 1;
+      const nextIdx = safeQuestionIndex + 1;
+      const nowIso = new Date().toISOString();
+      const nextVersion = (currentQuiz.stateVersion || 1) + 1;
       if (nextIdx >= currentQuiz.questions.length) {
         await onSaveLiveQuiz({
           ...currentQuiz,
           status: 'finished',
+          currentQuestionIndex: Math.max(0, currentQuiz.questions.length - 1),
+          stateVersion: nextVersion,
+          updatedAt: nowIso,
         });
       } else {
         await onSaveLiveQuiz({
           ...currentQuiz,
+          status: 'in_progress',
           currentQuestionIndex: nextIdx,
-          questionStartedAt: new Date().toISOString(),
+          questionStartedAt: nowIso,
+          stateVersion: nextVersion,
+          updatedAt: nowIso,
         });
       }
     } catch {
       setActionError('Không thể chuyển câu tiếp theo. Vui lòng thử lại.');
     } finally {
       setIsUpdatingRoom(false);
+      transitionLockRef.current = false;
     }
   };
 
   const handleFinishQuiz = async () => {
-    if (!currentQuiz || !onSaveLiveQuiz || isUpdatingRoom) return;
+    if (
+      !currentQuiz ||
+      currentQuiz.status !== 'in_progress' ||
+      !onSaveLiveQuiz ||
+      isUpdatingRoom ||
+      transitionLockRef.current
+    ) {
+      return;
+    }
+    transitionLockRef.current = true;
     setIsUpdatingRoom(true);
     setActionError(null);
     try {
       await onSaveLiveQuiz({
         ...currentQuiz,
         status: 'finished',
+        stateVersion: (currentQuiz.stateVersion || 1) + 1,
+        updatedAt: new Date().toISOString(),
       });
+    } catch {
+      setActionError('Không thể kết thúc trận đấu lúc này. Vui lòng thử lại.');
     } finally {
       setIsUpdatingRoom(false);
+      transitionLockRef.current = false;
     }
   };
 
   const handleReplayQuiz = async () => {
-    if (!currentQuiz || !onSaveLiveQuiz || isUpdatingRoom) return;
+    if (!currentQuiz || !onSaveLiveQuiz || isUpdatingRoom || transitionLockRef.current) return;
+    transitionLockRef.current = true;
     setIsUpdatingRoom(true);
     setActionError(null);
     try {
+      const nextId = `lq_${Date.now()}`;
+      const nowIso = new Date().toISOString();
       setLocalAnsweredMap({});
-      await onSaveLiveQuiz({
+      const ok = await onSaveLiveQuiz({
         ...currentQuiz,
-        id: `lq_${Date.now()}`,
+        id: nextId,
         status: 'waiting',
         currentQuestionIndex: 0,
         questionStartedAt: undefined,
+        stateVersion: 1,
         participants: {},
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
+        createdAt: nowIso,
+        updatedAt: nowIso,
       });
-      void dbFetchLiveQuizzes();
+      if (ok !== false) {
+        setSelectedQuizId(nextId);
+      }
+    } catch {
+      setActionError('Không thể mở lượt thi mới lúc này. Vui lòng thử lại.');
     } finally {
       setIsUpdatingRoom(false);
+      transitionLockRef.current = false;
     }
   };
 
@@ -664,6 +888,10 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
 
     if (!isTeacher) enterFullscreen();
 
+    const targetQuizId = currentQuiz.id;
+    const targetQuestionIndex = safeQuestionIndex;
+    const targetQKey = String(targetQuestionIndex);
+
     let isCorrect = false;
     let scoreDelta = 0;
 
@@ -684,15 +912,15 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
     setIsSubmittingAns(true);
     setLocalAnsweredMap((prev) => ({
       ...prev,
-      [`${currentQuiz.id}_${currentQKey}`]: { answer: cleanAns, isCorrect, scoreDelta },
+      [`${targetQuizId}_${targetQKey}`]: { answer: cleanAns, isCorrect, scoreDelta },
     }));
 
     try {
       await onSubmitLiveQuizAnswer({
-        quizId: currentQuiz.id,
+        quizId: targetQuizId,
         studentId: currentUserId,
         studentName: currentUserName,
-        questionIndex: currentQuiz.currentQuestionIndex,
+        questionIndex: targetQuestionIndex,
         answer: cleanAns,
         isCorrect,
         scoreDelta,
@@ -927,34 +1155,172 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
               />
             </div>
 
-            <div className="space-y-1">
-              <label className="font-bold text-slate-700 block">Số câu hỏi (Phần I, II & III)</label>
-              <select
-                value={maxQuestionCount}
-                onChange={(e) => setMaxQuestionCount(Number(e.target.value))}
-                className="w-full h-9 px-3 rounded-xl border border-slate-300 bg-white focus:outline-none focus:border-indigo-500"
-              >
-                {[5, 10, 15, 20, 25].map((n) => (
-                  <option key={n} value={n}>
-                    Tối đa {n} câu
-                  </option>
-                ))}
-              </select>
+            <div className="space-y-1 sm:col-span-2">
+              <label className="font-bold text-slate-700 block">
+                Số câu hỏi tối đa (theo thứ tự Phần I → Phần II → Phần III)
+              </label>
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={maxQuestionCount}
+                  onChange={(e) => setMaxQuestionCount(Number(e.target.value))}
+                  className="h-9 px-3 rounded-xl border border-slate-300 bg-white focus:outline-none focus:border-indigo-500"
+                >
+                  {[5, 10, 15, 20, 25].map((n) => (
+                    <option key={n} value={n}>
+                      Tối đa {n} câu
+                    </option>
+                  ))}
+                </select>
+                {selectedSourceExam && (
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold text-slate-600">
+                    <span className="px-2 py-1 rounded-lg bg-white border border-slate-200 tabular-nums">
+                      Trắc nghiệm: {selectedExamPartCounts.part_1_mcq}
+                    </span>
+                    <span className="px-2 py-1 rounded-lg bg-white border border-slate-200 tabular-nums">
+                      Đúng/Sai: {selectedExamPartCounts.part_2_true_false}
+                    </span>
+                    <span className="px-2 py-1 rounded-lg bg-white border border-slate-200 tabular-nums">
+                      Trả lời ngắn: {selectedExamPartCounts.part_3_short_answer}
+                    </span>
+                  </div>
+                )}
+              </div>
             </div>
 
-            <div className="space-y-1">
-              <label className="font-bold text-slate-700 block">Thời gian mỗi câu</label>
-              <select
-                value={secondsPerQuestion}
-                onChange={(e) => setSecondsPerQuestion(Number(e.target.value))}
-                className="w-full h-9 px-3 rounded-xl border border-slate-300 bg-white focus:outline-none focus:border-indigo-500"
-              >
-                {[15, 20, 30, 45, 60, 90].map((s) => (
-                  <option key={s} value={s}>
-                    {s} giây / câu
-                  </option>
-                ))}
-              </select>
+            <div className="sm:col-span-2 p-3 rounded-xl bg-white border border-indigo-200/80 space-y-2.5">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <label className="font-bold text-indigo-950 flex items-center gap-1.5">
+                  <Clock size={13} className="text-indigo-600" />
+                  <span>Tùy chỉnh thời gian theo từng loại câu hỏi (5 – 300 giây)</span>
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTimePart1Mcq(DEFAULT_TIME_BY_TYPE.part_1_mcq);
+                    setTimePart2TrueFalse(DEFAULT_TIME_BY_TYPE.part_2_true_false);
+                    setTimePart3ShortAnswer(DEFAULT_TIME_BY_TYPE.part_3_short_answer);
+                  }}
+                  className="text-[11px] font-semibold text-indigo-600 hover:underline cursor-pointer"
+                >
+                  Khôi phục mặc định (30s / 60s / 45s)
+                </button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
+                  <div className="font-bold text-slate-700 text-[11px]">
+                    Phần I · Trắc nghiệm (4 đáp án)
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="number"
+                      min={5}
+                      max={300}
+                      step={5}
+                      value={timePart1Mcq}
+                      onChange={(e) => setTimePart1Mcq(Number(e.target.value))}
+                      onBlur={() =>
+                        setTimePart1Mcq((v) => clampLiveSeconds(v, DEFAULT_TIME_BY_TYPE.part_1_mcq))
+                      }
+                      className="w-20 h-8 px-2.5 rounded-lg border border-slate-300 bg-white font-mono font-bold text-xs text-slate-800 focus:outline-none focus:border-indigo-500 tabular-nums"
+                    />
+                    <span className="text-[11px] text-slate-500 font-semibold">giây</span>
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {[15, 20, 30, 45].map((sec) => (
+                      <button
+                        key={sec}
+                        type="button"
+                        onClick={() => setTimePart1Mcq(sec)}
+                        className={`px-2 py-0.5 rounded-md text-[10px] font-bold border cursor-pointer tabular-nums ${
+                          timePart1Mcq === sec
+                            ? 'bg-indigo-600 border-indigo-600 text-white'
+                            : 'bg-white border-slate-200 text-slate-600 hover:border-indigo-300'
+                        }`}
+                      >
+                        {sec}s
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
+                  <div className="font-bold text-slate-700 text-[11px]">
+                    Phần II · Đúng / Sai (4 mệnh đề)
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="number"
+                      min={5}
+                      max={300}
+                      step={5}
+                      value={timePart2TrueFalse}
+                      onChange={(e) => setTimePart2TrueFalse(Number(e.target.value))}
+                      onBlur={() =>
+                        setTimePart2TrueFalse((v) =>
+                          clampLiveSeconds(v, DEFAULT_TIME_BY_TYPE.part_2_true_false)
+                        )
+                      }
+                      className="w-20 h-8 px-2.5 rounded-lg border border-slate-300 bg-white font-mono font-bold text-xs text-slate-800 focus:outline-none focus:border-indigo-500 tabular-nums"
+                    />
+                    <span className="text-[11px] text-slate-500 font-semibold">giây</span>
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {[30, 45, 60, 90, 120].map((sec) => (
+                      <button
+                        key={sec}
+                        type="button"
+                        onClick={() => setTimePart2TrueFalse(sec)}
+                        className={`px-2 py-0.5 rounded-md text-[10px] font-bold border cursor-pointer tabular-nums ${
+                          timePart2TrueFalse === sec
+                            ? 'bg-indigo-600 border-indigo-600 text-white'
+                            : 'bg-white border-slate-200 text-slate-600 hover:border-indigo-300'
+                        }`}
+                      >
+                        {sec}s
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
+                  <div className="font-bold text-slate-700 text-[11px]">
+                    Phần III · Trả lời ngắn
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="number"
+                      min={5}
+                      max={300}
+                      step={5}
+                      value={timePart3ShortAnswer}
+                      onChange={(e) => setTimePart3ShortAnswer(Number(e.target.value))}
+                      onBlur={() =>
+                        setTimePart3ShortAnswer((v) =>
+                          clampLiveSeconds(v, DEFAULT_TIME_BY_TYPE.part_3_short_answer)
+                        )
+                      }
+                      className="w-20 h-8 px-2.5 rounded-lg border border-slate-300 bg-white font-mono font-bold text-xs text-slate-800 focus:outline-none focus:border-indigo-500 tabular-nums"
+                    />
+                    <span className="text-[11px] text-slate-500 font-semibold">giây</span>
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {[30, 45, 60, 90].map((sec) => (
+                      <button
+                        key={sec}
+                        type="button"
+                        onClick={() => setTimePart3ShortAnswer(sec)}
+                        className={`px-2 py-0.5 rounded-md text-[10px] font-bold border cursor-pointer tabular-nums ${
+                          timePart3ShortAnswer === sec
+                            ? 'bg-indigo-600 border-indigo-600 text-white'
+                            : 'bg-white border-slate-200 text-slate-600 hover:border-indigo-300'
+                        }`}
+                      >
+                        {sec}s
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -1035,6 +1401,20 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
                 <span className="text-slate-600">{currentQuiz.questions.length} câu hỏi</span>
                 <span className="text-slate-300">·</span>
                 <span className="text-indigo-700">{leaderboard.length} thí sinh</span>
+                <span className="text-slate-300">·</span>
+                <span className="text-slate-600 normal-case font-semibold">
+                  TN {clampLiveSeconds(currentQuiz.timeByQuestionType?.part_1_mcq ?? currentQuiz.secondsPerQuestion, 30)}s · Đ/S{' '}
+                  {clampLiveSeconds(
+                    currentQuiz.timeByQuestionType?.part_2_true_false ?? currentQuiz.secondsPerQuestion,
+                    60
+                  )}
+                  s · TLN{' '}
+                  {clampLiveSeconds(
+                    currentQuiz.timeByQuestionType?.part_3_short_answer ?? currentQuiz.secondsPerQuestion,
+                    45
+                  )}
+                  s
+                </span>
               </div>
               <h4 className="text-base font-extrabold text-slate-900 mt-0.5 truncate">{currentQuiz.title}</h4>
             </div>
@@ -1062,7 +1442,7 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
                     >
                       <SkipForward size={14} />
                       <span>
-                        {currentQuiz.currentQuestionIndex + 1 >= currentQuiz.questions.length
+                        {safeQuestionIndex + 1 >= currentQuiz.questions.length
                           ? 'Kết Thúc & Tổng Kết'
                           : 'Chuyển Câu Tiếp Theo'}
                       </span>
@@ -1157,6 +1537,70 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
                     Tham Gia Phòng Chờ Ngay
                   </button>
                 ))}
+              {isTeacher && (
+                <div className="pt-2 max-w-2xl mx-auto">
+                  <div className="p-3 rounded-xl bg-white/90 border border-indigo-200 text-left space-y-2">
+                    <div className="text-[11px] font-bold text-indigo-950 flex items-center gap-1.5">
+                      <Clock size={13} className="text-indigo-600" />
+                      <span>Chỉnh nhanh thời gian từng loại câu hỏi trước khi bắt đầu:</span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+                      {(
+                        [
+                          {
+                            key: 'part_1_mcq' as const,
+                            label: 'Phần I · Trắc nghiệm',
+                            fallback: 30,
+                          },
+                          {
+                            key: 'part_2_true_false' as const,
+                            label: 'Phần II · Đúng/Sai',
+                            fallback: 60,
+                          },
+                          {
+                            key: 'part_3_short_answer' as const,
+                            label: 'Phần III · Trả lời ngắn',
+                            fallback: 45,
+                          },
+                        ] as const
+                      ).map((cfg) => {
+                        const curSec = clampLiveSeconds(
+                          currentQuiz.timeByQuestionType?.[cfg.key] ?? currentQuiz.secondsPerQuestion,
+                          cfg.fallback
+                        );
+                        return (
+                          <div
+                            key={cfg.key}
+                            className="p-2 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between gap-2"
+                          >
+                            <span className="text-[11px] font-semibold text-slate-700">
+                              {cfg.label}
+                            </span>
+                            <select
+                              disabled={isUpdatingRoom}
+                              value={curSec}
+                              onChange={(e) =>
+                                void handleUpdateWaitingTimeByType(cfg.key, Number(e.target.value))
+                              }
+                              className="h-7 px-2 rounded-md border border-slate-300 bg-white font-mono font-bold text-[11px] text-indigo-700 focus:outline-none focus:border-indigo-500 disabled:opacity-50"
+                            >
+                              {Array.from(
+                                new Set([10, 15, 20, 30, 45, 60, 75, 90, 120, 150, 180, curSec])
+                              )
+                                .sort((a, b) => a - b)
+                                .map((s) => (
+                                  <option key={s} value={s}>
+                                    {s}s
+                                  </option>
+                                ))}
+                            </select>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              )}
               {leaderboard.length > 0 && (
                 <div className="pt-2 flex flex-wrap justify-center gap-2">
                   {leaderboard.map((p) => (
@@ -1180,20 +1624,23 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
           {currentQuiz.status === 'in_progress' && currentQuestion && (
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-start">
               {/* Active Question Area */}
-              <div className="lg:col-span-2 p-4 sm:p-5 rounded-2xl bg-white border border-slate-200 shadow-2xs space-y-4">
+              <div
+                key={`${currentQuiz.id}_q_${safeQuestionIndex}`}
+                className="lg:col-span-2 p-4 sm:p-5 rounded-2xl bg-white border border-slate-200 shadow-2xs space-y-4"
+              >
                 {/* Progress Strip & Timer */}
                 <div className="space-y-2.5">
                   <div className="flex items-center justify-between gap-2 flex-wrap">
                     <div className="flex items-center gap-2">
                       <span className="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 font-bold text-xs tabular-nums">
-                        Câu {currentQuiz.currentQuestionIndex + 1} / {currentQuiz.questions.length}
+                        Câu {safeQuestionIndex + 1} / {currentQuiz.questions.length}
                       </span>
                       <span className="text-xs font-semibold text-slate-600">
                         {isCurrentQuestionMcq
-                          ? 'Trắc nghiệm 4 lựa chọn'
+                          ? `Trắc nghiệm 4 lựa chọn (${totalSec}s)`
                           : isCurrentQuestionTF
-                            ? 'Đúng / Sai (4 mệnh đề a, b, c, d)'
-                            : 'Trả lời ngắn'}
+                            ? `Đúng / Sai — 4 mệnh đề (${totalSec}s)`
+                            : `Trả lời ngắn (${totalSec}s)`}
                       </span>
                     </div>
                     <div className="flex items-center gap-2.5 text-xs tabular-nums">

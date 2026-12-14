@@ -3229,7 +3229,23 @@ app.post('/api/db/classrooms', (req, res) => {
     });
     incomingClasses.forEach((cls: any) => {
       if (cls && typeof cls === 'object' && cls.id && !delClassSet.has(cls.id)) {
-        classMap.set(cls.id, sanitizeClass(cls));
+        const prev = classMap.get(cls.id);
+        const sanitizedIncoming = sanitizeClass(cls);
+        if (prev) {
+          const prevRankMs = new Date(prev.rankingUpdatedAt || 0).getTime();
+          const incRankMs = new Date(sanitizedIncoming.rankingUpdatedAt || 0).getTime();
+          if (prevRankMs > incRankMs) {
+            classMap.set(cls.id, {
+              ...sanitizedIncoming,
+              bonusPointsByStudent: prev.bonusPointsByStudent,
+              bonusPointLogs: prev.bonusPointLogs,
+              rankingConfig: prev.rankingConfig ?? sanitizedIncoming.rankingConfig,
+              rankingUpdatedAt: prev.rankingUpdatedAt,
+            });
+            return;
+          }
+        }
+        classMap.set(cls.id, sanitizedIncoming);
       }
     });
     serverDb.classrooms = Array.from(classMap.values());
@@ -3238,6 +3254,106 @@ app.post('/api/db/classrooms', (req, res) => {
   serverDb.version = (serverDb.version || 1) + 1;
   saveDatabase(serverDb);
   res.json({ success: true, version: serverDb.version });
+});
+
+// 7a-0. Cộng / trừ điểm thưởng xếp hạng học sinh nguyên tử trên Server
+app.post('/api/db/classroom/bonus', (req, res) => {
+  const { classId, studentId, studentName, delta, note, awardedBy, aliasKeys } = req.body || {};
+  const roundedDelta = Math.round(Number(delta));
+  if (typeof classId !== 'string' || !classId || typeof studentId !== 'string' || !studentId.trim()) {
+    return res.status(400).json({ success: false, error: 'Thiếu thông tin lớp học hoặc học sinh!' });
+  }
+  if (!Number.isFinite(roundedDelta) || roundedDelta === 0) {
+    return res.status(400).json({ success: false, error: 'Số điểm điều chỉnh phải khác 0!' });
+  }
+
+  const idx = (serverDb.classrooms || []).findIndex((c: any) => c && c.id === classId);
+  if (idx < 0) {
+    return res.status(404).json({ success: false, error: 'Không tìm thấy nhóm lớp!' });
+  }
+
+  const cls = serverDb.classrooms[idx];
+  const canonicalKey = studentId.trim().toLowerCase();
+  const aliasSet = new Set<string>([canonicalKey]);
+  if (Array.isArray(aliasKeys)) {
+    aliasKeys.forEach((k: any) => {
+      const clean = String(k || '').trim().toLowerCase();
+      if (clean) aliasSet.add(clean);
+    });
+  }
+  const matchedUser = (serverDb.users || []).find(
+    (u: any) =>
+      String(u?.id || '').trim().toLowerCase() === canonicalKey ||
+      String(u?.email || '').trim().toLowerCase() === canonicalKey
+  );
+  if (matchedUser?.id) aliasSet.add(String(matchedUser.id).trim().toLowerCase());
+  if (matchedUser?.email) aliasSet.add(String(matchedUser.email).trim().toLowerCase());
+
+  const existingMap: Record<string, number> = { ...(cls.bonusPointsByStudent || {}) };
+  let currentPoints = 0;
+  for (const [k, v] of Object.entries(existingMap)) {
+    if (aliasSet.has(String(k || '').trim().toLowerCase())) {
+      const num = Number(v);
+      if (Number.isFinite(num)) currentPoints += Math.round(num);
+      delete existingMap[k];
+    }
+  }
+
+  const nextPoints = currentPoints + roundedDelta;
+  if (nextPoints !== 0) {
+    existingMap[canonicalKey] = nextPoints;
+  }
+
+  const trimmedNote = typeof note === 'string' ? note.trim().slice(0, 140) : '';
+  const nowIso = new Date().toISOString();
+  const newLog = {
+    id: `bonus_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    studentId: studentId.trim(),
+    studentName: String(studentName || matchedUser?.name || studentId).trim(),
+    delta: roundedDelta,
+    ...(trimmedNote ? { note: trimmedNote } : {}),
+    awardedBy: String(awardedBy || 'Giáo viên').trim(),
+    createdAt: nowIso,
+  };
+  const nextLogs = [newLog, ...(Array.isArray(cls.bonusPointLogs) ? cls.bonusPointLogs : [])].slice(0, 150);
+
+  const updatedClassroom = {
+    ...cls,
+    bonusPointsByStudent: existingMap,
+    bonusPointLogs: nextLogs,
+    rankingUpdatedAt: nowIso,
+  };
+  serverDb.classrooms[idx] = updatedClassroom;
+  serverDb.version = (serverDb.version || 1) + 1;
+  saveDatabase(serverDb);
+  res.json({ success: true, classroom: updatedClassroom, version: serverDb.version });
+});
+
+// 7a-0b. Cập nhật cấu hình thang điểm xếp hạng lớp học nguyên tử
+app.post('/api/db/classroom/ranking-config', (req, res) => {
+  const { classId, rankingConfig } = req.body || {};
+  if (typeof classId !== 'string' || !classId || !rankingConfig || typeof rankingConfig !== 'object') {
+    return res.status(400).json({ success: false, error: 'Dữ liệu cấu hình xếp hạng không hợp lệ!' });
+  }
+  const idx = (serverDb.classrooms || []).findIndex((c: any) => c && c.id === classId);
+  if (idx < 0) {
+    return res.status(404).json({ success: false, error: 'Không tìm thấy nhóm lớp!' });
+  }
+  const nowIso = new Date().toISOString();
+  const normalizedConfig = {
+    pointsPerExam: Math.max(0, Math.min(10000, Math.round(Number(rankingConfig.pointsPerExam) || 0))),
+    examScoreBonusMax: Math.max(0, Math.min(10000, Math.round(Number(rankingConfig.examScoreBonusMax) || 0))),
+    pointsPerLesson: 0,
+  };
+  const updatedClassroom = {
+    ...serverDb.classrooms[idx],
+    rankingConfig: normalizedConfig,
+    rankingUpdatedAt: nowIso,
+  };
+  serverDb.classrooms[idx] = updatedClassroom;
+  serverDb.version = (serverDb.version || 1) + 1;
+  saveDatabase(serverDb);
+  res.json({ success: true, classroom: updatedClassroom, version: serverDb.version });
 });
 
 // 7a. Gỡ 1 đề thi khỏi 1 nhóm lớp (cập nhật đồng thời cả Classroom lẫn Exam để không bao giờ bị sync ngược)
@@ -4047,6 +4163,45 @@ const mergeServerLiveParticipants = (a: Record<string, any> = {}, b: Record<stri
   return out;
 };
 
+const liveStatusRank = (status?: string) =>
+  status === 'finished' ? 2 : status === 'in_progress' ? 1 : 0;
+
+const pickMoreProgressedServerLiveQuiz = (existing: any, incoming: any) => {
+  if (!existing) return incoming;
+  if (!incoming) return existing;
+  const mergedParticipants = mergeServerLiveParticipants(existing.participants || {}, incoming.participants || {});
+  const exVer = Number(existing.stateVersion) || 0;
+  const inVer = Number(incoming.stateVersion) || 0;
+  let winner = incoming;
+  if (exVer !== inVer) {
+    winner = exVer > inVer ? existing : incoming;
+  } else {
+    const exStatus = liveStatusRank(existing.status);
+    const inStatus = liveStatusRank(incoming.status);
+    if (exStatus !== inStatus) {
+      winner = exStatus > inStatus ? existing : incoming;
+    } else if (existing.status === 'in_progress' && incoming.status === 'in_progress') {
+      const exQIdx = Number(existing.currentQuestionIndex) || 0;
+      const inQIdx = Number(incoming.currentQuestionIndex) || 0;
+      if (exQIdx !== inQIdx) {
+        winner = exQIdx > inQIdx ? existing : incoming;
+      } else {
+        const exTime = new Date(existing.questionStartedAt || existing.updatedAt || 0).getTime();
+        const inTime = new Date(incoming.questionStartedAt || incoming.updatedAt || 0).getTime();
+        winner = inTime >= exTime ? incoming : existing;
+      }
+    } else {
+      const exTime = new Date(existing.updatedAt || existing.createdAt || 0).getTime();
+      const inTime = new Date(incoming.updatedAt || incoming.createdAt || 0).getTime();
+      winner = inTime >= exTime ? incoming : existing;
+    }
+  }
+  return {
+    ...winner,
+    participants: mergedParticipants,
+  };
+};
+
 app.post('/api/db/live-quizzes/save', (req, res) => {
   const { quiz } = req.body || {};
   if (!quiz || !quiz.id) {
@@ -4054,11 +4209,13 @@ app.post('/api/db/live-quizzes/save', (req, res) => {
   }
   const list = Array.isArray(serverDb.liveQuizzes) ? serverDb.liveQuizzes : [];
   const idx = list.findIndex((q: any) => q.id === quiz.id);
-  const nextQuiz = { ...quiz, updatedAt: new Date().toISOString() };
+  const nextQuiz = {
+    ...quiz,
+    stateVersion: Number(quiz.stateVersion) || 1,
+    updatedAt: new Date().toISOString(),
+  };
   if (idx >= 0) {
-    // Bảo toàn câu trả lời & thí sinh đã gửi nếu teacher chỉ đang chuyển câu hỏi
-    const mergedParticipants = mergeServerLiveParticipants(list[idx].participants || {}, nextQuiz.participants || {});
-    list[idx] = { ...nextQuiz, participants: mergedParticipants };
+    list[idx] = pickMoreProgressedServerLiveQuiz(list[idx], nextQuiz);
   } else {
     list.unshift({
       ...nextQuiz,
@@ -4109,7 +4266,7 @@ app.post('/api/db/live-quizzes/answer', (req, res) => {
     lastAnsweredAt: new Date().toISOString(),
   };
   participants[safeKey] = nextParticipant;
-  list[idx] = { ...quiz, participants, updatedAt: new Date().toISOString() };
+  list[idx] = { ...quiz, participants };
   serverDb.liveQuizzes = list;
   serverDb.version = (serverDb.version || 1) + 1;
   saveDatabase(serverDb);

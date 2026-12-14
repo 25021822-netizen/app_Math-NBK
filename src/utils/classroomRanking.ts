@@ -93,10 +93,25 @@ export function normalizeRankingConfigForSave(
   };
 }
 
-export function getClassroomAssignedExamIds(cls: Classroom, examsList: Exam[]): string[] {
+export function getClassroomAssignedExamIds(
+  cls: Classroom,
+  examsList: Exam[],
+  classroomLessons: ClassroomLesson[] = []
+): string[] {
   const examMap = new Map<string, Exam>();
   examsList.forEach((e) => {
     if (e && e.id) examMap.set(e.id, e);
+  });
+
+  const lessonAttachedSet = new Set<string>();
+  const classLessons = getClassroomLessonsList(cls, classroomLessons);
+  classLessons.forEach((lesson) => {
+    if (Array.isArray(lesson.attachedExamIds)) {
+      lesson.attachedExamIds.forEach((eid) => {
+        const cleanEid = String(eid || '').trim();
+        if (cleanEid) lessonAttachedSet.add(cleanEid);
+      });
+    }
   });
 
   const combined = new Set<string>(cls.assignedExamIds || []);
@@ -105,8 +120,12 @@ export function getClassroomAssignedExamIds(cls: Classroom, examsList: Exam[]): 
       combined.add(ex.id);
     }
   });
+  lessonAttachedSet.forEach((eid) => combined.add(eid));
 
   return Array.from(combined).filter((examId) => {
+    if (lessonAttachedSet.has(examId)) {
+      return examMap.has(examId);
+    }
     const ex = examMap.get(examId);
     if (!ex || ex.distributionType === 'repository') return false;
     const isAssigned = (cls.assignedExamIds || []).includes(examId);
@@ -217,6 +236,7 @@ export function applyStudentBonusPointDelta(
     ...cls,
     bonusPointsByStudent: existingMap,
     bonusPointLogs: nextLogs,
+    rankingUpdatedAt: new Date().toISOString(),
   };
 }
 
@@ -238,9 +258,9 @@ export function computeClassroomRanking(
     if (e && e.id) examById.set(e.id, e);
   });
 
-  const assignedExamIds = getClassroomAssignedExamIds(cls, examsList);
-  const assignedExamIdSet = new Set<string>(assignedExamIds);
   const classLessons = getClassroomLessonsList(cls, classroomLessons);
+  const assignedExamIds = getClassroomAssignedExamIds(cls, examsList, classLessons);
+  const assignedExamIdSet = new Set<string>(assignedExamIds);
 
   // Deduplicate enrolled student IDs while preserving profile matching (ID or email, case-insensitive)
   const seenStudentKeys = new Set<string>();
@@ -315,9 +335,12 @@ export function computeClassroomRanking(
         (subStuEmail && st.identities.has(subStuEmail));
       if (!isStudentMatch) return;
 
+      const subClassId = String(sub.classId || '').trim();
+      const matchesClassKey =
+        subClassId === cls.id || Boolean(cls.code && subClassId === cls.code);
       const belongsToClass =
         assignedExamIdSet.has(sub.examId) ||
-        (sub.classId === cls.id &&
+        (matchesClassKey &&
           (!examObj ||
             !examObj.targetClassIds?.length ||
             examObj.targetClassIds.includes(cls.id)));

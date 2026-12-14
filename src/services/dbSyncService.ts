@@ -211,6 +211,8 @@ export function markBroadcastDismissedLocally(userId: string, broadcastId: strin
   } catch {}
 }
 let lastClassroomSaveAt = 0;
+let lastLiveQuizSaveAt = 0;
+const recentlySavedLiveQuizAt = new Map<string, number>();
 let activeAccumulatorRef: DatabaseState | null = null;
 let activeDispatchRef: (() => void) | null = null;
 
@@ -1086,6 +1088,25 @@ export async function dbUpdateUser(user: UserProfile): Promise<boolean> {
 /**
  * Đồng bộ danh sách lớp học
  */
+function preserveNewerClassroomRankingFields(
+  localCls: Classroom | undefined,
+  remoteCls: Classroom
+): Classroom {
+  if (!localCls) return remoteCls;
+  const localRankMs = localCls.rankingUpdatedAt ? new Date(localCls.rankingUpdatedAt).getTime() : 0;
+  const remoteRankMs = remoteCls.rankingUpdatedAt ? new Date(remoteCls.rankingUpdatedAt).getTime() : 0;
+  if (localRankMs > remoteRankMs) {
+    return {
+      ...remoteCls,
+      bonusPointsByStudent: localCls.bonusPointsByStudent,
+      bonusPointLogs: localCls.bonusPointLogs,
+      rankingConfig: localCls.rankingConfig ?? remoteCls.rankingConfig,
+      rankingUpdatedAt: localCls.rankingUpdatedAt,
+    };
+  }
+  return remoteCls;
+}
+
 export async function dbSaveClassrooms(classrooms: Classroom[]): Promise<boolean> {
   const cleanClasses = cleanForFirestore(classrooms);
   if (!Array.isArray(cleanClasses)) return false;
@@ -1128,15 +1149,222 @@ export async function dbSaveClassrooms(classrooms: Classroom[]): Promise<boolean
     return null;
   });
 
-  // 3. Đồng thời lưu song song lên Firestore Real-time Database (tránh sequential gây race snapshot)
+  // 3. Đồng thời lưu song song lên Firestore Real-time Database (không dùng merge:true để xóa sạch các key bonus cũ đã về 0)
   const firestorePromise = Promise.allSettled(
-    cleanClasses.map((c) => setDoc(doc(db, 'classrooms', c.id), c, { merge: true }))
+    cleanClasses.map((c) => setDoc(doc(db, 'classrooms', c.id), c))
   ).catch((err) => {
     console.warn('Lỗi dbSaveClassrooms Firestore:', err);
   });
 
   await Promise.allSettled([serverPromise, firestorePromise]);
   return true;
+}
+
+/**
+ * Cộng / trừ điểm thưởng xếp hạng học sinh nguyên tử (Transaction Firestore + Server API)
+ */
+export async function dbUpdateClassroomBonusPoint(params: {
+  classId: string;
+  studentId: string;
+  studentName: string;
+  delta: number;
+  note?: string;
+  awardedBy: string;
+  aliasKeys?: string[];
+  fallbackClassroom?: Classroom;
+}): Promise<Classroom | null> {
+  const roundedDelta = Math.round(Number(params.delta));
+  if (!params.classId || !params.studentId?.trim() || !Number.isFinite(roundedDelta) || roundedDelta === 0) {
+    return null;
+  }
+
+  const canonicalKey = params.studentId.trim().toLowerCase();
+  const aliasSet = new Set<string>([canonicalKey]);
+  (params.aliasKeys || []).forEach((k) => {
+    const clean = String(k || '').trim().toLowerCase();
+    if (clean) aliasSet.add(clean);
+  });
+
+  lastClassroomSaveAt = Date.now();
+  const nowIso = new Date().toISOString();
+  const trimmedNote = params.note?.trim().slice(0, 140);
+  const newLog = cleanForFirestore({
+    id: `bonus_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    studentId: params.studentId.trim(),
+    studentName: params.studentName,
+    delta: roundedDelta,
+    ...(trimmedNote ? { note: trimmedNote } : {}),
+    awardedBy: params.awardedBy || 'Giáo viên',
+    createdAt: nowIso,
+  });
+
+  const applyBonusOnClassroom = (cls: Classroom): Classroom => {
+    const existingMap: Record<string, number> = { ...(cls.bonusPointsByStudent || {}) };
+    let currentPoints = 0;
+    for (const [k, v] of Object.entries(existingMap)) {
+      if (aliasSet.has(String(k || '').trim().toLowerCase())) {
+        const num = Number(v);
+        if (Number.isFinite(num)) currentPoints += Math.round(num);
+        delete existingMap[k];
+      }
+    }
+    const nextPoints = currentPoints + roundedDelta;
+    if (nextPoints !== 0) {
+      existingMap[canonicalKey] = nextPoints;
+    }
+    const nextLogs = [newLog, ...(Array.isArray(cls.bonusPointLogs) ? cls.bonusPointLogs : [])].slice(0, 150);
+    return {
+      ...cls,
+      bonusPointsByStudent: existingMap,
+      bonusPointLogs: nextLogs,
+      rankingUpdatedAt: nowIso,
+    };
+  };
+
+  let optimisticResult: Classroom | null = params.fallbackClassroom || null;
+  if (activeAccumulatorRef) {
+    const existing = activeAccumulatorRef.classrooms.find((c) => c.id === params.classId);
+    const target = existing || params.fallbackClassroom;
+    if (target) {
+      optimisticResult = applyBonusOnClassroom(target);
+      activeAccumulatorRef.classrooms = existing
+        ? activeAccumulatorRef.classrooms.map((c) => (c.id === params.classId ? optimisticResult! : c))
+        : [optimisticResult, ...activeAccumulatorRef.classrooms];
+      try {
+        localStorage.setItem('math_liki_classrooms', JSON.stringify(activeAccumulatorRef.classrooms));
+      } catch {}
+    }
+  }
+
+  let serverOk = false;
+  let serverClassroom: Classroom | null = null;
+  const serverPromise = fetch('/api/db/classroom/bonus', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      classId: params.classId,
+      studentId: params.studentId.trim(),
+      studentName: params.studentName,
+      delta: roundedDelta,
+      note: trimmedNote,
+      awardedBy: params.awardedBy || 'Giáo viên',
+      aliasKeys: Array.from(aliasSet),
+    }),
+  })
+    .then(async (res) => {
+      if (!res.ok) return null;
+      const json = await res.json();
+      if (json?.success && json.classroom) {
+        serverOk = true;
+        serverClassroom = json.classroom as Classroom;
+      }
+      return json;
+    })
+    .catch(() => null);
+
+  let firestoreOk = false;
+  let firestoreClassroom: Classroom | null = null;
+  const firestorePromise = runTransaction(db, async (tx) => {
+    const ref = doc(db, 'classrooms', params.classId);
+    const snap = await tx.get(ref);
+    const baseCls = snap.exists()
+      ? (snap.data() as Classroom)
+      : params.fallbackClassroom || optimisticResult;
+    if (!baseCls) return;
+    const nextCls = applyBonusOnClassroom(baseCls);
+    const cleanBonusMap = cleanForFirestore(nextCls.bonusPointsByStudent || {});
+    const cleanLogs = cleanForFirestore(nextCls.bonusPointLogs || []);
+    if (snap.exists()) {
+      tx.update(ref, {
+        bonusPointsByStudent: cleanBonusMap,
+        bonusPointLogs: cleanLogs,
+        rankingUpdatedAt: nowIso,
+      });
+    } else {
+      tx.set(ref, cleanForFirestore(nextCls));
+    }
+    firestoreClassroom = nextCls;
+    firestoreOk = true;
+  }).catch((err) => {
+    console.warn('Lỗi dbUpdateClassroomBonusPoint Firestore transaction:', err);
+    return null;
+  });
+
+  await Promise.allSettled([serverPromise, firestorePromise]);
+  if (!serverOk && !firestoreOk) return null;
+
+  const finalClassroom = firestoreClassroom || serverClassroom || optimisticResult;
+  if (finalClassroom && activeAccumulatorRef) {
+    lastClassroomSaveAt = Date.now();
+    activeAccumulatorRef.classrooms = activeAccumulatorRef.classrooms.map((c) =>
+      c.id === params.classId ? finalClassroom : c
+    );
+    try {
+      localStorage.setItem('math_liki_classrooms', JSON.stringify(activeAccumulatorRef.classrooms));
+    } catch {}
+    activeDispatchRef?.();
+  }
+  return finalClassroom;
+}
+
+/**
+ * Lưu cấu hình thang điểm xếp hạng lớp học nguyên tử
+ */
+export async function dbSaveClassroomRankingConfig(
+  classId: string,
+  rankingConfig: Classroom['rankingConfig'],
+  fallbackClassroom?: Classroom
+): Promise<boolean> {
+  if (!classId || !rankingConfig) return false;
+  lastClassroomSaveAt = Date.now();
+  const nowIso = new Date().toISOString();
+  const cleanConfig = cleanForFirestore(rankingConfig);
+
+  if (activeAccumulatorRef) {
+    activeAccumulatorRef.classrooms = activeAccumulatorRef.classrooms.map((c) =>
+      c.id === classId ? { ...c, rankingConfig: cleanConfig, rankingUpdatedAt: nowIso } : c
+    );
+    try {
+      localStorage.setItem('math_liki_classrooms', JSON.stringify(activeAccumulatorRef.classrooms));
+    } catch {}
+  }
+
+  let serverOk = false;
+  const serverPromise = fetch('/api/db/classroom/ranking-config', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ classId, rankingConfig: cleanConfig }),
+  })
+    .then(async (res) => {
+      if (res.ok) serverOk = true;
+      return res;
+    })
+    .catch(() => null);
+
+  let firestoreOk = false;
+  const ref = doc(db, 'classrooms', classId);
+  const firestorePromise = updateDoc(ref, {
+    rankingConfig: cleanConfig,
+    rankingUpdatedAt: nowIso,
+  })
+    .then(() => {
+      firestoreOk = true;
+    })
+    .catch(async () => {
+      if (fallbackClassroom) {
+        await setDoc(
+          ref,
+          cleanForFirestore({ ...fallbackClassroom, rankingConfig: cleanConfig, rankingUpdatedAt: nowIso })
+        )
+          .then(() => {
+            firestoreOk = true;
+          })
+          .catch(() => null);
+      }
+    });
+
+  await Promise.allSettled([serverPromise, firestorePromise]);
+  return serverOk || firestoreOk;
 }
 
 /**
@@ -3567,10 +3795,61 @@ function mergeLiveQuizParticipants(
   return merged;
 }
 
+function liveQuizStatusRank(status?: string): number {
+  if (status === 'finished') return 2;
+  if (status === 'in_progress') return 1;
+  return 0;
+}
+
+function pickMoreProgressedLiveQuizSession(
+  existing: LiveQuizSession | undefined,
+  incoming: LiveQuizSession
+): LiveQuizSession {
+  if (!existing) {
+    return {
+      ...incoming,
+      participants: mergeLiveQuizParticipants(incoming.participants, undefined),
+    };
+  }
+  const mergedParticipants = mergeLiveQuizParticipants(existing.participants, incoming.participants);
+  const exVer = Number(existing.stateVersion) || 0;
+  const inVer = Number(incoming.stateVersion) || 0;
+  let winner = incoming;
+  if (exVer !== inVer) {
+    winner = exVer > inVer ? existing : incoming;
+  } else {
+    const exStatus = liveQuizStatusRank(existing.status);
+    const inStatus = liveQuizStatusRank(incoming.status);
+    if (exStatus !== inStatus) {
+      winner = exStatus > inStatus ? existing : incoming;
+    } else if (existing.status === 'in_progress' && incoming.status === 'in_progress') {
+      const exIdx = Number(existing.currentQuestionIndex) || 0;
+      const inIdx = Number(incoming.currentQuestionIndex) || 0;
+      if (exIdx !== inIdx) {
+        winner = exIdx > inIdx ? existing : incoming;
+      } else {
+        const exStart = new Date(existing.questionStartedAt || existing.updatedAt || 0).getTime();
+        const inStart = new Date(incoming.questionStartedAt || incoming.updatedAt || 0).getTime();
+        winner = inStart >= exStart ? incoming : existing;
+      }
+    } else {
+      const exUpd = new Date(existing.updatedAt || existing.createdAt || 0).getTime();
+      const inUpd = new Date(incoming.updatedAt || incoming.createdAt || 0).getTime();
+      winner = inUpd >= exUpd ? incoming : existing;
+    }
+  }
+  return {
+    ...winner,
+    participants: mergedParticipants,
+  };
+}
+
 export async function dbSaveLiveQuiz(quiz: LiveQuizSession): Promise<boolean> {
   if (!quiz || !quiz.id) return false;
   deletedLiveQuizIdsSet.delete(quiz.id);
   persistDeletedLiveQuizIds();
+  lastLiveQuizSaveAt = Date.now();
+  recentlySavedLiveQuizAt.set(quiz.id, Date.now());
 
   // Nếu đề gốc có ảnh base64 inline -> chuyển sang fsimg:// trước khi lưu phòng Live để tránh vượt giới hạn 1 MiB của Firestore
   let preparedQuestions = Array.isArray(quiz.questions) ? quiz.questions : [];
@@ -3606,21 +3885,19 @@ export async function dbSaveLiveQuiz(quiz: LiveQuizSession): Promise<boolean> {
   const normalizedParticipants = mergeLiveQuizParticipants(quiz.participants, undefined);
   const cleaned = cleanForFirestore({
     ...quiz,
+    stateVersion: Number(quiz.stateVersion) || 1,
     questions: preparedQuestions,
     participants: normalizedParticipants,
     updatedAt: new Date().toISOString(),
-  });
+  }) as LiveQuizSession;
 
   if (activeAccumulatorRef) {
     const list = activeAccumulatorRef.liveQuizzes || [];
-    const idx = list.findIndex((q) => q.id === cleaned.id);
-    const prevParticipants = idx >= 0 ? list[idx].participants : undefined;
-    const optimisticQuiz = {
-      ...cleaned,
-      participants: mergeLiveQuizParticipants(prevParticipants, cleaned.participants),
-    };
-    activeAccumulatorRef.liveQuizzes =
-      idx >= 0 ? list.map((q) => (q.id === cleaned.id ? optimisticQuiz : q)) : [optimisticQuiz, ...list];
+    const existing = list.find((q) => q.id === cleaned.id);
+    const optimisticQuiz = pickMoreProgressedLiveQuizSession(existing, cleaned);
+    activeAccumulatorRef.liveQuizzes = existing
+      ? list.map((q) => (q.id === cleaned.id ? optimisticQuiz : q))
+      : [optimisticQuiz, ...list];
     activeDispatchRef?.();
   }
 
@@ -3635,8 +3912,8 @@ export async function dbSaveLiveQuiz(quiz: LiveQuizSession): Promise<boolean> {
     const snap = await tx.get(ref);
     if (snap.exists()) {
       const existing = snap.data() as LiveQuizSession;
-      const mergedParticipants = mergeLiveQuizParticipants(existing.participants, cleaned.participants);
-      tx.set(ref, { ...cleaned, participants: cleanForFirestore(mergedParticipants) }, { merge: true });
+      const mergedSession = pickMoreProgressedLiveQuizSession(existing, cleaned);
+      tx.set(ref, cleanForFirestore(mergedSession));
     } else {
       tx.set(ref, cleaned);
     }
@@ -3723,7 +4000,6 @@ export async function dbSubmitLiveQuizAnswer(payload: {
     });
     tx.update(ref, {
       participants: cleanForFirestore(nextParticipants),
-      updatedAt: new Date().toISOString(),
     });
   }).catch(() => null);
 
@@ -3734,6 +4010,7 @@ export async function dbSubmitLiveQuizAnswer(payload: {
 export async function dbDeleteLiveQuiz(quizId: string): Promise<boolean> {
   if (!quizId) return false;
   deletedLiveQuizIdsSet.add(quizId);
+  recentlySavedLiveQuizAt.delete(quizId);
   persistDeletedLiveQuizIds();
   if (activeAccumulatorRef) {
     activeAccumulatorRef.liveQuizzes = (activeAccumulatorRef.liveQuizzes || []).filter((q) => q.id !== quizId);
@@ -3768,19 +4045,7 @@ export async function dbFetchLiveQuizzes(): Promise<LiveQuizSession[]> {
       });
       remoteList.forEach((q) => {
         const existing = lqMap.get(q.id);
-        if (!existing) {
-          lqMap.set(q.id, q);
-        } else {
-          const existingUpdated = new Date(existing.updatedAt || existing.createdAt || 0).getTime();
-          const serverUpdated = new Date(q.updatedAt || q.createdAt || 0).getTime();
-          const mergedParticipants = mergeLiveQuizParticipants(existing.participants, q.participants);
-          lqMap.set(
-            q.id,
-            serverUpdated >= existingUpdated
-              ? { ...q, participants: mergedParticipants }
-              : { ...existing, participants: mergedParticipants }
-          );
-        }
+        lqMap.set(q.id, pickMoreProgressedLiveQuizSession(existing, q));
       });
       const merged = Array.from(lqMap.values())
         .sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime())
@@ -3992,10 +4257,11 @@ export function startDbPolling(
         const keptLocalAssigned = (existing?.assignedExamIds || []).filter(
           (eid) => isClassExamRecentlyAssigned(c.id, eid) && !deletedExamIdsSet.has(eid)
         );
-        classMap.set(c.id, {
+        const withRankingPreserved = preserveNewerClassroomRankingFields(existing, {
           ...c,
           assignedExamIds: Array.from(new Set([...cleanedRemoteAssigned, ...keptLocalAssigned])),
         });
+        classMap.set(c.id, withRankingPreserved);
       });
       const sanitized = sanitizeClassroomLinksWithExams(
         Array.from(classMap.values()),
@@ -4283,28 +4549,43 @@ export function startDbPolling(
   });
 
   const unsubLiveQuizzes = onSnapshot(collection(db, 'live_quizzes'), (snapshot) => {
+    if (snapshot.metadata.fromCache && Date.now() - lastLiveQuizSaveAt < 5000) {
+      return;
+    }
     snapshot.docChanges().forEach((change) => {
       if (change.type === 'removed') {
-        deletedLiveQuizIdsSet.add(change.doc.id);
+        const savedTs = recentlySavedLiveQuizAt.get(change.doc.id) || 0;
+        if (Date.now() - savedTs > 10000) {
+          deletedLiveQuizIdsSet.add(change.doc.id);
+        }
       }
     });
     persistDeletedLiveQuizIds();
 
     const lqMap = new Map<string, LiveQuizSession>();
+    const now = Date.now();
+    (stateAccumulator.liveQuizzes || []).forEach((q) => {
+      if (!q || !q.id || deletedLiveQuizIdsSet.has(q.id) || (q.classId && deletedClassIdsSet.has(q.classId))) return;
+      const savedTs = recentlySavedLiveQuizAt.get(q.id) || 0;
+      if (now - savedTs < 10000) {
+        lqMap.set(q.id, q);
+      }
+    });
+
     snapshot.forEach((d) => {
       const q = d.data() as LiveQuizSession;
       if (q && q.id && !deletedLiveQuizIdsSet.has(q.id) && (!q.classId || !deletedClassIdsSet.has(q.classId))) {
-        lqMap.set(q.id, {
-          ...q,
-          participants: mergeLiveQuizParticipants(q.participants, undefined),
-        });
+        const existing = (stateAccumulator.liveQuizzes || []).find((it) => it.id === q.id);
+        lqMap.set(q.id, pickMoreProgressedLiveQuizSession(existing, q));
       }
     });
     const list = Array.from(lqMap.values()).sort(
       (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
     );
-    stateAccumulator.liveQuizzes = list;
-    dispatchUpdate();
+    if (JSON.stringify(list) !== JSON.stringify(stateAccumulator.liveQuizzes || [])) {
+      stateAccumulator.liveQuizzes = list;
+      dispatchUpdate();
+    }
   }, (err) => {
     console.warn('Lỗi Firestore live_quizzes onSnapshot:', err);
   });
@@ -4555,11 +4836,14 @@ export function startDbPolling(
                 const keptLocalAssigned = (existing.assignedExamIds || []).filter(
                   (eid) => isClassExamRecentlyAssigned(sc.id, eid) && !deletedExamIdsSet.has(eid)
                 );
-                classMap.set(sc.id, {
-                  ...existing,
-                  ...sc,
-                  assignedExamIds: Array.from(new Set([...cleanedServerAssigned, ...keptLocalAssigned])),
-                });
+                classMap.set(
+                  sc.id,
+                  preserveNewerClassroomRankingFields(existing, {
+                    ...existing,
+                    ...sc,
+                    assignedExamIds: Array.from(new Set([...cleanedServerAssigned, ...keptLocalAssigned])),
+                  })
+                );
               } else {
                 classMap.set(sc.id, sc);
               }
@@ -4739,19 +5023,7 @@ export function startDbPolling(
             (json.data.liveQuizzes as LiveQuizSession[]).forEach((q) => {
               if (q && q.id && !deletedLiveQuizIdsSet.has(q.id) && (!q.classId || !deletedClassIdsSet.has(q.classId))) {
                 const existing = lqMap.get(q.id);
-                if (!existing) {
-                  lqMap.set(q.id, q);
-                } else {
-                  const existingUpdated = new Date(existing.updatedAt || existing.createdAt || 0).getTime();
-                  const serverUpdated = new Date(q.updatedAt || q.createdAt || 0).getTime();
-                  const mergedParticipants = mergeLiveQuizParticipants(existing.participants, q.participants);
-                  lqMap.set(
-                    q.id,
-                    serverUpdated >= existingUpdated
-                      ? { ...q, participants: mergedParticipants }
-                      : { ...existing, participants: mergedParticipants }
-                  );
-                }
+                lqMap.set(q.id, pickMoreProgressedLiveQuizSession(existing, q));
               }
             });
             const mergedQuizzes = Array.from(lqMap.values())

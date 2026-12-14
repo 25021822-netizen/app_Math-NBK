@@ -50,6 +50,8 @@ import {
   dbDeleteUser,
   dbUpdateUser,
   dbSaveClassrooms,
+  dbUpdateClassroomBonusPoint,
+  dbSaveClassroomRankingConfig,
   dbSaveSubmission,
   dbSaveSubmissionsBatch,
   dbDeleteSubmission,
@@ -1774,10 +1776,19 @@ export default function App() {
   };
 
   const handleSaveClassroomRankingConfig = async (classId: string, config: ClassroomRankingConfig) => {
-    const updated = classrooms.map((c) =>
-      c.id === classId ? { ...c, rankingConfig: config } : c
+    const nowIso = new Date().toISOString();
+    let targetClass: Classroom | undefined;
+    setClassrooms((prev) =>
+      prev.map((c) => {
+        if (c.id !== classId) return c;
+        targetClass = { ...c, rankingConfig: config, rankingUpdatedAt: nowIso };
+        return targetClass;
+      })
     );
-    handleUpdateClassrooms(updated);
+    const ok = await dbSaveClassroomRankingConfig(classId, config, targetClass);
+    if (!ok) {
+      throw new Error('Không thể lưu cấu hình thang điểm lên máy chủ.');
+    }
   };
 
   const handleAdjustStudentBonusPoints = async (
@@ -1789,19 +1800,47 @@ export default function App() {
     if (userProfile.role !== 'teacher' && userProfile.role !== 'admin') return;
     if (userProfile.role === 'teacher' && !teacherOwnedClassIdSet.has(classId)) return;
 
-    const updated = classrooms.map((c) =>
-      c.id === classId
-        ? applyStudentBonusPointDelta(c, {
-            studentId: student.id,
-            studentName: student.name,
-            delta,
-            note,
-            awardedBy: userProfile.name || 'Giáo viên',
-            allUsers,
-          })
-        : c
+    const canonicalKey = student.id.trim().toLowerCase();
+    const matchedUser = allUsers.find(
+      (u) =>
+        (u.id || '').trim().toLowerCase() === canonicalKey ||
+        (u.email || '').trim().toLowerCase() === canonicalKey
     );
-    handleUpdateClassrooms(updated);
+    const aliasKeys = [canonicalKey];
+    if (matchedUser?.id) aliasKeys.push(matchedUser.id.trim().toLowerCase());
+    if (matchedUser?.email) aliasKeys.push(matchedUser.email.trim().toLowerCase());
+
+    let fallbackClassroom: Classroom | undefined;
+    setClassrooms((prev) =>
+      prev.map((c) => {
+        if (c.id !== classId) return c;
+        const nextCls = applyStudentBonusPointDelta(c, {
+          studentId: student.id,
+          studentName: student.name,
+          delta,
+          note,
+          awardedBy: userProfile.name || 'Giáo viên',
+          allUsers,
+        });
+        fallbackClassroom = nextCls;
+        return nextCls;
+      })
+    );
+
+    const savedCls = await dbUpdateClassroomBonusPoint({
+      classId,
+      studentId: student.id,
+      studentName: student.name,
+      delta,
+      note,
+      awardedBy: userProfile.name || 'Giáo viên',
+      aliasKeys: Array.from(new Set(aliasKeys)),
+      fallbackClassroom,
+    });
+    if (!savedCls) {
+      throw new Error('Không thể lưu điểm cộng lên máy chủ.');
+    }
+    setClassrooms((prev) => prev.map((c) => (c.id === classId ? savedCls : c)));
   };
 
   // Cập nhật bài học đồng bộ lên Server & Firestore
@@ -2517,6 +2556,7 @@ export default function App() {
   };
 
   const handleSaveLiveQuiz = async (quiz: LiveQuizSession): Promise<boolean> => {
+    const statusRank = (s?: string) => (s === 'finished' ? 2 : s === 'in_progress' ? 1 : 0);
     setLiveQuizzes((prev) => {
       const exists = prev.some((q) => q.id === quiz.id);
       if (!exists) return [quiz, ...prev];
@@ -2536,7 +2576,21 @@ export default function App() {
               }
             : p;
         });
-        return { ...quiz, participants: mergedParticipants };
+        const qVer = Number(q.stateVersion) || 0;
+        const inVer = Number(quiz.stateVersion) || 0;
+        let winner = quiz;
+        if (qVer !== inVer) {
+          winner = qVer > inVer ? q : quiz;
+        } else if (statusRank(q.status) !== statusRank(quiz.status)) {
+          winner = statusRank(q.status) > statusRank(quiz.status) ? q : quiz;
+        } else if (
+          q.status === 'in_progress' &&
+          quiz.status === 'in_progress' &&
+          (q.currentQuestionIndex || 0) > (quiz.currentQuestionIndex || 0)
+        ) {
+          winner = q;
+        }
+        return { ...winner, participants: mergedParticipants };
       });
     });
     return dbSaveLiveQuiz(quiz);
@@ -2736,6 +2790,8 @@ export default function App() {
             onSaveLiveQuiz={handleSaveLiveQuiz}
             onSubmitLiveQuizAnswer={handleSubmitLiveQuizAnswer}
             onDeleteLiveQuiz={handleDeleteLiveQuiz}
+            onSaveRankingConfig={handleSaveClassroomRankingConfig}
+            onAdjustStudentBonusPoints={handleAdjustStudentBonusPoints}
           />
         );
       }

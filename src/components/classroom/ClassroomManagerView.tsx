@@ -184,6 +184,13 @@ interface ClassroomManagerViewProps {
     scoreDelta: number;
   }) => Promise<boolean> | void;
   onDeleteLiveQuiz?: (quizId: string) => Promise<boolean> | void;
+  onSaveRankingConfig?: (classId: string, config: ClassroomRankingConfig) => Promise<void> | void;
+  onAdjustStudentBonusPoints?: (
+    classId: string,
+    student: { id: string; name: string },
+    delta: number,
+    note?: string
+  ) => Promise<void> | void;
 }
 
 export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
@@ -223,6 +230,8 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
   onSaveLiveQuiz,
   onSubmitLiveQuizAnswer,
   onDeleteLiveQuiz,
+  onSaveRankingConfig,
+  onAdjustStudentBonusPoints,
 }) => {
   // 1. Kiểm tra quyền thành viên chính thức của nhóm lớp
   const isMemberOfClass = (cls: Classroom | undefined | null): boolean => {
@@ -4839,19 +4848,22 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                   classroom={currentClass}
                   allUsers={allUsers}
                   examsList={examsList}
-                  classroomLessons={localLessons}
+                  classroomLessons={currentClassLessons}
                   submissions={submissions}
                   currentUserId={currentUserId}
                   currentUserEmail={currentUserEmail}
                   userRole={userRole}
                   onSaveRankingConfig={
                     userRole === 'teacher' || userRole === 'admin'
-                      ? async (classId: string, config: ClassroomRankingConfig) => {
+                      ? onSaveRankingConfig ||
+                        (async (classId: string, config: ClassroomRankingConfig) => {
                           const updated = classrooms.map((c) =>
-                            c.id === classId ? { ...c, rankingConfig: config } : c
+                            c.id === classId
+                              ? { ...c, rankingConfig: config, rankingUpdatedAt: new Date().toISOString() }
+                              : c
                           );
                           onUpdateClassrooms(updated);
-                        }
+                        })
                       : undefined
                   }
                   onAdjustStudentBonusPoints={
@@ -4860,7 +4872,8 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                       Boolean((currentUserId || '').trim()) &&
                       (currentClass.teacherId || '').trim().toLowerCase() ===
                         (currentUserId || '').trim().toLowerCase())
-                      ? async (classId, student, delta, note) => {
+                      ? onAdjustStudentBonusPoints ||
+                        (async (classId, student, delta, note) => {
                           const updated = classrooms.map((c) =>
                             c.id === classId
                               ? applyStudentBonusPointDelta(c, {
@@ -4874,7 +4887,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                               : c
                           );
                           onUpdateClassrooms(updated);
-                        }
+                        })
                       : undefined
                   }
                 />

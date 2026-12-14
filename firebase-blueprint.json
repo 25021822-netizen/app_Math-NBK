@@ -43,6 +43,7 @@
         "rankingConfig": { "type": "object", "description": "Scoring weights per exam and per lesson for classroom ranking" },
         "bonusPointsByStudent": { "type": "object", "description": "Map of normalized studentId to bonus points awarded by teacher in the classroom" },
         "bonusPointLogs": { "type": "array", "description": "Recent teacher bonus point award logs for the classroom" },
+        "rankingUpdatedAt": { "type": "string", "description": "Timestamp of latest ranking bonus or config update" },
         "chapterOrder": {
           "type": "array",
           "items": { "type": "string" },
@@ -225,7 +226,9 @@
         "teacherId": { "type": "string" },
         "status": { "type": "string", "enum": ["waiting", "in_progress", "finished"] },
         "currentQuestionIndex": { "type": "number" },
-        "secondsPerQuestion": { "type": "number" }
+        "secondsPerQuestion": { "type": "number" },
+        "timeByQuestionType": { "type": "object", "description": "Custom seconds per question type (part_1_mcq, part_2_true_false, part_3_short_answer)" },
+        "stateVersion": { "type": "number", "description": "Monotonically increasing state version for question progression" }
       },
       "required": ["id", "classId", "teacherId", "status"]
     },

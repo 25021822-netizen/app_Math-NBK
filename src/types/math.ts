@@ -340,6 +340,7 @@ export interface Classroom {
   rankingConfig?: ClassroomRankingConfig;
   bonusPointsByStudent?: Record<string, number>;
   bonusPointLogs?: ClassroomBonusPointLog[];
+  rankingUpdatedAt?: string;
   chapterOrder?: string[]; // Thứ tự sắp xếp các chương học thủ công do giáo viên thiết lập
   createdAt: string;
   description?: string;
@@ -607,6 +608,12 @@ export interface LiveQuizParticipant {
   lastAnsweredAt?: string;
 }
 
+export interface LiveQuizTimeByType {
+  part_1_mcq: number;
+  part_2_true_false: number;
+  part_3_short_answer: number;
+}
+
 export interface LiveQuizSession {
   id: string;
   classId: string;
@@ -618,6 +625,8 @@ export interface LiveQuizSession {
   currentQuestionIndex: number;
   questionStartedAt?: string;
   secondsPerQuestion: number;
+  timeByQuestionType?: Partial<LiveQuizTimeByType>;
+  stateVersion?: number;
   questions: Question[];
   participants: Record<string, LiveQuizParticipant>;
   createdAt: string;
