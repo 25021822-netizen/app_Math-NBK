@@ -548,6 +548,139 @@ export function cleanRawLatexText(raw: string): string {
   return cleaned.trim();
 }
 
+export function normalizeShortAnswerValue(raw: string): string {
+  if (!raw) return '';
+  let s = raw.normalize('NFC').trim();
+  if (!s || /^[\s.…_\-?]+$/.test(s)) return '';
+
+  // Chuẩn hóa phân số LaTeX \frac{a}{b}, \dfrac{a}{b}, \tfrac{a}{b} trước khi gỡ ngoặc
+  s = s
+    .replace(/\\(?:d|t)?frac\s*\{([^{}]+)\}\s*\{([^{}]+)\}/g, '$1/$2')
+    .replace(/\\(?:d|t)?frac\s*\{([^{}]+)\}\s*\{([^{}]+)\}/g, '$1/$2')
+    .replace(/\{,\}/g, '.')
+    .replace(/\\(?:,|;|!|:|quad|qquad|\s)/g, '')
+    .replace(/\\(?:text|textbf|textit|textrm|mathbf|mathrm|mathit|boldsymbol|indam)\s*\{([^{}]*)\}/g, '$1')
+    .replace(/\\(?:displaystyle|limits|left|right)(?![a-zA-Z])/g, '')
+    .replace(/[−–—]/g, '-')
+    .replace(/[\$\{\}]/g, '')
+    .replace(/,/g, '.')
+    .trim();
+
+  if (!s || /^[\s.…_\-?]+$/.test(s)) return '';
+
+  // Gỡ tiền tố dạng "Đáp số: ", "x = ", "S = " nếu có
+  const assignMatch = s.match(/^(?:(?:Đáp\s*(?:án|số)|Kết\s*quả|KQ|ĐA)\s*[:\.]?\s*|[a-zA-Z]\s*=\s*)(.+)$/i);
+  if (assignMatch) {
+    s = assignMatch[1].trim();
+  }
+
+  s = s.replace(/\s+/g, '');
+  // Xử lý dấu âm dạng +- hoặc -+ hoặc phân số có dấu âm ở mẫu: 3/-2 -> -3/2
+  s = s.replace(/^\+/, '').replace(/^(-?\d+(?:\.\d+)?)\/-(\d+(?:\.\d+)?)$/, (_m, a, b) =>
+    String(a).startsWith('-') ? `${String(a).slice(1)}/${b}` : `-${a}/${b}`
+  );
+
+  const numMatch = s.match(/^(-?\d+(?:\.\d+|\/\d+)?)/);
+  if (!numMatch) return '';
+  return numMatch[1].slice(0, 12);
+}
+
+function extractShortAnswerCommand(input: string): { value: string; strippedText: string } | null {
+  if (!input) return null;
+
+  // 1. Môi trường \begin{shortans}...\end{shortans} hoặc \begin{dapso}...\end{dapso}
+  const envMatch = input.match(/\\begin\{(shortans|dapso|kq)\}([\s\S]*?)\\end\{\1\}/i);
+  if (envMatch && envMatch.index !== undefined) {
+    const value = normalizeShortAnswerValue(envMatch[2]);
+    const strippedText = (
+      input.slice(0, envMatch.index) +
+      ' ' +
+      input.slice(envMatch.index + envMatch[0].length)
+    ).trim();
+    return { value, strippedText };
+  }
+
+  // 2. Lệnh \shortans{...}, \dapso{...}, \kq{...}, \tlngan{...}, \traloi{...} (lấy lệnh có giá trị hợp lệ nếu xuất hiện nhiều lần)
+  const cmdRegex = /\\(?:shortans|dapso|kq|tlngan|traloi)(?![a-zA-Z])/gi;
+  let match: RegExpExecArray | null;
+  let currentText = input;
+  let bestValue = '';
+  let matchedAny = false;
+
+  // Thu thập từ phải sang trái để xóa sạch khỏi prompt/explanation mà không lệch chỉ số
+  const foundCommands: Array<{ start: number; end: number; value: string }> = [];
+  while ((match = cmdRegex.exec(input)) !== null) {
+    const start = match.index;
+    const afterCmd = start + match[0].length;
+    const extracted = extractBalancedBracesWithEnd(input, afterCmd, 1);
+    if (extracted.groups.length > 0 && extracted.endIndex > afterCmd) {
+      const val = normalizeShortAnswerValue(extracted.groups[0]);
+      foundCommands.push({ start, end: extracted.endIndex, value: val });
+      matchedAny = true;
+    } else {
+      foundCommands.push({ start, end: afterCmd, value: '' });
+      matchedAny = true;
+    }
+  }
+
+  if (!matchedAny) return null;
+
+  for (let idx = foundCommands.length - 1; idx >= 0; idx--) {
+    const cmd = foundCommands[idx];
+    if (!bestValue && cmd.value) {
+      bestValue = cmd.value;
+    }
+    currentText = (currentText.slice(0, cmd.start) + ' ' + currentText.slice(cmd.end)).trim();
+  }
+
+  return { value: bestValue, strippedText: currentText };
+}
+
+function extractShortAnswerFromExplanation(rawExpl: string): string | null {
+  if (!rawExpl || !rawExpl.trim()) return null;
+
+  const cmdRes = extractShortAnswerCommand(rawExpl);
+  if (cmdRes?.value) return cmdRes.value;
+
+  const cleaned = rawExpl
+    .normalize('NFC')
+    .replace(/\\(?:d|t)?frac\s*\{([^{}]+)\}\s*\{([^{}]+)\}/g, '$1/$2')
+    .replace(/\\(?:d|t)?frac\s*\{([^{}]+)\}\s*\{([^{}]+)\}/g, '$1/$2')
+    .replace(/\{,\}/g, '.')
+    .replace(/\\(?:,|;|!|:)(?![a-zA-Z])/g, '')
+    .replace(/\\(?:textbf|textit|emph|underline|indam|text|mathrm|mathbf)\s*\{([^{}]*)\}/gi, '$1')
+    .replace(/\{\\(?:bf|it)\s+([^{}]*)\}/gi, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/[−–—]/g, '-');
+
+  // 1. Ưu tiên câu có nhãn tường minh: "Đáp số: -3,5", "Đáp án: $15$", "Kết quả: 3/4" (lấy kết quả cuối cùng)
+  const explicitMatches = Array.from(
+    cleaned.matchAll(/(?:Đáp\s*(?:án|số)|Kết\s*quả|Trả\s*lời|KQ|ĐA)\s*(?:là|bằng|:)?\s*[:\.]?\s*\$?\s*([-+]?\d+(?:[.,]\d+|\/\d+)?)\s*\$?/gi)
+  );
+  for (let i = explicitMatches.length - 1; i >= 0; i--) {
+    const val = normalizeShortAnswerValue(explicitMatches[i][1]);
+    if (val) return val;
+  }
+
+  // 2. Xét các dòng/câu kết luận cuối cùng ("Vậy ... là/bằng/= 15")
+  const nonEmptyLines = cleaned
+    .split(/\r?\n|\\\\/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  for (let i = nonEmptyLines.length - 1; i >= Math.max(0, nonEmptyLines.length - 3); i--) {
+    const line = nonEmptyLines[i];
+    const conclMatch = line.match(
+      /(?:Vậy|Suy\s+ra|Do\s+đó|Ta\s+(?:được|có|tính\s+được)|Giá\s+trị(?:\s+cần\s+tìm)?|Tổng|Tích|Số\s+\S+)\b[^\n\r]*?(?:là|bằng|=)\s*\$?\s*([-+]?\d+(?:[.,]\d+|\/\d+)?)\s*\$?(?:\s*(?:đồng|m|cm|km|giây|phút|giờ|%|lít|kg|g|m\/s|đơn\s*vị))?[\.\s]*$/i
+    );
+    if (conclMatch) {
+      const val = normalizeShortAnswerValue(conclMatch[1]);
+      if (val) return val;
+    }
+  }
+
+  return null;
+}
+
 export interface ParsedExamResult {
   metadata: {
     title: string;
@@ -756,8 +889,15 @@ export function extractAnswerKeysFromTable(fullText: string, forceTreatAsAnswerS
   // Trả về số dòng phụ đã tiêu thụ (0 nếu không khớp bảng ngang)
   const parseLineTokensForTables = (lineIdx: number): number => {
     const line = lines[lineIdx].trim();
-    const nextLine = (lines[lineIdx + 1] || '').trim();
-    if (!line || !nextLine) return 0;
+    if (!line) return 0;
+
+    let nextIdx = lineIdx + 1;
+    while (nextIdx < lines.length && !lines[nextIdx].trim()) {
+      nextIdx++;
+    }
+    const nextLine = (lines[nextIdx] || '').trim();
+    if (!nextLine) return 0;
+    const consumedNext = nextIdx - lineIdx;
 
     // A. Bảng ngang theo từng ý con: "Câu | 1a | 1b | 1c | 1d | 2a | 2b..." / "Đáp án | Đ | S | Đ | S..."
     const subKeyHeaderCells = splitRowCells(line.replace(/^(?:Câu|Bài|STT|Ý)\s*[:\|&]?\s*/i, ''))
@@ -777,7 +917,7 @@ export function extractAnswerKeysFromTable(fullText: string, forceTreatAsAnswerS
         validSubKeyHeaders.forEach((h, idx) => {
           commitTfMap(h.qNum, { [h.subKey]: isTfTrueToken(valCells[idx]) });
         });
-        return 1;
+        return consumedNext;
       }
     }
 
@@ -789,16 +929,17 @@ export function extractAnswerKeysFromTable(fullText: string, forceTreatAsAnswerS
       .filter((t) => /^\d{1,2}$/.test(t))
       .map((t) => parseInt(t, 10));
 
-    if (numTokens.length >= 2) {
+    const isExplicitTabularHeader = numTokens.length === 1 && /[|&\t]/.test(line) && /[|&\t]/.test(nextLine);
+    if (numTokens.length >= 2 || isExplicitTabularHeader) {
       // B1. Kiểm tra bảng Đúng/Sai nhiều dòng (mỗi hàng là 1 ý a, b, c, d):
       // Row 0: Câu | 1 | 2 | 3 | 4
       // Row 1: a)  | Đ | S | Đ | S
       // Row 2: b)  | S | Đ | Đ | S ...
       let consumedTfRows = 0;
       const collectedSubRows: Array<{ subKey: 'a' | 'b' | 'c' | 'd'; vals: boolean[] }> = [];
-      for (let r = 1; r <= 4 && lineIdx + r < lines.length; r++) {
-        const subLine = lines[lineIdx + r].trim();
-        if (!subLine) break;
+      for (let scanIdx = lineIdx + 1; scanIdx < lines.length && collectedSubRows.length < 4; scanIdx++) {
+        const subLine = lines[scanIdx].trim();
+        if (!subLine) continue;
         const subRowMatch = subLine.match(/^(?:(?:Ý|Mệnh\s*đề)\s*)?\(?\s*([a-d])\s*[\)\.\:\|&]?\s*(.*)$/i);
         if (!subRowMatch) break;
         const sk = subRowMatch[1].toLowerCase() as 'a' | 'b' | 'c' | 'd';
@@ -811,7 +952,7 @@ export function extractAnswerKeysFromTable(fullText: string, forceTreatAsAnswerS
             subKey: sk,
             vals: rowCells.slice(0, numTokens.length).map(isTfTrueToken),
           });
-          consumedTfRows = r;
+          consumedTfRows = scanIdx - lineIdx;
         } else {
           break;
         }
@@ -828,12 +969,14 @@ export function extractAnswerKeysFromTable(fullText: string, forceTreatAsAnswerS
       }
 
       // B2. Kiểm tra bảng ngang 2 dòng (MCQ, Đ/S viết liền/cách dấu gạch, hoặc TLN)
-      const cleanedNext = nextLine.replace(/^(?:Đáp\s*án|Đ\.?\s*án|ĐA|Chọn|Kết\s*quả|KQ)\s*[:\|&]?\s*/i, '');
-      const hasExplicitColSep = /[|&\t]/.test(cleanedNext);
+      const hasExplicitColSep = /[|&\t]/.test(nextLine);
+      const cleanedNext = nextLine
+        .replace(/^(?:Đáp\s*án|Đ\.?\s*án|ĐA|Chọn|Kết\s*quả|KQ)\s*[:\|&]?\s*/i, '')
+        .replace(/\{,\}/g, '.');
       const nextCells = hasExplicitColSep
         ? splitRowCells(cleanedNext)
         : cleanedNext
-            .split(/[\s,;]+/)
+            .split(/[\s;]+|,(?!\d)/)
             .map((t) => t.trim())
             .filter(Boolean);
 
@@ -842,29 +985,32 @@ export function extractAnswerKeysFromTable(fullText: string, forceTreatAsAnswerS
         const tfParsedCells = slice.map((cell) => parseTfAnswerSequence(cell, currentPart === 'p2'));
         const looksLikeTfRow = tfParsedCells.every(Boolean);
         const looksLikeMcqRow = !looksLikeTfRow && slice.every((t) => /^[A-D]$/i.test(t));
+        const normalizedShortCells = slice.map((cell) => normalizeShortAnswerValue(cell));
         const looksLikeShortRow =
-          !looksLikeTfRow && !looksLikeMcqRow && slice.every((t) => /^[-+]?\d+(?:[.,\/]\d+)?$/.test(t));
+          !looksLikeTfRow &&
+          !looksLikeMcqRow &&
+          normalizedShortCells.every((t) => /^[-+]?\d+(?:[.,\/]\d+)?$/.test(t));
 
         if (looksLikeTfRow && (currentPart === 'unknown' || currentPart === 'p2')) {
           numTokens.forEach((qNum, idx) => {
             const parsedMap = tfParsedCells[idx];
             if (parsedMap) commitTfMap(qNum, parsedMap);
           });
-          return 1;
+          return consumedNext;
         } else if (looksLikeMcqRow && (currentPart === 'unknown' || currentPart === 'p1')) {
           numTokens.forEach((qNum, idx) => {
             const ans = slice[idx].toUpperCase() as 'A' | 'B' | 'C' | 'D';
             mcqAnswers[qNum] = ans;
             part1Map[qNum] = ans;
           });
-          return 1;
+          return consumedNext;
         } else if (looksLikeShortRow && (currentPart === 'unknown' || currentPart === 'p3')) {
           numTokens.forEach((qNum, idx) => {
-            const ans = slice[idx].replace(',', '.').slice(0, 10);
+            const ans = normalizedShortCells[idx].slice(0, 12);
             shortAnswers[qNum] = ans;
             part3Map[qNum] = ans;
           });
-          return 1;
+          return consumedNext;
         }
       }
     }
@@ -1026,14 +1172,21 @@ export function extractAnswerKeysFromTable(fullText: string, forceTreatAsAnswerS
       }
     }
 
-    // 3. Quét đáp án Phần III Trả lời ngắn: "Câu 1: 15", "Câu 1. Đáp số: -3,5" hoặc "1 | -3,5" hoặc "1. 2025" hoặc "-12/5"
+    // 3. Quét đáp án Phần III Trả lời ngắn: "Câu 1: 15", "Câu 1. Đáp số: $-3{,}5$", "1 & $\dfrac{3}{2}$", "1. 2025"
     if (currentPart === 'p3' || currentPart === 'unknown') {
-      const shortRegex = /(?:Câu\s*)?(\d+)\s*[\.\s:\-\|\)&]+(?:\s*(?:Đáp\s*(?:án|số)|KQ|ĐA)\s*[:\.\-\s]*)?\s*([-+]?\d+(?:[\.,\/]\d+)?)(?=\s|$|\||,|;|&)/gi;
+      const normalizedShortLine = line
+        .replace(/\\(?:d|t)?frac\s*\{([^{}]+)\}\s*\{([^{}]+)\}/g, '$1/$2')
+        .replace(/\{,\}/g, '.')
+        .replace(/\\(?:,|;|!|:)(?![a-zA-Z])/g, '')
+        .replace(/[\$\{\}]/g, '')
+        .replace(/[−–—]/g, '-');
+      const shortRegex =
+        /(?:Câu\s*)?(\d+)\s*[\.\s:\-\|\)&]+(?:\s*(?:Đáp\s*(?:án|số)|KQ|ĐA)\s*[:\.\-\s]*)?\s*([-+]?\d+(?:[\.,\/]\d+)?)(?=\s|$|\||,|;|&)/gi;
       let sMatch;
-      while ((sMatch = shortRegex.exec(line)) !== null) {
+      while ((sMatch = shortRegex.exec(normalizedShortLine)) !== null) {
         const qNum = parseInt(sMatch[1], 10);
-        const val = sMatch[2].replace(',', '.').slice(0, 10);
-        if (qNum >= 1 && qNum <= 40) {
+        const val = normalizeShortAnswerValue(sMatch[2]);
+        if (val && qNum >= 1 && qNum <= 40) {
           if (currentPart === 'p3' || (!tfAnswers[qNum] && !mcqAnswers[qNum])) {
             shortAnswers[qNum] = val;
             part3Map[qNum] = val;
@@ -1213,7 +1366,7 @@ export function parseExamFromLatexOrText(
 
   // Loại bỏ vùng Bảng Đáp Án ở cuối văn bản nguồn (sau khi đã trích xuất tableAnswers ở trên) để tránh tách nhầm thành câu hỏi
   const bodyWithoutAnswerSection = text.replace(
-    /(?:\\(?:sub)?section\*?\{(?:[^{}]|\{[^{}]*\})*(?:BẢNG\s+ĐÁP\s+ÁN|HƯỚNG\s+DẪN\s+CHẤM)(?:[^{}]|\{[^{}]*\})*\}|(?:^|\n)\s*(?:BẢNG\s+ĐÁP\s+ÁN|HƯỚNG\s+DẪN\s+CHẤM|BẢNG\s+TRẢ\s+LỜI)\b)[\s\S]*$/i,
+    /(?:\\(?:sub)?section\*?\{(?:[^{}]|\{[^{}]*\})*(?:BẢNG\s+ĐÁP\s+ÁN|ĐÁP\s+ÁN\s+(?:CHI\s+TIẾT|THAM\s+KHẢO|ĐỀ\s+THI|CHÍNH\s+THỨC)|HƯỚNG\s+DẪN\s+CHẤM)(?:[^{}]|\{[^{}]*\})*\}|(?:^|\n)\s*(?:\*\*|<b>)?\s*(?:BẢNG\s+ĐÁP\s+ÁN|ĐÁP\s+ÁN\s+(?:CHI\s+TIẾT|THAM\s+KHẢO|ĐỀ\s+THI|CHÍNH\s+THỨC)|HƯỚNG\s+DẪN\s+CHẤM|BẢNG\s+TRẢ\s+LỜI)\b)[\s\S]*$/i,
     ''
   ).trim();
 
@@ -1459,6 +1612,13 @@ export function parseExamFromLatexOrText(
       continue;
     }
 
+    const declaredNumMatch = strippedHeader.match(
+      /^(?:\\textbf\{)?(?:Câu|CÂU|Bài|BÀI|Ví\s+dụ|VD|Question|Q)\s*(\d{1,3})|^(?:\\textbf\{)?(\d{1,3})\s*[\.\)]/i
+    );
+    const declaredQuestionNumber = declaredNumMatch
+      ? parseInt(declaredNumMatch[1] || declaredNumMatch[2], 10)
+      : undefined;
+
     let questionBody = strippedHeader;
     let explanationText = 'Lời giải chi tiết áp dụng chuẩn kiến thức GDPT 2018.';
 
@@ -1471,10 +1631,14 @@ export function parseExamFromLatexOrText(
       }
     }
 
-    // 6. Tách phần lời giải \loigiai{...}, \begin{loigiai}...\end{loigiai} hoặc Lời giải:... (không làm mất \shortans/\dapso nằm phía sau)
+    // 6. Tách phần lời giải \loigiai{...}, \begin{loigiai}...\end{loigiai} hoặc Lời giải:... và trích xuất trước lệnh \shortans/\dapso nếu nằm trong lời giải
+    let shortAnsFromExplCmd = '';
     const loigiaiEnvMatch = questionBody.match(/\\begin\{(loigiai|huongdan)\}([\s\S]*?)\\end\{\1\}/i);
     if (loigiaiEnvMatch && loigiaiEnvMatch.index !== undefined) {
-      explanationText = loigiaiEnvMatch[2].trim() || explanationText;
+      const rawExpl = loigiaiEnvMatch[2].trim();
+      const cmdInExpl = extractShortAnswerCommand(rawExpl);
+      if (cmdInExpl?.value) shortAnsFromExplCmd = cmdInExpl.value;
+      explanationText = (cmdInExpl ? cmdInExpl.strippedText : rawExpl) || explanationText;
       questionBody = (
         questionBody.slice(0, loigiaiEnvMatch.index) +
         '\n' +
@@ -1486,7 +1650,10 @@ export function parseExamFromLatexOrText(
         const loigiaiIdx = loigiaiMatch.index;
         const extractedLoigiai = extractBalancedBracesWithEnd(questionBody, loigiaiIdx + loigiaiMatch[0].length, 1);
         if (extractedLoigiai.groups.length > 0 && extractedLoigiai.endIndex > loigiaiIdx) {
-          explanationText = extractedLoigiai.groups[0].trim() || explanationText;
+          const rawExpl = extractedLoigiai.groups[0].trim();
+          const cmdInExpl = extractShortAnswerCommand(rawExpl);
+          if (cmdInExpl?.value) shortAnsFromExplCmd = cmdInExpl.value;
+          explanationText = (cmdInExpl ? cmdInExpl.strippedText : rawExpl) || explanationText;
           questionBody = (
             questionBody.slice(0, loigiaiIdx) +
             '\n' +
@@ -1499,13 +1666,10 @@ export function parseExamFromLatexOrText(
         const lgTextMatch = questionBody.match(/(?:Lời giải|Hướng dẫn giải|HDG|HD)\s*[:\.]\s*([\s\S]*)$/i);
         if (lgTextMatch && lgTextMatch.index !== undefined) {
           const tailLg = lgTextMatch[1].trim();
-          // Bảo toàn \shortans / \dapso / Đáp số nằm sau Lời giải nếu có
-          const embeddedShortMatch = tailLg.match(/\\(?:shortans|dapso)(?![a-zA-Z])\s*\{([^{}]+)\}/);
-          explanationText = tailLg || explanationText;
+          const cmdInExpl = extractShortAnswerCommand(tailLg);
+          if (cmdInExpl?.value) shortAnsFromExplCmd = cmdInExpl.value;
+          explanationText = (cmdInExpl ? cmdInExpl.strippedText : tailLg) || explanationText;
           questionBody = questionBody.slice(0, lgTextMatch.index).trim();
-          if (embeddedShortMatch) {
-            questionBody = `${questionBody}\n\\shortans{${embeddedShortMatch[1]}}`.trim();
-          }
         }
       }
     }
@@ -1556,8 +1720,9 @@ export function parseExamFromLatexOrText(
       (quickMcqExtract ? quickMcqExtract.options.length >= 3 : false) ||
       /(?:^|\s{2,}|\n|\t)\s*(?:\\textbf\{|{\\bf\s+|\*\*|\*|<b>|\\item\s*(?:\[[^\]]*\]\s*)?)?\s*(?:[A-D]\s*[\.\:\-\/\)]|\([A-D]\)|\[[A-D]\])/.test(questionBody);
     const hasShortAns =
-      /\\(?:shortans|dapso)(?![a-zA-Z])/.test(questionBody) ||
-      /(?:Đáp án|Đáp số|Kết quả|=)\s*[:\.]?\s*[-+]?\d+/i.test(questionBody);
+      Boolean(shortAnsFromExplCmd) ||
+      /\\(?:shortans|dapso|kq|tlngan|traloi)(?![a-zA-Z])|\\begin\{(?:shortans|dapso|kq)\}/i.test(questionBody) ||
+      /(?:Đáp\s*(?:án|số)|Kết\s*quả|Trả\s*lời)\s*(?:là|bằng|:)?\s*[:\.]?\s*\$?\s*[-+]?\d+/i.test(questionBody);
 
     let determinedPart = activeSectionPart;
     if (hasChoiceTF || (hasSubABCD && !hasChoice && !hasTasks && !hasMcqABCD)) {
@@ -1949,42 +2114,38 @@ export function parseExamFromLatexOrText(
 
     if (determinedPart === 'part_3_short_answer' || (!hasChoice && !hasSubABCD && !hasMcqABCD && isMathQuestionSentence)) {
       let prompt = questionBody;
-      let ans = '2';
+      let ans = '';
 
-      const shortCmdMatch = questionBody.match(/\\(?:shortans|dapso)(?![a-zA-Z])/);
-      if (shortCmdMatch && shortCmdMatch.index !== undefined) {
-        const shortIdx = shortCmdMatch.index;
-        const extractedShort = extractBalancedBracesWithEnd(questionBody, shortIdx + shortCmdMatch[0].length, 1);
-        if (extractedShort.groups.length > 0) {
-          ans = extractedShort.groups[0]
-            .replace(/\{,\}/g, '.')
-            .replace(/[\$\{\}\s]/g, '')
-            .replace(',', '.')
-            .trim()
-            .slice(0, 12);
-          prompt = (
-            questionBody.slice(0, shortIdx) +
-            ' ' +
-            questionBody.slice(extractedShort.endIndex)
-          ).trim();
-        } else {
-          prompt = questionBody.slice(0, shortIdx).trim();
+      // 1. Ưu tiên lệnh LaTeX \shortans{...}, \dapso{...}, \kq{...} trong thân câu hỏi hoặc trong \loigiai{...}
+      const cmdInBody = extractShortAnswerCommand(questionBody);
+      if (cmdInBody) {
+        prompt = cmdInBody.strippedText;
+        if (cmdInBody.value) {
+          ans = cmdInBody.value;
         }
-      } else {
-        const numMatch = questionBody.match(/(?:Đáp án|Đáp số|Kết quả|=\s*)\s*[:\.]?\s*([-+]?\d+(?:[\.,\/]\d+)?)/i);
-        if (numMatch) {
-          ans = numMatch[1].replace(',', '.').slice(0, 12);
-          if (numMatch.index !== undefined) {
-            const pre = questionBody.slice(0, numMatch.index).trim();
-            if (pre.length > 8 && /^(?:Đáp án|Đáp số|Kết quả)/i.test(numMatch[0])) {
-              prompt = pre;
+      }
+      if (!ans && shortAnsFromExplCmd) {
+        ans = shortAnsFromExplCmd;
+      }
+
+      // 2. Nếu chưa có lệnh \shortans, tìm nhãn tường minh "Đáp số: ...", "Đáp án: ...", "Kết quả: ..." trong thân câu (KHÔNG bắt dấu "=" của phương trình)
+      if (!ans) {
+        const normalizedBodyForAns = prompt
+          .replace(/\\(?:d|t)?frac\s*\{([^{}]+)\}\s*\{([^{}]+)\}/g, '$1/$2')
+          .replace(/\{,\}/g, '.');
+        const bodyExplicitMatches = Array.from(
+          normalizedBodyForAns.matchAll(
+            /(?:Đáp\s*(?:án|số)|Kết\s*quả|Trả\s*lời|KQ|ĐA)\s*(?:là|bằng|:)?\s*[:\.]?\s*\$?\s*([-+]?\d+(?:[\.,]\d+|\/\d+)?)\s*\$?/gi
+          )
+        );
+        if (bodyExplicitMatches.length > 0) {
+          const lastMatch = bodyExplicitMatches[bodyExplicitMatches.length - 1];
+          const extractedVal = normalizeShortAnswerValue(lastMatch[1]);
+          if (extractedVal) {
+            ans = extractedVal;
+            if (lastMatch.index !== undefined && lastMatch.index > 8) {
+              prompt = prompt.slice(0, lastMatch.index).trim();
             }
-          }
-        } else {
-          // Thử trích xuất từ phần Lời giải nếu có câu kết: "Vậy đáp số là 15"
-          const expNumMatch = explanationText.match(/(?:Vậy|Đáp số|kết quả)(?:[^\d\n\r]*)([-+]?\d+(?:[\.,]\d+)?)/i);
-          if (expNumMatch) {
-            ans = expNumMatch[1].replace(',', '.').slice(0, 12);
           }
         }
       }
@@ -1992,13 +2153,25 @@ export function parseExamFromLatexOrText(
       part3LocalCount++;
       globalCount++;
 
-      // Đối chiếu bảng đáp án Phần III (hỗ trợ cả part3LocalCount và globalCount)
-      if (tableAnswers.byPart?.part_3_short_answer[part3LocalCount]) {
-        ans = tableAnswers.byPart.part_3_short_answer[part3LocalCount];
-      } else if (tableAnswers.shortAnswers[part3LocalCount]) {
-        ans = tableAnswers.shortAnswers[part3LocalCount];
-      } else if (tableAnswers.shortAnswers[globalCount]) {
-        ans = tableAnswers.shortAnswers[globalCount];
+      // 3. Đối chiếu bảng đáp án Phần III (ưu tiên part3LocalCount, số câu khai báo trong đề, rồi globalCount)
+      if (!ans) {
+        const fromTable =
+          tableAnswers.byPart?.part_3_short_answer[part3LocalCount] ||
+          (declaredQuestionNumber ? tableAnswers.byPart?.part_3_short_answer[declaredQuestionNumber] : undefined) ||
+          tableAnswers.shortAnswers[part3LocalCount] ||
+          tableAnswers.shortAnswers[globalCount] ||
+          (declaredQuestionNumber ? tableAnswers.shortAnswers[declaredQuestionNumber] : undefined);
+        if (fromTable) {
+          ans = normalizeShortAnswerValue(fromTable) || fromTable;
+        }
+      }
+
+      // 4. Dự phòng: Trích xuất từ phần Lời giải chi tiết (\loigiai / Lời giải:)
+      if (!ans) {
+        const fromExpl = extractShortAnswerFromExplanation(explanationText);
+        if (fromExpl) {
+          ans = fromExpl;
+        }
       }
 
       const formattedPrompt = formatFullPrompt(prompt || 'Tính giá trị của biểu thức toán học hoặc bài toán sau:');

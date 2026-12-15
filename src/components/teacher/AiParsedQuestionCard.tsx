@@ -554,9 +554,19 @@ export const AiParsedQuestionCard: React.FC<AiParsedQuestionCardProps> = ({
           {question.part === 'part_3_short_answer' && (
             <div className="p-3 rounded-xl bg-blue-50/70 border border-blue-200 text-xs flex items-center justify-between gap-2">
               <span className="text-slate-600 font-semibold">Đáp số chuẩn xác:</span>
-              <span className="font-mono font-black text-sm bg-white px-3 py-1 rounded-lg border border-blue-200 text-blue-700 shadow-2xs">
-                {question.correctAnswer}
-              </span>
+              {question.correctAnswer ? (
+                <span className="font-mono font-black text-sm bg-white px-3 py-1 rounded-lg border border-blue-200 text-blue-700 shadow-2xs">
+                  {question.correctAnswer}
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => onToggleEdit(question.id)}
+                  className="font-bold text-xs bg-amber-100 hover:bg-amber-200 text-amber-800 px-3 py-1 rounded-lg border border-amber-300 cursor-pointer transition-colors"
+                >
+                  Chưa nhận diện — Bấm để nhập đáp số
+                </button>
+              )}
             </div>
           )}
 

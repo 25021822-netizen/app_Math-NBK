@@ -367,7 +367,10 @@ function legacyParseExamFromLatexOrText(rawInput: string, grade: number = 12, du
     const hasChoice = /\\choice(?![a-zA-Z])/.test(questionBody) && !hasChoiceTF;
     const hasSubABCD = /(?:^|\n|\r)[a-d]\s*[\)\.\:]/i.test(questionBody) || questionBody.includes('(Đúng)') || questionBody.includes('(Sai)');
     const hasMcqABCD = /(?:^|\n|\r)[A-D]\s*[\.\:]/i.test(questionBody);
-    const hasShortAns = questionBody.includes('\\shortans') || /(?:Đáp án|Đáp số|Kết quả|=)\s*[:\.]?\s*[-+]?\d+/i.test(questionBody);
+    const hasShortAns =
+      /\\(?:shortans|dapso|kq|tlngan|traloi)(?![a-zA-Z])/i.test(questionBody) ||
+      /\\(?:shortans|dapso|kq|tlngan|traloi)(?![a-zA-Z])/i.test(explanationText) ||
+      /(?:Đáp\s*(?:án|số)|Kết\s*quả|Trả\s*lời)\s*[:\.]?\s*\$?\s*[-+]?\d+/i.test(questionBody);
 
     let determinedPart = activeSectionPart;
     if (hasChoiceTF || (hasSubABCD && !hasChoice)) {
@@ -594,19 +597,41 @@ function legacyParseExamFromLatexOrText(rawInput: string, grade: number = 12, du
     // ==========================================
     if (determinedPart === 'part_3_short_answer') {
       let prompt = questionBody.replace(/^(?:Câu|CÂU|Bài)\s*\d+[:\.]?\s*/i, '').replace(/\\end\{ex\}/g, '').trim();
-      let ans = '2';
+      let ans = '';
+      const cleanShortToken = (rawVal: string) =>
+        rawVal
+          .replace(/\\(?:d|t)?frac\s*\{([^{}]+)\}\s*\{([^{}]+)\}/g, '$1/$2')
+          .replace(/\{,\}/g, '.')
+          .replace(/[\$\{\}\s]/g, '')
+          .replace(',', '.')
+          .slice(0, 12);
 
-      if (questionBody.includes('\\shortans')) {
-        const shortIdx = questionBody.indexOf('\\shortans');
-        const ansBraces = extractBalancedBraces(questionBody, shortIdx, 1);
+      const bodyShortMatch = questionBody.match(/\\(?:shortans|dapso|kq)(?![a-zA-Z])(?:\[[^\]]*\])?/i);
+      const explShortMatch = explanationText.match(/\\(?:shortans|dapso|kq)(?![a-zA-Z])(?:\[[^\]]*\])?/i);
+
+      if (bodyShortMatch && bodyShortMatch.index !== undefined) {
+        const ansBraces = extractBalancedBraces(questionBody, bodyShortMatch.index + bodyShortMatch[0].length, 1);
         if (ansBraces.length > 0) {
-          ans = ansBraces[0].trim().slice(0, 4);
+          ans = cleanShortToken(ansBraces[0]);
         }
-        prompt = questionBody.slice(0, shortIdx).replace(/^(?:Câu|CÂU|Bài)\s*\d+[:\.]?\s*/i, '').trim();
+        prompt = questionBody.slice(0, bodyShortMatch.index).replace(/^(?:Câu|CÂU|Bài)\s*\d+[:\.]?\s*/i, '').trim();
+      } else if (explShortMatch && explShortMatch.index !== undefined) {
+        const ansBraces = extractBalancedBraces(explanationText, explShortMatch.index + explShortMatch[0].length, 1);
+        if (ansBraces.length > 0) {
+          ans = cleanShortToken(ansBraces[0]);
+        }
       } else {
-        const numMatch = questionBody.match(/(?:Đáp án|Đáp số|Kết quả|=\s*)\s*[:\.]?\s*([-+]?\d+(?:[\.,\/]\d+)?)/i);
+        const numMatch = questionBody.match(/(?:Đáp\s*(?:án|số)|Kết\s*quả|Trả\s*lời)\s*[:\.]?\s*\$?\s*([-+]?\d+(?:[\.,\/]\d+)?)/i);
         if (numMatch) {
-          ans = numMatch[1].replace(',', '.').slice(0, 4);
+          ans = numMatch[1].replace(',', '.').slice(0, 12);
+          if (numMatch.index !== undefined && numMatch.index > 8) {
+            prompt = questionBody.slice(0, numMatch.index).replace(/^(?:Câu|CÂU|Bài)\s*\d+[:\.]?\s*/i, '').trim();
+          }
+        } else {
+          const explAnsMatch = explanationText.match(/(?:Đáp\s*(?:án|số)|Kết\s*quả)\s*(?:là|bằng|:)?\s*\$?\s*([-+]?\d+(?:[\.,\/]\d+)?)/i);
+          if (explAnsMatch) {
+            ans = explAnsMatch[1].replace(',', '.').slice(0, 12);
+          }
         }
       }
 
