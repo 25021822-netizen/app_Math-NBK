@@ -77,6 +77,7 @@ import {
   dbDeleteAdminBroadcastGlobally,
   dbSaveQuestionBankItems,
   dbDeleteQuestionBankItem,
+  dbClearQuestionBank,
   dbSaveLiveQuiz,
   dbSubmitLiveQuizAnswer,
   dbDeleteLiveQuiz,
@@ -2560,6 +2561,12 @@ export default function App() {
     return await dbDeleteQuestionBankItem(itemId);
   };
 
+  const handleClearQuestionBank = async (): Promise<boolean> => {
+    const currentIds = questionBank.map((it) => it.id);
+    setQuestionBank([]);
+    return await dbClearQuestionBank(currentIds);
+  };
+
   const handleSaveLiveQuiz = async (quiz: LiveQuizSession): Promise<boolean> => {
     const statusRank = (s?: string) => (s === 'finished' ? 2 : s === 'in_progress' ? 1 : 0);
     setLiveQuizzes((prev) => {
@@ -2879,6 +2886,7 @@ export default function App() {
             questionBankItems={questionBank}
             onSaveQuestionBankItems={handleSaveQuestionBankItems}
             onDeleteQuestionBankItem={handleDeleteQuestionBankItem}
+            onClearQuestionBank={handleClearQuestionBank}
           />
         );
       }
@@ -2907,6 +2915,7 @@ export default function App() {
           questionBankItems={questionBank}
           onSaveQuestionBankItems={handleSaveQuestionBankItems}
           onDeleteQuestionBankItem={handleDeleteQuestionBankItem}
+          onClearQuestionBank={handleClearQuestionBank}
         />
       );
     }

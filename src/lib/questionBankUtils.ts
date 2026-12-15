@@ -1,4 +1,4 @@
-import { Exam, Question, QuestionBankItem, QuestionDifficulty } from '../types/math';
+import { Exam, ExamGrade, Question, QuestionBankItem, QuestionDifficulty, normalizeExamGrade } from '../types/math';
 
 export const DIFFICULTY_META: Record<
   QuestionDifficulty,
@@ -62,7 +62,7 @@ export function extractBankItemsFromExam(
       id: `qb_${exam.id}_${q.id || idx}_${Math.random().toString(36).slice(2, 6)}`,
       createdById: teacherMeta.id || exam.teacherId || exam.createdById || '',
       createdByName: teacherMeta.name || exam.createdBy || 'Giáo viên bộ môn',
-      grade: exam.grade || 12,
+      grade: normalizeExamGrade(exam.grade),
       topic: q.topic || 'Chưa phân loại',
       difficulty: q.difficulty || 'th',
       sourceExamTitle: exam.title,
@@ -172,7 +172,7 @@ export function shuffleExamVariant(
 export function generateBalancedExamFromBank(params: {
   bankItems: QuestionBankItem[];
   title: string;
-  grade: 10 | 11 | 12 | 'all';
+  grade: ExamGrade | 'all';
   topicFilter: string;
   quotas: {
     part1Count: number;
@@ -186,7 +186,7 @@ export function generateBalancedExamFromBank(params: {
   const { bankItems, title, grade, topicFilter, quotas, durationMinutes, teacherMeta } = params;
 
   const pool = bankItems.filter((item) => {
-    if (grade !== 'all' && Number(item.grade) !== grade) return false;
+    if (grade !== 'all' && normalizeExamGrade(item.grade) !== grade) return false;
     if (topicFilter !== 'all' && (item.topic || 'Chưa phân loại') !== topicFilter) return false;
     return true;
   });

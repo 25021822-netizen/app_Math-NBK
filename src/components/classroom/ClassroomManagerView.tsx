@@ -19,6 +19,7 @@ import {
   sortAdminBroadcasts,
   getBroadcastAudienceLabel,
   isPracticeWrongBankSubmission,
+  formatExamGradeLabel,
 } from '../../types/math';
 import {
   dbFetchClassMessages,
@@ -861,6 +862,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
       if (!normalizedQuery) return true;
       return (
         ex.title.toLowerCase().includes(normalizedQuery) ||
+        formatExamGradeLabel(ex.grade, 'full').toLowerCase().includes(normalizedQuery) ||
         `khối ${ex.grade}`.includes(normalizedQuery) ||
         String(ex.grade).includes(normalizedQuery) ||
         (ex.variantCode || '').toLowerCase().includes(normalizedQuery)
@@ -961,7 +963,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                         {ex.title}
                       </span>
                       <span className="text-[10px] text-slate-500 block truncate">
-                        Khối {ex.grade} · {ex.questions.length} câu · {ex.durationMinutes} phút
+                        {formatExamGradeLabel(ex.grade, 'full')} · {ex.questions.length} câu · {ex.durationMinutes} phút
                         {ex.distributionType === 'repository' ? ' · Kho đề' : ' · Đã giao lớp'}
                       </span>
                     </div>
@@ -4139,7 +4141,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                                                     {attachedExam.title}
                                                   </span>
                                                   <div className="flex items-center gap-1.5 text-[11px] text-violet-700/80 flex-wrap tabular-nums">
-                                                    <span>Khối {attachedExam.grade}</span>
+                                                    <span>{formatExamGradeLabel(attachedExam.grade, 'full')}</span>
                                                     <span aria-hidden="true">·</span>
                                                     <span>{attachedExam.questions.length} câu</span>
                                                     <span aria-hidden="true">·</span>
@@ -6564,7 +6566,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                                     {attachedExam.title}
                                   </span>
                                   <div className="text-[11px] text-violet-800/80 flex items-center gap-1.5 flex-wrap tabular-nums">
-                                    <span>Khối {attachedExam.grade}</span>
+                                    <span>{formatExamGradeLabel(attachedExam.grade, 'full')}</span>
                                     <span aria-hidden="true">·</span>
                                     <span>{attachedExam.questions.length} câu hỏi</span>
                                     <span aria-hidden="true">·</span>

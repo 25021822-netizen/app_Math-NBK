@@ -181,9 +181,34 @@ export type Question =
   | QuestionPart2TrueFalse 
   | QuestionPart3ShortAnswer;
 
+export type ExamGrade = 10 | 11 | 12 | 'tong_hop';
+
+export function normalizeExamGrade(grade: unknown): ExamGrade {
+  const raw = String(grade ?? '').trim().toLowerCase();
+  if (raw === 'tong_hop' || raw === 'tonghop' || raw === 'combined' || raw === '0' || raw === 'tổng hợp') {
+    return 'tong_hop';
+  }
+  const num = Number(grade);
+  if (num === 10) return 10;
+  if (num === 11) return 11;
+  return 12;
+}
+
+export function parseExamGradeInput(value: string | number): ExamGrade {
+  return normalizeExamGrade(value);
+}
+
+export function formatExamGradeLabel(grade: unknown, variant: 'short' | 'full' = 'short'): string {
+  const normalized = normalizeExamGrade(grade);
+  if (normalized === 'tong_hop') {
+    return variant === 'full' ? 'Kho đề tổng hợp' : 'Tổng hợp';
+  }
+  return variant === 'full' ? `Lớp ${normalized}` : `Khối ${normalized}`;
+}
+
 export interface QuestionBankItem {
   id: string;
-  grade: 10 | 11 | 12;
+  grade: ExamGrade;
   subject?: string;
   topic: string;
   difficulty: QuestionDifficulty;
@@ -201,7 +226,7 @@ export type ExamQuestionDisplayMode = 'all' | 'one_by_one';
 export interface Exam {
   id: string;
   title: string;
-  grade: 10 | 11 | 12;
+  grade: ExamGrade;
   year: number;
   durationMinutes: number;
   totalPoints: number;

@@ -63,7 +63,7 @@ export const ExamQuestionSchema = z.discriminatedUnion('part', [
 
 export const ExamMetadataSchema = z.object({
   title: z.string().min(3, 'Tên đề thi phải từ 3 ký tự trở lên'),
-  grade: z.union([z.literal(10), z.literal(11), z.literal(12)]),
+  grade: z.union([z.literal(10), z.literal(11), z.literal(12), z.literal('tong_hop')]),
   year: z.number().int().min(2024).max(2030).default(2025),
   durationMinutes: z.number().int().positive().default(90),
   totalPoints: z.number().positive().default(10),

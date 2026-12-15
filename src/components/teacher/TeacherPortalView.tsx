@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import {
   Exam,
+  ExamGrade,
   Question,
   ExamPartType,
   Classroom,
@@ -12,6 +13,9 @@ import {
   QuestionDifficulty,
   InteractiveEmbedConfig,
   sortExamsByTitle,
+  normalizeExamGrade,
+  parseExamGradeInput,
+  formatExamGradeLabel,
 } from '../../types/math';
 import { MathView, validateLatexSyntax } from '../MathView';
 import { LatexSymbolToolbar, LatexLivePreview } from './LatexFieldTools';
@@ -76,6 +80,7 @@ import {
   questionHasFigureHint,
   readImageFileToOptimizedDataUrl,
 } from './QuestionImagePasteZone';
+import { AiParsedQuestionCard } from './AiParsedQuestionCard';
 
 interface TeacherPortalViewProps {
   onPublishExam?: (newExam: Exam) => Promise<boolean> | void;
@@ -104,6 +109,7 @@ interface TeacherPortalViewProps {
   questionBankItems?: QuestionBankItem[];
   onSaveQuestionBankItems?: (items: QuestionBankItem[]) => Promise<boolean> | void;
   onDeleteQuestionBankItem?: (itemId: string) => Promise<boolean> | void;
+  onClearQuestionBank?: () => Promise<boolean> | void;
 }
 
 export const TeacherPortalView: React.FC<TeacherPortalViewProps> = ({
@@ -122,6 +128,7 @@ export const TeacherPortalView: React.FC<TeacherPortalViewProps> = ({
   questionBankItems = [],
   onSaveQuestionBankItems,
   onDeleteQuestionBankItem,
+  onClearQuestionBank,
 }) => {
   // Chế độ: 'manual' | 'ai_pdf' | 'crop_studio' | 'manage_exams' | 'question_bank'
   const [creationMode, setCreationMode] = useState<'manual' | 'ai_pdf' | 'crop_studio' | 'manage_exams' | 'question_bank'>(
@@ -157,19 +164,20 @@ export const TeacherPortalView: React.FC<TeacherPortalViewProps> = ({
   const [assignQuestionDisplayMode, setAssignQuestionDisplayMode] = useState<ExamQuestionDisplayMode>('all');
   const [isSavingAssignment, setIsSavingAssignment] = useState<boolean>(false);
   const [syncingExamId, setSyncingExamId] = useState<string | null>(null);
-  const [collapsedRepoGrades, setCollapsedRepoGrades] = useState<Record<10 | 11 | 12, boolean>>({
+  const [collapsedRepoGrades, setCollapsedRepoGrades] = useState<Record<ExamGrade, boolean>>({
     10: true,
     11: true,
     12: true,
+    tong_hop: true,
   });
-  const [repoGradeFilter, setRepoGradeFilter] = useState<'all' | 10 | 11 | 12>('all');
+  const [repoGradeFilter, setRepoGradeFilter] = useState<'all' | ExamGrade>('all');
   const [repoStatusFilter, setRepoStatusFilter] = useState<'all' | 'assigned' | 'repository'>('all');
   const [repoSearchQuery, setRepoSearchQuery] = useState<string>('');
 
   // Modal & State Sửa Đề Thi & Chỉnh Đáp Án trong Kho Đề Thi
   const [examToEdit, setExamToEdit] = useState<Exam | null>(null);
   const [editTitle, setEditTitle] = useState<string>('');
-  const [editGrade, setEditGrade] = useState<10 | 11 | 12>(12);
+  const [editGrade, setEditGrade] = useState<ExamGrade>(12);
   const [editYear, setEditYear] = useState<number>(new Date().getFullYear());
   const [editDuration, setEditDuration] = useState<number>(90);
   const [editAllowViewAnswers, setEditAllowViewAnswers] = useState<boolean>(true);
@@ -185,7 +193,7 @@ export const TeacherPortalView: React.FC<TeacherPortalViewProps> = ({
 
   // ================= STATE DÀNH CHO TẠO ĐỀ THỦ CÔNG =================
   const [manualTitle, setManualTitle] = useState('');
-  const [manualGrade, setManualGrade] = useState<10 | 11 | 12>(12);
+  const [manualGrade, setManualGrade] = useState<ExamGrade>(12);
   const [manualYear, setManualYear] = useState<number>(new Date().getFullYear());
   const [manualDuration, setManualDuration] = useState<number>(90);
   const [manualCreatedBy, setManualCreatedBy] = useState(currentUserName || '');
@@ -302,12 +310,14 @@ export const TeacherPortalView: React.FC<TeacherPortalViewProps> = ({
   } | null>(null);
   const [isConvertingDocument, setIsConvertingDocument] = useState<boolean>(false);
   const [aiLatexText, setAiLatexText] = useState<string>('');
-  const [aiExamTitle, setAiExamTitle] = useState<string>('Đề Thi Khảo Sát Toán THPT Chuẩn Bộ GD&ĐT 2025');
-  const [aiGrade, setAiGrade] = useState<10 | 11 | 12>(12);
+  const [aiExamTitle, setAiExamTitle] = useState<string>('');
+  const [hasCustomAiTitle, setHasCustomAiTitle] = useState<boolean>(false);
+  const [aiGrade, setAiGrade] = useState<ExamGrade>(12);
   const [aiDuration, setAiDuration] = useState<number>(90);
   const [isAiScanning, setIsAiScanning] = useState<boolean>(false);
   const [aiScanError, setAiScanError] = useState<string | null>(null);
   const [aiParsedExam, setAiParsedExam] = useState<Exam | null>(null);
+  const [editingAiQuestionIds, setEditingAiQuestionIds] = useState<Record<string, boolean>>({});
   const [aiScanStatusText, setAiScanStatusText] = useState<string>('');
   const [aiScanSource, setAiScanSource] = useState<string | null>(null);
   const [isDraggingPdf, setIsDraggingPdf] = useState<boolean>(false);
@@ -381,7 +391,10 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
   // Xử lý nạp mã LaTeX mẫu
   const handleLoadSampleLatex = () => {
     setAiLatexText(SAMPLE_LATEX_BGD_EXAM);
-    setAiExamTitle('Đề Thi Thử Tốt Nghiệp THPT 2025 (Mã LaTeX Chuẩn BGD)');
+    if (!hasCustomAiTitle || !aiExamTitle.trim()) {
+      setAiExamTitle('Đề Thi Thử Tốt Nghiệp THPT 2025 (Mã LaTeX Chuẩn BGD)');
+      setHasCustomAiTitle(false);
+    }
     setAiParsedExam(null);
     setAiScanError(null);
   };
@@ -421,6 +434,10 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
         const text = await navigator.clipboard.readText();
         if (text && text.trim()) {
           setAiLatexText(text);
+          if (!hasCustomAiTitle) {
+            const meta = extractExamMetadataFromHeader(text);
+            if (meta.detectedTitle) setAiExamTitle(meta.detectedTitle);
+          }
           setAiParsedExam(null);
           setAiScanError(null);
           setPublishSuccessMessage(`Đã dán thành công ${text.length} ký tự mã LaTeX từ clipboard!`);
@@ -451,6 +468,10 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
     const text = e.clipboardData?.getData('text');
     if (text && text.trim()) {
       setAiLatexText(text);
+      if (!hasCustomAiTitle) {
+        const meta = extractExamMetadataFromHeader(text);
+        if (meta.detectedTitle) setAiExamTitle(meta.detectedTitle);
+      }
       setAiInputMethod('latex');
       setAiParsedExam(null);
       setAiScanError(null);
@@ -517,9 +538,13 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
         }
 
         const meta = extractExamMetadataFromHeader(textContent);
-        const cleanTitle = file.name.replace(/\.(tex|txt|latex|ltx)$/i, '').replace(/[-_]/g, ' ').trim();
-        const resolvedTitle = meta.detectedTitle || (cleanTitle ? `Đề Thi: ${cleanTitle}` : 'Đề Thi LaTeX');
-        const resolvedGrade = (meta.detectedGrade || aiGrade) as 10 | 11 | 12;
+        const cleanTitle = file.name.replace(/\.(tex|txt|latex|ltx)$/i, '').replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim();
+        const autoTitle = meta.detectedTitle || cleanTitle || 'Đề Thi LaTeX';
+        const resolvedTitle = hasCustomAiTitle && aiExamTitle.trim() ? aiExamTitle.trim() : autoTitle;
+        const resolvedGrade: ExamGrade =
+          aiGrade === 'tong_hop'
+            ? 'tong_hop'
+            : meta.detectedGrade || normalizeExamGrade(aiGrade);
         const resolvedDuration = Math.max(1, Number(meta.detectedDuration || aiDuration) || 90);
 
         setAiPdfFile(null);
@@ -527,8 +552,11 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
         setAiScanError(null);
         setAiInputMethod('latex');
         setCreationMode('ai_pdf');
-        setAiExamTitle(resolvedTitle);
-        if (meta.detectedGrade) setAiGrade(meta.detectedGrade);
+        if (!hasCustomAiTitle || !aiExamTitle.trim()) {
+          setAiExamTitle(resolvedTitle);
+        }
+        setEditingAiQuestionIds({});
+        if (meta.detectedGrade && aiGrade !== 'tong_hop') setAiGrade(meta.detectedGrade);
         if (meta.detectedDuration) setAiDuration(meta.detectedDuration);
 
         try {
@@ -538,7 +566,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
             setAiParsedExam({
               id: `exam_ai_${Date.now()}`,
               title: resolvedTitle || autoParsed.metadata?.title || 'Đề Thi LaTeX',
-              grade: (autoParsed.metadata?.grade || resolvedGrade) as 10 | 11 | 12,
+              grade: resolvedGrade,
               year: autoParsed.metadata?.year || new Date().getFullYear(),
               durationMinutes: autoParsed.metadata?.durationMinutes || resolvedDuration,
               totalPoints:
@@ -565,13 +593,13 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
             setAiScanSource('Bộ Giải Mã LaTeX Chuẩn Hóa');
             setShowLatexQuickPreview(true);
             setPublishSuccessMessage(
-              `Đã nạp tệp "${file.name}" và nhận diện ngay ${parsedQuestions.length} câu hỏi!`
+              `Đã nạp tệp "${file.name}" và nhận diện ngay ${parsedQuestions.length} câu hỏi! Thầy/Cô có thể chỉnh sửa trực tiếp từng câu bên dưới.`
             );
           } else {
             setAiParsedExam(null);
             setShowLatexQuickPreview(false);
             setPublishSuccessMessage(
-              `Đã nạp mã nguồn "${file.name}" (${textContent.length} ký tự). Hãy bấm "Chuẩn Hóa LaTeX" hoặc kiểm tra cấu trúc câu hỏi!`
+              `Đã nạp mã nguồn "${file.name}" (${textContent.length} ký tự). Hãy bấm "Chuẩn Hóa LaTeX" hoặc "Phân Tích & Bóc Tách Mã LaTeX"!`
             );
           }
         } catch {
@@ -663,7 +691,9 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
           pageImages,
         });
         setAiInputMethod('pdf');
-        setAiExamTitle(`Đề Thi: ${cleanTitle}`);
+        if (!hasCustomAiTitle || !aiExamTitle.trim()) {
+          setAiExamTitle(cleanTitle || 'Đề Thi Word');
+        }
         setCreationMode('crop_studio');
         setPublishSuccessMessage(
           `Đã nạp file Word "${file.name}" (${pageImages.length} trang) và chuyển sang Phòng Cắt Câu Đề Thi!`
@@ -698,7 +728,9 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
           fileType: isImage ? 'image' : 'pdf',
         });
         setAiInputMethod('pdf');
-        setAiExamTitle(`Đề Thi: ${cleanTitle}`);
+        if (!hasCustomAiTitle || !aiExamTitle.trim()) {
+          setAiExamTitle(cleanTitle || 'Đề Thi PDF');
+        }
         setCreationMode('crop_studio');
         setPublishSuccessMessage(`Đã nạp file "${file.name}" và chuyển sang Phòng Cắt Câu Đề Thi! Thầy/Cô có thể khoanh vùng câu hỏi hoặc dùng "AI Cắt Tự Động Toàn Đề".`);
         setTimeout(() => setPublishSuccessMessage(null), 5000);
@@ -713,7 +745,9 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
         fileType: isImage ? 'image' : 'pdf',
       });
       setAiInputMethod('pdf');
-      setAiExamTitle(`Đề Thi: ${cleanTitle}`);
+      if (!hasCustomAiTitle || !aiExamTitle.trim()) {
+        setAiExamTitle(cleanTitle || 'Đề Thi PDF');
+      }
       setCreationMode('crop_studio');
       setPublishSuccessMessage(`Đã nạp file dung lượng lớn "${file.name}" (${sizeStr}) và chuyển sang Phòng Cắt Câu Đề Thi!`);
       setTimeout(() => setPublishSuccessMessage(null), 5000);
@@ -744,7 +778,8 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
       const safeAiDuration = Math.max(1, Number(aiDuration) || 90);
       const hasStructuredLatexCommands =
         aiInputMethod === 'latex' &&
-        /\\begin\{(?:ex|bt|vd|cau|cauhoi|baitap|exercise|question|problem|quiz|tasks|listEX|enumerate|itemchoice)\}|\\choice|\\choiceTFt?|\\choicetf|\\shortans|\\dapso|\\loigiai|\\itemch|\\immini|\\(?:sub)?section\*?\{/i.test(aiLatexText);
+        (/\\begin\{(?:ex|bt|vd|cau|cauhoi|baitap|exercise|question|problem|quiz|tasks|listEX|enumerate|itemchoice|document)\}|\\choice|\\choiceTFt?|\\choicetf|\\shortans|\\dapso|\\loigiai|\\itemch|\\immini|\\(?:sub)?section\*?\{|\\cau(?![a-zA-Z])|\\(?:frac|dfrac|sqrt|int|sum|lim|mathbb|vec)\b/i.test(aiLatexText) ||
+          (/(?:Câu|Bài)\s*\d+/i.test(aiLatexText) && /\$/.test(aiLatexText)));
 
       // Bước 1a: Khi ở chế độ Mã LaTeX, ưu tiên bộ giải mã LaTeX chuẩn xác nếu mã có lệnh LaTeX hoặc đã bóc được bộ câu hỏi rõ ràng
       if (aiInputMethod === 'latex') {
@@ -816,15 +851,24 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
         throw new Error('Không thể nhận diện câu hỏi từ tệp đề thi hoặc mã LaTeX đã nhập. Vui lòng kiểm tra lại cấu trúc câu hỏi (Câu 1, \\begin{ex}, \\choice)!');
       }
 
-      const questions: Question[] = parsed.questions;
+      const questions: Question[] = parsed.questions.map((q: Question, idx: number) => ({
+        ...q,
+        id: q.id || `q_ai_${Date.now()}_${idx}`,
+        questionNumber: idx + 1,
+      }));
+      const effectiveExamGrade: ExamGrade =
+        aiGrade === 'tong_hop'
+          ? 'tong_hop'
+          : normalizeExamGrade(parsed.metadata?.grade || aiGrade);
+      const resolvedScannedTitle = aiExamTitle.trim() || parsed.metadata?.title || 'Đề Thi LaTeX';
 
       const createdExam: Exam = {
         id: `exam_ai_${Date.now()}`,
-        title: aiExamTitle.trim() || parsed.metadata?.title || 'Đề Thi Quét AI',
-        grade: (parsed.metadata?.grade || aiGrade) as 10 | 11 | 12,
+        title: resolvedScannedTitle,
+        grade: effectiveExamGrade,
         year: parsed.metadata?.year || new Date().getFullYear(),
         durationMinutes: parsed.metadata?.durationMinutes || safeAiDuration,
-        totalPoints: parsed.metadata?.totalPoints || Number(questions.reduce((sum, q) => sum + (q.points || 0), 0).toFixed(2)),
+        totalPoints: Number(questions.reduce((sum, q) => sum + (Number(q.points) || 0), 0).toFixed(2)),
         status: 'approved',
         createdBy: manualCreatedBy || currentUserName || 'Giáo viên',
         teacherId: currentUserId || undefined,
@@ -844,7 +888,11 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
         maxInfractions: aiMaxInfractions,
       };
 
+      if (!aiExamTitle.trim()) {
+        setAiExamTitle(resolvedScannedTitle);
+      }
       setAiParsedExam(createdExam);
+      setEditingAiQuestionIds({});
       setAiScanSource(scanSource || 'Đã Bóc Tách Thành Công');
       setAiScanStatusText('');
     } catch (err: any) {
@@ -876,11 +924,50 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
   // Lưu trực tiếp đề thi vừa quét vào Kho Đề Thi
   const handleDirectPublishAiExam = async () => {
     if (!aiParsedExam || isPublishingAiExam) return;
+    if (!aiParsedExam.questions || aiParsedExam.questions.length === 0) {
+      setAiScanError('Đề thi chưa có câu hỏi nào. Vui lòng thêm ít nhất 1 câu hỏi trước khi lưu!');
+      return;
+    }
 
+    setAiScanError(null);
     setIsPublishingAiExam(true);
     try {
+      const normalizedQuestions: Question[] = aiParsedExam.questions.map((q, idx): Question => {
+        const prompt = (q.prompt || '').trim() || `Câu ${idx + 1}`;
+        if (q.part === 'part_3_short_answer') {
+          return {
+            ...q,
+            questionNumber: idx + 1,
+            prompt,
+            correctAnswer: String(q.correctAnswer || '').trim().replace(/\s+/g, '') || '0',
+          };
+        }
+        return {
+          ...q,
+          questionNumber: idx + 1,
+          prompt,
+        };
+      });
+      const targetGrade = normalizeExamGrade(aiGrade || aiParsedExam.grade);
+      const safeDuration = Math.max(1, Number(aiDuration || aiParsedExam.durationMinutes) || 90);
+      const calculatedTotalPoints = Number(
+        normalizedQuestions.reduce((sum, q) => sum + (Number(q.points) || 0), 0).toFixed(2)
+      );
+
+      const resolvedPublishTitle = aiExamTitle.trim() || aiParsedExam.title?.trim() || '';
+      if (!resolvedPublishTitle) {
+        setAiScanError('Vui lòng nhập Tên Đề Thi trước khi lưu vào Kho Đề!');
+        setIsPublishingAiExam(false);
+        return;
+      }
+
       const publishedExam: Exam = {
         ...aiParsedExam,
+        title: resolvedPublishTitle,
+        grade: targetGrade,
+        durationMinutes: safeDuration,
+        totalPoints: calculatedTotalPoints,
+        questions: normalizedQuestions,
         teacherId: aiParsedExam.teacherId || currentUserId || undefined,
         createdById: aiParsedExam.createdById || currentUserId || undefined,
         createdByEmail: aiParsedExam.createdByEmail || currentUserEmail || undefined,
@@ -893,12 +980,19 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
         maxInfractions: aiMaxInfractions,
       };
 
+      const migrated = await persistExamImagesEverywhere(publishedExam);
       if (onPublishExam) {
-        await onPublishExam(publishedExam);
+        await onPublishExam(migrated.exam);
       }
 
+      setCollapsedRepoGrades((prev) => ({ ...prev, [targetGrade]: false }));
+      setRepoGradeFilter('all');
+      setAiParsedExam(null);
+      setEditingAiQuestionIds({});
+      setAiExamTitle('');
+      setHasCustomAiTitle(false);
       setPublishSuccessMessage(
-        `Đã lưu thành công đề thi "${publishedExam.title}" vào Kho Đề Thi (${publishedExam.questions.length} câu - ${publishedExam.totalPoints} điểm)! Hãy vào Kho Đề Thi để giao cho các nhóm lớp.`
+        `Đã lưu thành công đề thi "${migrated.exam.title}" vào ${formatExamGradeLabel(targetGrade, 'full')} (${migrated.exam.questions.length} câu - ${migrated.exam.totalPoints} điểm)!`
       );
       setTimeout(() => setPublishSuccessMessage(null), 5000);
       setCreationMode('manage_exams');
@@ -925,6 +1019,94 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
               }
             : q
         ),
+      };
+    });
+  };
+
+  // Chỉnh sửa trực tiếp nội dung 1 câu hỏi trong danh sách đã bóc tách từ LaTeX / AI
+  const handleUpdateAiQuestion = (updatedQ: Question) => {
+    setAiParsedExam((prev) => {
+      if (!prev) return prev;
+      const nextQuestions = prev.questions.map((q, idx) =>
+        q.id === updatedQ.id ? { ...updatedQ, questionNumber: idx + 1 } : { ...q, questionNumber: idx + 1 }
+      );
+      const nextTotal = Number(
+        nextQuestions.reduce((sum, q) => sum + (Number(q.points) || 0), 0).toFixed(2)
+      );
+      return {
+        ...prev,
+        questions: nextQuestions,
+        totalPoints: nextTotal,
+      };
+    });
+  };
+
+  // Bật / tắt chế độ chỉnh sửa trực tiếp trên từng thẻ câu hỏi LaTeX
+  const handleToggleAiQuestionEdit = (questionId: string) => {
+    setEditingAiQuestionIds((prev) => ({
+      ...prev,
+      [questionId]: !prev[questionId],
+    }));
+  };
+
+  // Thêm nhanh 1 câu hỏi mới trực tiếp vào danh sách câu hỏi LaTeX vừa bóc tách
+  const handleAddAiQuestion = (partType: ExamPartType) => {
+    setAiParsedExam((prev) => {
+      if (!prev) return prev;
+      const nextNum = prev.questions.length + 1;
+      const newId = `q_ai_add_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+      let newQuestion: Question;
+      if (partType === 'part_1_mcq') {
+        newQuestion = {
+          id: newId,
+          part: 'part_1_mcq',
+          questionNumber: nextNum,
+          prompt: 'Nhập nội dung câu hỏi trắc nghiệm (hỗ trợ $...$)...',
+          options: [
+            { key: 'A', text: 'Phương án A' },
+            { key: 'B', text: 'Phương án B' },
+            { key: 'C', text: 'Phương án C' },
+            { key: 'D', text: 'Phương án D' },
+          ],
+          correctAnswer: 'A',
+          explanation: '',
+          points: 0.25,
+        };
+      } else if (partType === 'part_2_true_false') {
+        newQuestion = {
+          id: newId,
+          part: 'part_2_true_false',
+          questionNumber: nextNum,
+          prompt: 'Cho giả thiết toán học (hỗ trợ $...$)...',
+          items: [
+            { id: `tf_a_${Date.now()}`, subKey: 'a', text: 'Mệnh đề a', isCorrect: true },
+            { id: `tf_b_${Date.now()}`, subKey: 'b', text: 'Mệnh đề b', isCorrect: false },
+            { id: `tf_c_${Date.now()}`, subKey: 'c', text: 'Mệnh đề c', isCorrect: true },
+            { id: `tf_d_${Date.now()}`, subKey: 'd', text: 'Mệnh đề d', isCorrect: false },
+          ],
+          explanation: '',
+          points: 1.0,
+        };
+      } else {
+        newQuestion = {
+          id: newId,
+          part: 'part_3_short_answer',
+          questionNumber: nextNum,
+          prompt: 'Nhập bài toán trả lời ngắn (hỗ trợ $...$)...',
+          correctAnswer: '0',
+          explanation: '',
+          points: 0.5,
+        };
+      }
+      const nextQuestions = [...prev.questions, newQuestion];
+      const nextTotal = Number(
+        nextQuestions.reduce((sum, q) => sum + (Number(q.points) || 0), 0).toFixed(2)
+      );
+      setEditingAiQuestionIds((edPrev) => ({ ...edPrev, [newId]: true }));
+      return {
+        ...prev,
+        questions: nextQuestions,
+        totalPoints: nextTotal,
       };
     });
   };
@@ -970,6 +1152,11 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
     // Đánh lại số thứ tự
     const renumbered = remaining.map((q, idx) => ({ ...q, questionNumber: idx + 1 }));
     const newTotal = Number(renumbered.reduce((s, q) => s + (q.points || 0), 0).toFixed(2));
+    setEditingAiQuestionIds((prev) => {
+      const next = { ...prev };
+      delete next[questionId];
+      return next;
+    });
     setAiParsedExam({
       ...aiParsedExam,
       questions: renumbered,
@@ -1642,7 +1829,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
             }`}
           >
             <FileUp size={15} />
-            <span>Tải File Đề (PDF/Word)</span>
+            <span>Tải Đề (PDF/Word/LaTeX)</span>
           </button>
           <button
             onClick={() => setCreationMode('crop_studio')}
@@ -1818,15 +2005,16 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
             {/* Hàng 2: Khối lớp, năm học, thời lượng, số lượt làm bài */}
             <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-xs">
               <div className="space-y-1">
-                <label className="font-bold text-slate-700">Khối Lớp</label>
+                <label className="font-bold text-slate-700">Kho Đề / Khối Lớp</label>
                 <select
                   value={manualGrade}
-                  onChange={(e) => setManualGrade(Number(e.target.value) as any)}
+                  onChange={(e) => setManualGrade(parseExamGradeInput(e.target.value))}
                   className="w-full h-10 px-3 rounded-xl border border-slate-300 font-semibold bg-white focus:border-blue-600 focus:outline-none"
                 >
-                  <option value={12}>Lớp 12</option>
-                  <option value={11}>Lớp 11</option>
                   <option value={10}>Lớp 10</option>
+                  <option value={11}>Lớp 11</option>
+                  <option value={12}>Lớp 12</option>
+                  <option value="tong_hop">Kho đề tổng hợp</option>
                 </select>
               </div>
 
@@ -2675,6 +2863,8 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                           setAiParsedExam(null);
                           setAiScanError(null);
                           setShowLatexQuickPreview(false);
+                          setAiExamTitle('');
+                          setHasCustomAiTitle(false);
                         }}
                         className="px-2.5 py-1 rounded-xl border border-slate-300 text-slate-600 hover:bg-slate-100 text-xs font-semibold"
                       >
@@ -2839,22 +3029,33 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                 <input
                   type="text"
                   value={aiExamTitle}
-                  onChange={(e) => setAiExamTitle(e.target.value)}
-                  placeholder="Nhập tên đề thi hiển thị..."
+                  onChange={(e) => {
+                    const nextTitle = e.target.value;
+                    setAiExamTitle(nextTitle);
+                    setHasCustomAiTitle(nextTitle.trim().length > 0);
+                    setAiParsedExam((prev) => (prev ? { ...prev, title: nextTitle } : prev));
+                    if (aiScanError) setAiScanError(null);
+                  }}
+                  placeholder="Nhập tên đề thi (để trống sẽ tự nhận diện từ tệp / mã LaTeX)..."
                   className="w-full h-10 px-3.5 rounded-xl border border-slate-300 font-semibold focus:border-blue-600 focus:outline-none"
                 />
               </div>
 
               <div className="md:col-span-3 space-y-1">
-                <label className="font-bold text-slate-700">Khối Lớp *</label>
+                <label className="font-bold text-slate-700">Kho Đề / Khối Lớp *</label>
                 <select
                   value={aiGrade}
-                  onChange={(e) => setAiGrade(Number(e.target.value) as 10 | 11 | 12)}
+                  onChange={(e) => {
+                    const nextGrade = parseExamGradeInput(e.target.value);
+                    setAiGrade(nextGrade);
+                    setAiParsedExam((prev) => (prev ? { ...prev, grade: nextGrade } : prev));
+                  }}
                   className="w-full h-10 px-3 rounded-xl border border-slate-300 font-bold focus:border-blue-600 focus:outline-none bg-white cursor-pointer"
                 >
                   <option value={10}>Lớp 10 (Chương trình mới)</option>
                   <option value={11}>Lớp 11 (Chương trình mới)</option>
                   <option value={12}>Lớp 12 (Tốt Nghiệp THPT)</option>
+                  <option value="tong_hop">Kho đề tổng hợp</option>
                 </select>
               </div>
 
@@ -2874,10 +3075,14 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                       }
                       const num = Math.min(600, Math.max(0, parseInt(val, 10) || 0));
                       setAiDuration(num);
+                      if (num >= 1) {
+                        setAiParsedExam((prev) => (prev ? { ...prev, durationMinutes: num } : prev));
+                      }
                     }}
                     onBlur={() => {
                       if (!aiDuration || aiDuration < 1) {
                         setAiDuration(90);
+                        setAiParsedExam((prev) => (prev ? { ...prev, durationMinutes: 90 } : prev));
                       }
                     }}
                     placeholder="VD: 45, 90..."
@@ -3009,12 +3214,24 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                       {aiScanSource || 'Đã Bóc Tách Thành Công'}
                     </span>
                     <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-white text-emerald-800 border border-emerald-200">
-                      Khối {aiParsedExam.grade} · {aiParsedExam.durationMinutes} phút
+                      {formatExamGradeLabel(aiParsedExam.grade, 'full')} · {aiParsedExam.durationMinutes} phút
                     </span>
                   </div>
-                  <h4 className="font-black text-base sm:text-lg text-emerald-950">
-                    {aiParsedExam.title}
-                  </h4>
+                  <div className="flex items-center gap-2 max-w-xl">
+                    <input
+                      type="text"
+                      value={aiExamTitle}
+                      onChange={(e) => {
+                        const nextTitle = e.target.value;
+                        setAiExamTitle(nextTitle);
+                        setHasCustomAiTitle(nextTitle.trim().length > 0);
+                        setAiParsedExam((prev) => (prev ? { ...prev, title: nextTitle } : prev));
+                        if (aiScanError) setAiScanError(null);
+                      }}
+                      placeholder="Nhập tên đề thi..."
+                      className="w-full px-3 py-1.5 rounded-xl border border-emerald-300 bg-white/95 font-black text-sm sm:text-base text-emerald-950 focus:border-emerald-600 focus:outline-none shadow-2xs"
+                    />
+                  </div>
                   <div className="flex items-center gap-2 text-xs text-emerald-800 font-semibold flex-wrap">
                     <span>Tổng: <strong>{aiParsedExam.questions.length} câu</strong></span>
                     <span>·</span>
@@ -3039,7 +3256,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                     title="Chuyển sang trình tạo đề thủ công để thêm, sửa, xóa chi tiết từng câu"
                   >
                     <Edit2 size={14} />
-                    <span>Chỉnh Sửa Chi Tiết</span>
+                    <span>Chuyển Trình Soạn Đề</span>
                     <ArrowRight size={14} />
                   </button>
 
@@ -3075,9 +3292,11 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                       <Layers size={15} />
                     </div>
                     <div>
-                      <span className="font-extrabold text-blue-950 block">Chỉ lưu vào Kho Đề Thi</span>
+                      <span className="font-extrabold text-blue-950 block">
+                        Lưu vào: {formatExamGradeLabel(aiParsedExam.grade, 'full')}
+                      </span>
                       <span className="text-[11px] text-slate-600">
-                        Sau khi lưu, vào Kho Đề Thi → bấm Giao Cho Lớp để giao cho các nhóm lớp.
+                        Sau khi lưu, vào Kho Đề Thi → bấm Giao lớp để giao cho các nhóm lớp.
                       </span>
                     </div>
                   </div>
@@ -3162,12 +3381,12 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                 </div>
               </div>
 
-              {/* Danh sách các câu hỏi xem trước */}
+              {/* Danh sách các câu hỏi xem trước & chỉnh sửa trực tiếp */}
               <div className="space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-slate-100">
                   <div className="flex flex-wrap items-center gap-2">
                     <h4 className="font-extrabold text-sm text-slate-800">
-                      Xem Trước Danh Sách Câu Hỏi Đã Quét ({aiParsedExam.questions.length} câu)
+                      Danh Sách Câu Hỏi Đã Bóc Tách ({aiParsedExam.questions.length} câu)
                     </h4>
                     {(() => {
                       const attachedCount = aiParsedExam.questions.filter((q) => Boolean(q.pdfAttachmentUrl || q.imageAttachment)).length;
@@ -3188,170 +3407,79 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                       );
                     })()}
                   </div>
-                  <span className="text-[11px] text-slate-500">
-                    Bấm vào câu hỏi rồi nhấn <strong className="text-slate-700">Ctrl + V</strong> hoặc chọn tệp để dán ảnh minh họa
-                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const anyEditing = aiParsedExam.questions.some((q) => editingAiQuestionIds[q.id]);
+                        const nextMap: Record<string, boolean> = {};
+                        if (!anyEditing) {
+                          aiParsedExam.questions.forEach((q) => {
+                            nextMap[q.id] = true;
+                          });
+                        }
+                        setEditingAiQuestionIds(nextMap);
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Edit2 size={12} />
+                      <span>
+                        {aiParsedExam.questions.some((q) => editingAiQuestionIds[q.id])
+                          ? 'Thu gọn chỉnh sửa tất cả'
+                          : 'Mở sửa trực tiếp tất cả'}
+                      </span>
+                    </button>
+                    <span className="text-[11px] text-slate-500">
+                      Bấm <strong className="text-slate-700">Sửa trực tiếp</strong> trên từng câu hoặc nhấn <strong className="text-slate-700">Ctrl + V</strong> để dán ảnh
+                    </span>
+                  </div>
                 </div>
 
                 <div className="space-y-4">
                   {aiParsedExam.questions.map((question, index) => (
-                    <div
+                    <AiParsedQuestionCard
                       key={question.id}
-                      tabIndex={-1}
-                      onPaste={(e) =>
-                        handleCardImagePaste(e, (url) => handleUpdateAiQuestionImage(question.id, url))
-                      }
-                      className="p-5 rounded-2xl border border-slate-200 bg-slate-50/50 hover:bg-white hover:border-blue-300 transition-all space-y-3 shadow-2xs outline-none focus:ring-2 focus:ring-blue-500/30"
-                    >
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="px-2.5 py-0.5 rounded-lg text-xs font-black bg-blue-100 text-blue-800">
-                            Câu {question.questionNumber}
-                          </span>
-                          <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-slate-200 text-slate-700 uppercase">
-                            {question.part === 'part_1_mcq'
-                              ? 'Phần I: 4 Lựa chọn'
-                              : question.part === 'part_2_true_false'
-                              ? 'Phần II: Đúng / Sai'
-                              : 'Phần III: Trả lời ngắn'}
-                          </span>
-                          <span className="text-[11px] font-bold text-blue-600">
-                            +{question.points} điểm
-                          </span>
-                        </div>
-
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteAiQuestion(question.id)}
-                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
-                          title="Xóa câu hỏi này khỏi đề thi"
-                        >
-                          <Trash2 size={15} />
-                        </button>
-                      </div>
-
-                      {/* Lời dẫn câu hỏi */}
-                      <div className="text-xs text-slate-900 leading-relaxed font-medium">
-                        <MathView latex={question.prompt} block={false} />
-                      </div>
-
-                      {/* Dán / Tải ảnh minh họa trực tiếp vào câu hỏi sau khi tạo xong từ LaTeX */}
-                      <QuestionImagePasteZone
-                        questionNumber={question.questionNumber || index + 1}
-                        imageUrl={question.pdfAttachmentUrl || question.imageAttachment}
-                        hasFigurePlaceholder={questionHasFigureHint(question.prompt, question.explanation)}
-                        onChangeImage={(nextUrl) => handleUpdateAiQuestionImage(question.id, nextUrl)}
-                      />
-
-                      {/* Khối đáp án cắt cả khối */}
-                      {question.optionsAttachmentUrl && (
-                        <div className="p-2 bg-teal-50 rounded-2xl border border-teal-200 inline-block max-w-full">
-                          <ExamImage
-                            src={question.optionsAttachmentUrl}
-                            alt={`Khối đáp án câu ${question.questionNumber}`}
-                            className="max-h-48 max-w-full w-auto rounded-xl object-contain bg-white"
-                          />
-                        </div>
-                      )}
-
-                      {/* PHẦN 1: 4 LỰA CHỌN */}
-                      {question.part === 'part_1_mcq' && (
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 text-xs">
-                          {question.options.map((opt) => {
-                            const isCorrect = opt.key === question.correctAnswer;
-                            return (
-                              <div
-                                key={opt.key}
-                                className={`p-2.5 rounded-xl border flex flex-col gap-1.5 text-xs transition-colors ${
-                                  isCorrect
-                                    ? 'bg-emerald-50 border-emerald-300 text-emerald-950 font-bold'
-                                    : 'bg-white border-slate-200 text-slate-700'
-                                }`}
-                              >
-                                <div className="flex items-center gap-2">
-                                  <span
-                                    className={`w-6 h-6 rounded-lg flex items-center justify-center font-black text-xs shrink-0 ${
-                                      isCorrect ? 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-700'
-                                    }`}
-                                  >
-                                    {opt.key}
-                                  </span>
-                                  <div className="flex-1 min-w-0">
-                                    <MathView latex={opt.text} block={false} />
-                                  </div>
-                                  {isCorrect && (
-                                    <span className="text-[10px] bg-emerald-600 text-white px-1.5 py-0.2 rounded-md font-bold uppercase shrink-0">
-                                      Đáp án đúng
-                                    </span>
-                                  )}
-                                </div>
-                                {opt.imageUrl && (
-                                  <div className="rounded border border-slate-200 bg-white p-1 mt-1">
-                                    <ExamImage src={opt.imageUrl} alt={`Đáp án ${opt.key}`} className="max-h-20 max-w-full w-auto object-contain mx-auto" />
-                                  </div>
-                                )}
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-
-                      {/* PHẦN 2: ĐÚNG / SAI 4 Ý */}
-                      {question.part === 'part_2_true_false' && (
-                        <div className="space-y-1.5 pt-1 text-xs">
-                          {question.items.map((item) => (
-                            <div
-                              key={item.id || item.subKey}
-                              className="p-2.5 rounded-xl border border-slate-200 bg-white flex flex-col gap-1.5"
-                            >
-                              <div className="flex items-center justify-between gap-3">
-                                <div className="flex items-center gap-2 min-w-0 flex-1">
-                                  <span className="font-extrabold text-blue-700 text-xs shrink-0 uppercase">
-                                    {item.subKey})
-                                  </span>
-                                  <div className="min-w-0 text-slate-800">
-                                    <MathView latex={item.text} block={false} />
-                                  </div>
-                                </div>
-                                <span
-                                  className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase shrink-0 ${
-                                    item.isCorrect
-                                      ? 'bg-emerald-100 text-emerald-800'
-                                      : 'bg-rose-100 text-rose-800'
-                                  }`}
-                                >
-                                  {item.isCorrect ? 'ĐÚNG' : 'SAI'}
-                                </span>
-                              </div>
-                              {item.imageUrl && (
-                                <div className="rounded border border-slate-200 bg-white p-1 mt-1">
-                                  <ExamImage src={item.imageUrl} alt={`Ý ${item.subKey}`} className="max-h-20 max-w-full w-auto object-contain mx-auto" />
-                                </div>
-                              )}
-                            </div>
-                          ))}
-                        </div>
-                      )}
-
-                      {/* PHẦN 3: TRẢ LỜI NGẮN */}
-                      {question.part === 'part_3_short_answer' && (
-                        <div className="p-3 rounded-xl bg-blue-50/70 border border-blue-200 text-xs flex items-center justify-between gap-2">
-                          <span className="text-slate-600 font-semibold">Đáp số chuẩn xác:</span>
-                          <span className="font-mono font-black text-sm bg-white px-3 py-1 rounded-lg border border-blue-200 text-blue-700 shadow-2xs">
-                            {question.correctAnswer}
-                          </span>
-                        </div>
-                      )}
-
-                      {/* Lời giải chi tiết nếu có */}
-                      {question.explanation && (
-                        <div className="p-3 rounded-xl bg-amber-50/60 border border-amber-200/80 text-[11px] text-amber-900 leading-relaxed">
-                          <strong>Lời giải chi tiết: </strong>
-                          <MathView latex={question.explanation} block={false} />
-                        </div>
-                      )}
-                    </div>
+                      question={question}
+                      index={index}
+                      isEditing={Boolean(editingAiQuestionIds[question.id])}
+                      onToggleEdit={handleToggleAiQuestionEdit}
+                      onChangeQuestion={handleUpdateAiQuestion}
+                      onUpdateImage={handleUpdateAiQuestionImage}
+                      onDeleteQuestion={handleDeleteAiQuestion}
+                      onCardPaste={handleCardImagePaste}
+                    />
                   ))}
+                </div>
+
+                {/* Thêm nhanh câu hỏi trực tiếp trong màn hình LaTeX */}
+                <div className="p-4 rounded-2xl border border-dashed border-slate-300 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-bold text-slate-700">Thêm câu hỏi trực tiếp vào đề:</span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleAddAiQuestion('part_1_mcq')}
+                      className="px-3 py-1.5 rounded-xl bg-white hover:bg-blue-50 text-blue-700 border border-blue-200 font-bold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Plus size={13} />
+                      <span>Phần I (4 chọn 1)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleAddAiQuestion('part_2_true_false')}
+                      className="px-3 py-1.5 rounded-xl bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-200 font-bold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Plus size={13} />
+                      <span>Phần II (Đúng/Sai)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleAddAiQuestion('part_3_short_answer')}
+                      className="px-3 py-1.5 rounded-xl bg-white hover:bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Plus size={13} />
+                      <span>Phần III (Trả lời ngắn)</span>
+                    </button>
+                  </div>
                 </div>
               </div>
 
@@ -4101,14 +4229,14 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
       )}
 
       {/* ========================================================================= */}
-      {/* MODE 3: QUẢN LÝ KHO ĐỀ THI ĐÃ XUẤT BẢN (TỔNG HỢP THEO KHỐI RÕ RÀNG)       */}
+      {/* MODE 3: QUẢN LÝ KHO ĐỀ THI ĐÃ XUẤT BẢN (4 KHO: LỚP 10, 11, 12 & TỔNG HỢP) */}
       {/* ========================================================================= */}
       {creationMode === 'manage_exams' && (() => {
         const gradeGroups = (
           [
             {
               grade: 10 as const,
-              title: 'Khối 10',
+              title: 'Kho Lớp 10',
               shortCode: '10',
               subtitle: 'Chương trình mới GDPT 2018',
               cardSurfaceClass: 'bg-gradient-to-br from-emerald-50 to-teal-50/70 border-emerald-200 hover:border-emerald-400',
@@ -4118,11 +4246,11 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
               sectionBorderClass: 'border-emerald-200',
               sectionHeaderClass: 'bg-emerald-50/85 hover:bg-emerald-100/75 border-emerald-200/80',
               sectionCountClass: 'text-emerald-700',
-              rawExams: sortExamsByTitle(examsList.filter((ex) => Number(ex.grade) === 10)),
+              rawExams: sortExamsByTitle(examsList.filter((ex) => normalizeExamGrade(ex.grade) === 10)),
             },
             {
               grade: 11 as const,
-              title: 'Khối 11',
+              title: 'Kho Lớp 11',
               shortCode: '11',
               subtitle: 'Chương trình mới GDPT 2018',
               cardSurfaceClass: 'bg-gradient-to-br from-amber-50 to-orange-50/70 border-amber-200 hover:border-amber-400',
@@ -4132,11 +4260,11 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
               sectionBorderClass: 'border-amber-200',
               sectionHeaderClass: 'bg-amber-50/85 hover:bg-amber-100/75 border-amber-200/80',
               sectionCountClass: 'text-amber-700',
-              rawExams: sortExamsByTitle(examsList.filter((ex) => Number(ex.grade) === 11)),
+              rawExams: sortExamsByTitle(examsList.filter((ex) => normalizeExamGrade(ex.grade) === 11)),
             },
             {
               grade: 12 as const,
-              title: 'Khối 12',
+              title: 'Kho Lớp 12',
               shortCode: '12',
               subtitle: 'Ôn thi Tốt nghiệp THPT',
               cardSurfaceClass: 'bg-gradient-to-br from-blue-50 to-sky-50/70 border-blue-200 hover:border-blue-400',
@@ -4146,7 +4274,21 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
               sectionBorderClass: 'border-blue-200',
               sectionHeaderClass: 'bg-blue-50/85 hover:bg-blue-100/75 border-blue-200/80',
               sectionCountClass: 'text-blue-700',
-              rawExams: sortExamsByTitle(examsList.filter((ex) => Number(ex.grade) !== 10 && Number(ex.grade) !== 11)),
+              rawExams: sortExamsByTitle(examsList.filter((ex) => normalizeExamGrade(ex.grade) === 12)),
+            },
+            {
+              grade: 'tong_hop' as const,
+              title: 'Kho đề tổng hợp',
+              shortCode: 'TH',
+              subtitle: 'Đề tổng hợp, chuyên đề & thi thử',
+              cardSurfaceClass: 'bg-gradient-to-br from-violet-50 to-purple-50/70 border-violet-200 hover:border-violet-400',
+              activeCardClass: 'bg-gradient-to-br from-violet-50 to-purple-50 border-violet-600 ring-2 ring-violet-500/30',
+              badgeBgClass: 'bg-violet-600 text-white',
+              countTextClass: 'text-violet-700',
+              sectionBorderClass: 'border-violet-200',
+              sectionHeaderClass: 'bg-violet-50/85 hover:bg-violet-100/75 border-violet-200/80',
+              sectionCountClass: 'text-violet-700',
+              rawExams: sortExamsByTitle(examsList.filter((ex) => normalizeExamGrade(ex.grade) === 'tong_hop')),
             },
           ] as const
         );
@@ -4159,7 +4301,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
           if (repoStatusFilter === 'assigned' && !isExamAssigned(ex)) return false;
           if (repoStatusFilter === 'repository' && isExamAssigned(ex)) return false;
           if (normalizedQuery) {
-            const haystack = `${ex.title} ${ex.createdBy || ''} ${ex.year || ''}`.toLowerCase();
+            const haystack = `${ex.title} ${ex.createdBy || ''} ${ex.year || ''} ${formatExamGradeLabel(ex.grade, 'full')}`.toLowerCase();
             if (!haystack.includes(normalizedQuery)) return false;
           }
           return true;
@@ -4187,7 +4329,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                   </div>
                   <div>
                     <h3 className="font-extrabold text-base sm:text-lg text-slate-900">
-                      Tổng Hợp Kho Đề Thi Theo Khối
+                      Kho Đề Thi (4 Kho: Lớp 10, Lớp 11, Lớp 12 &amp; Tổng Hợp)
                     </h3>
                     <p className="text-xs text-slate-500 mt-0.5 tabular-nums flex flex-wrap items-center gap-x-2">
                       <span>Tổng <strong className="text-slate-800">{examsList.length}</strong> đề thi</span>
@@ -4216,8 +4358,8 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                 </button>
               </div>
 
-              {/* Thẻ tóm tắt & lọc nhanh theo từng khối (bấm thẻ chỉ lọc khối, không tự bung đề) */}
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              {/* Thẻ tóm tắt & lọc nhanh theo 4 kho đề (bấm thẻ chỉ lọc kho, không tự bung đề) */}
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
                 <button
                   type="button"
                   onClick={() => setRepoGradeFilter('all')}
@@ -4228,7 +4370,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-extrabold text-indigo-950">Tất cả khối</span>
+                    <span className="text-xs font-extrabold text-indigo-950">Tất cả 4 kho</span>
                     <span className="w-6 h-6 rounded-lg bg-indigo-600 text-white font-black text-[11px] flex items-center justify-center shrink-0">
                       All
                     </span>
@@ -4330,6 +4472,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                         10: nextCollapsed,
                         11: nextCollapsed,
                         12: nextCollapsed,
+                        tong_hop: nextCollapsed,
                       });
                     }}
                     className="h-9 px-3 rounded-xl border border-indigo-200 bg-indigo-50/70 hover:bg-indigo-100 text-indigo-700 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
@@ -4717,6 +4860,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
           currentUserEmail={currentUserEmail}
           onSaveQuestionBankItems={onSaveQuestionBankItems}
           onDeleteQuestionBankItem={onDeleteQuestionBankItem}
+          onClearQuestionBank={onClearQuestionBank}
           onPublishExamDirectly={onPublishExam}
           onGenerateExamToEditor={(generatedExam, warning) => {
             setEditingExamMeta(null);
@@ -5131,15 +5275,16 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                       />
                     </div>
                     <div className="md:col-span-2 space-y-1">
-                      <label className="font-bold text-slate-700">Khối Lớp</label>
+                      <label className="font-bold text-slate-700">Kho Đề / Khối</label>
                       <select
                         value={editGrade}
-                        onChange={(e) => setEditGrade(Number(e.target.value) as 10 | 11 | 12)}
+                        onChange={(e) => setEditGrade(parseExamGradeInput(e.target.value))}
                         className="w-full h-9 px-2.5 rounded-xl border border-slate-300 font-semibold bg-white focus:border-indigo-600 focus:outline-none"
                       >
-                        <option value={12}>Lớp 12</option>
-                        <option value={11}>Lớp 11</option>
                         <option value={10}>Lớp 10</option>
+                        <option value={11}>Lớp 11</option>
+                        <option value={12}>Lớp 12</option>
+                        <option value="tong_hop">Kho đề tổng hợp</option>
                       </select>
                     </div>
                     <div className="md:col-span-2 space-y-1">
@@ -5933,7 +6078,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
         itemType="exam"
         title="Xác Nhận Xóa Đề Thi Vĩnh Viễn"
         itemName={examToDelete?.title || ''}
-        itemSubtitle={`Khối ${examToDelete?.grade || 12} · ${examToDelete?.durationMinutes || 90} phút · ${examToDelete?.questions?.length || 0} câu hỏi`}
+        itemSubtitle={`${formatExamGradeLabel(examToDelete?.grade, 'full')} · ${examToDelete?.durationMinutes || 90} phút · ${examToDelete?.questions?.length || 0} câu hỏi`}
         isDeleting={isDeletingExam}
         onConfirm={handleConfirmDeleteExam}
         onCancel={() => setExamToDelete(null)}

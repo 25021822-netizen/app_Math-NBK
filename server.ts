@@ -863,10 +863,10 @@ app.post('/api/gemini/parse-pdf', async (req, res) => {
 
     const rawContent = latexText || wordText || extractedPdfText || pdfText || '';
     const isLatexPayload = Boolean(latexText && String(latexText).trim().length > 0);
-    // Nếu là mã LaTeX có cấu trúc chuẩn (\begin{ex}, \choice, \choiceTF, \shortans), giải mã chuẩn xác ngay trên server
+    // Nếu là mã LaTeX có cấu trúc chuẩn (\begin{ex}, \choice, \choiceTF, \shortans, \cau...), giải mã chuẩn xác ngay trên server
     if (
       isLatexPayload &&
-      /\\begin\{(?:ex|bt|vd|cau|cauhoi|baitap|exercise|question|problem|quiz|tasks|listEX|enumerate|itemchoice)\}|\\choice|\\choiceTFt?|\\choicetf|\\shortans|\\dapso|\\loigiai|\\itemch|\\immini|\\(?:sub)?section\*?\{/i.test(
+      /\\begin\{(?:ex|bt|vd|cau|cauhoi|baitap|exercise|question|problem|quiz|tasks|listEX|enumerate|itemchoice)\}|\\choice|\\choiceTFt?|\\choicetf|\\shortans|\\dapso|\\loigiai|\\itemch|\\immini|\\(?:sub)?section\*?\{|\\cau(?![a-zA-Z])/i.test(
         String(latexText)
       )
     ) {
@@ -919,7 +919,7 @@ Cấu trúc JSON đầu ra bắt buộc:
 {
   "metadata": {
     "title": "${examTitle || 'Đề Thi Toán THPT Chuẩn BGD'}",
-    "grade": ${grade},
+    "grade": ${JSON.stringify(grade)},
     "year": 2025,
     "durationMinutes": ${durationMinutes},
     "totalPoints": 10.0
@@ -4114,6 +4114,13 @@ app.post('/api/db/question-bank/delete', (req, res) => {
   serverDb.version = (serverDb.version || 1) + 1;
   saveDatabase(serverDb);
   res.json({ success: true, version: serverDb.version });
+});
+
+app.post('/api/db/question-bank/clear', (_req, res) => {
+  serverDb.questionBank = [];
+  serverDb.version = (serverDb.version || 1) + 1;
+  saveDatabase(serverDb);
+  res.json({ success: true, count: 0, version: serverDb.version });
 });
 
 // 11f. Đấu trường Live Quiz trong nhóm lớp

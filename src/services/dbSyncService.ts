@@ -3788,6 +3788,44 @@ export async function dbDeleteQuestionBankItem(itemId: string): Promise<boolean>
   return true;
 }
 
+export async function dbClearQuestionBank(knownItemIds: string[] = []): Promise<boolean> {
+  if (activeAccumulatorRef) {
+    activeAccumulatorRef.questionBank = [];
+    activeDispatchRef?.();
+  }
+
+  const serverPromise = fetch('/api/db/question-bank/clear', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+  }).catch(() => null);
+
+  const firestorePromise = (async () => {
+    try {
+      const idSet = new Set<string>(knownItemIds.filter(Boolean));
+      const snap = await getDocs(collection(db, 'question_bank')).catch(() => null);
+      if (snap) {
+        snap.forEach((d) => {
+          if (d.id) idSet.add(d.id);
+        });
+      }
+      const allIds = Array.from(idSet);
+      for (let i = 0; i < allIds.length; i += 450) {
+        const chunk = allIds.slice(i, i + 450);
+        const batch = writeBatch(db);
+        chunk.forEach((id) => batch.delete(doc(db, 'question_bank', id)));
+        await batch.commit().catch(async () => {
+          await Promise.allSettled(chunk.map((id) => deleteDoc(doc(db, 'question_bank', id))));
+        });
+      }
+    } catch (err) {
+      console.warn('Lỗi xóa toàn bộ question_bank Firestore:', err);
+    }
+  })();
+
+  await Promise.allSettled([serverPromise, firestorePromise]);
+  return true;
+}
+
 /**
  * Đấu trường Live Quiz trong nhóm lớp
  */

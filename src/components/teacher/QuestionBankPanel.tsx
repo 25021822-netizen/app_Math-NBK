@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Exam, QuestionBankItem, QuestionDifficulty } from '../../types/math';
+import { Exam, ExamGrade, QuestionBankItem, QuestionDifficulty, formatExamGradeLabel, normalizeExamGrade, parseExamGradeInput } from '../../types/math';
 import {
   DIFFICULTY_META,
   TOPIC_SUGGESTIONS,
@@ -9,6 +9,7 @@ import {
 import { MathView } from '../MathView';
 import { ExamImage } from '../common/ExamImage';
 import {
+  AlertTriangle,
   Database,
   Download,
   Filter,
@@ -28,6 +29,7 @@ interface QuestionBankPanelProps {
   currentUserEmail?: string;
   onSaveQuestionBankItems?: (items: QuestionBankItem[]) => Promise<boolean> | void;
   onDeleteQuestionBankItem?: (itemId: string) => Promise<boolean> | void;
+  onClearQuestionBank?: () => Promise<boolean> | void;
   onGenerateExamToEditor: (exam: Exam, warning?: string) => void;
   onPublishExamDirectly?: (exam: Exam) => Promise<boolean> | void;
 }
@@ -40,16 +42,19 @@ export const QuestionBankPanel: React.FC<QuestionBankPanelProps> = ({
   currentUserEmail,
   onSaveQuestionBankItems,
   onDeleteQuestionBankItem,
+  onClearQuestionBank,
   onGenerateExamToEditor,
   onPublishExamDirectly,
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
-  const [gradeFilter, setGradeFilter] = useState<'all' | 10 | 11 | 12>('all');
+  const [gradeFilter, setGradeFilter] = useState<'all' | ExamGrade>('all');
   const [topicFilter, setTopicFilter] = useState<string>('all');
   const [difficultyFilter, setDifficultyFilter] = useState<'all' | QuestionDifficulty>('all');
 
   const [selectedSourceExamId, setSelectedSourceExamId] = useState<string>('');
   const [isImporting, setIsImporting] = useState(false);
+  const [isClearingAll, setIsClearingAll] = useState(false);
+  const [showClearConfirmModal, setShowClearConfirmModal] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
   // Generator config
@@ -71,7 +76,7 @@ export const QuestionBankPanel: React.FC<QuestionBankPanelProps> = ({
   const filteredItems = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
     return questionBankItems.filter((item) => {
-      if (gradeFilter !== 'all' && Number(item.grade) !== gradeFilter) return false;
+      if (gradeFilter !== 'all' && normalizeExamGrade(item.grade) !== gradeFilter) return false;
       if (topicFilter !== 'all' && (item.topic || 'Chưa phân loại') !== topicFilter) return false;
       if (difficultyFilter !== 'all' && item.difficulty !== difficultyFilter) return false;
       if (q) {
@@ -143,6 +148,19 @@ export const QuestionBankPanel: React.FC<QuestionBankPanelProps> = ({
     }
   };
 
+  const handleConfirmClearAll = async () => {
+    if (!onClearQuestionBank || isClearingAll) return;
+    setIsClearingAll(true);
+    try {
+      await onClearQuestionBank();
+      setShowClearConfirmModal(false);
+      setStatusMessage('Đã xóa tất cả câu hỏi khỏi Ngân hàng câu hỏi.');
+      setTimeout(() => setStatusMessage(null), 4500);
+    } finally {
+      setIsClearingAll(false);
+    }
+  };
+
   return (
     <div className="space-y-6 animate-in fade-in duration-200">
       {/* Header & Quick Import from Exam */}
@@ -188,6 +206,17 @@ export const QuestionBankPanel: React.FC<QuestionBankPanelProps> = ({
               <Download size={14} />
               <span>{isImporting ? 'Đang nạp...' : 'Nạp câu từ đề'}</span>
             </button>
+            {onClearQuestionBank && questionBankItems.length > 0 && (
+              <button
+                type="button"
+                disabled={isClearingAll}
+                onClick={() => setShowClearConfirmModal(true)}
+                className="h-9 px-3.5 rounded-xl bg-rose-50 hover:bg-rose-100 disabled:opacity-50 text-rose-700 border border-rose-200 font-bold text-xs inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <Trash2 size={14} />
+                <span>{isClearingAll ? 'Đang xóa...' : `Xóa tất cả (${questionBankItems.length})`}</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -298,13 +327,14 @@ export const QuestionBankPanel: React.FC<QuestionBankPanelProps> = ({
           </div>
           <select
             value={gradeFilter}
-            onChange={(e) => setGradeFilter(e.target.value === 'all' ? 'all' : (Number(e.target.value) as 10 | 11 | 12))}
+            onChange={(e) => setGradeFilter(e.target.value === 'all' ? 'all' : parseExamGradeInput(e.target.value))}
             className="h-9 px-3 rounded-xl border border-slate-300 bg-white font-semibold"
           >
-            <option value="all">Tất cả khối lớp</option>
-            <option value={12}>Khối 12</option>
-            <option value={11}>Khối 11</option>
-            <option value={10}>Khối 10</option>
+            <option value="all">Tất cả kho đề</option>
+            <option value={10}>Kho Lớp 10</option>
+            <option value={11}>Kho Lớp 11</option>
+            <option value={12}>Kho Lớp 12</option>
+            <option value="tong_hop">Kho đề tổng hợp</option>
           </select>
           <select
             value={topicFilter}
@@ -362,7 +392,7 @@ export const QuestionBankPanel: React.FC<QuestionBankPanelProps> = ({
                       {q.part === 'part_1_mcq' ? 'Phần I' : q.part === 'part_2_true_false' ? 'Phần II' : 'Phần III'}
                     </span>
                     <span aria-hidden="true" className="text-slate-300">·</span>
-                    <span className="font-semibold text-blue-700">Khối {item.grade}</span>
+                    <span className="font-semibold text-blue-700">{formatExamGradeLabel(item.grade, 'full')}</span>
                     <span aria-hidden="true" className="text-slate-300">·</span>
                     <span className="font-semibold text-slate-600">{item.topic || 'Chưa phân loại'}</span>
                     <span aria-hidden="true" className="text-slate-300">·</span>
@@ -409,6 +439,45 @@ export const QuestionBankPanel: React.FC<QuestionBankPanelProps> = ({
               Đang hiển thị 60 / {filteredItems.length} câu hỏi. Dùng bộ lọc hoặc tìm kiếm để thu hẹp danh sách.
             </p>
           )}
+        </div>
+      )}
+
+      {showClearConfirmModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-150">
+          <div className="bg-white rounded-3xl border border-slate-200 shadow-2xl max-w-md w-full p-6 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-11 h-11 rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center shrink-0">
+                <AlertTriangle size={22} />
+              </div>
+              <div>
+                <h4 className="font-black text-base text-slate-900">
+                  Xóa tất cả câu hỏi trong Ngân hàng?
+                </h4>
+                <p className="text-xs text-slate-600 mt-1 leading-relaxed">
+                  Thao tác này sẽ xóa toàn bộ <strong>{questionBankItems.length} câu hỏi</strong> đang lưu trong Ngân hàng câu hỏi. Các đề thi gốc trong Kho Đề Thi vẫn được giữ nguyên.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={isClearingAll}
+                onClick={() => setShowClearConfirmModal(false)}
+                className="px-4 py-2 rounded-xl border border-slate-300 text-slate-700 hover:bg-slate-50 text-xs font-bold cursor-pointer"
+              >
+                Hủy bỏ
+              </button>
+              <button
+                type="button"
+                disabled={isClearingAll}
+                onClick={handleConfirmClearAll}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-xs cursor-pointer"
+              >
+                <Trash2 size={14} />
+                <span>{isClearingAll ? 'Đang xóa...' : 'Xác nhận xóa tất cả'}</span>
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

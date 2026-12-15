@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Question, Exam, ExamPartType, QuestionPart1MCQ, QuestionPart2TrueFalse, QuestionPart3ShortAnswer, Classroom, ScoreVisibilityMode, ExamQuestionDisplayMode } from '../../types/math';
+import { Question, Exam, ExamGrade, ExamPartType, QuestionPart1MCQ, QuestionPart2TrueFalse, QuestionPart3ShortAnswer, Classroom, ScoreVisibilityMode, ExamQuestionDisplayMode, parseExamGradeInput } from '../../types/math';
 import { MathView } from '../MathView';
 import { LatexLivePreview } from './LatexFieldTools';
 import { ExamImage } from '../common/ExamImage';
@@ -65,11 +65,11 @@ interface QuestionCropStudioViewProps {
   documentData?: CropDocumentData | null;
   initialQuestions?: Question[];
   initialTitle?: string;
-  initialGrade?: 10 | 11 | 12;
+  initialGrade?: ExamGrade;
   initialDuration?: number;
   classrooms?: Classroom[];
   onPublishExam: (exam: Exam) => Promise<boolean> | void;
-  onTransferToManualEditor: (questions: Question[], examMeta: { title: string; grade: 10 | 11 | 12; duration: number }) => void;
+  onTransferToManualEditor: (questions: Question[], examMeta: { title: string; grade: ExamGrade; duration: number }) => void;
   onBackToUpload: () => void;
   onUploadFile?: (file: File) => void;
   isUploadingDocument?: boolean;
@@ -98,7 +98,7 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
   const [examTitle, setExamTitle] = useState(
     initialTitle || (documentData ? `Đề Thi: ${documentData.fileName.replace(/\.[^/.]+$/, '').replace(/[-_]/g, ' ')}` : 'Đề Thi Cắt Câu Hỏi Chuẩn BGD 2025')
   );
-  const [examGrade, setExamGrade] = useState<10 | 11 | 12>(initialGrade);
+  const [examGrade, setExamGrade] = useState<ExamGrade>(initialGrade);
   const [examDuration, setExamDuration] = useState<number>(initialDuration);
   const [enableScreenMonitoring, setEnableScreenMonitoring] = useState<boolean>(true);
   const [maxInfractions, setMaxInfractions] = useState<number>(3);
@@ -873,7 +873,7 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
     try {
       const safeExamDuration = Math.max(1, Number(examDuration) || 90);
       let croppedQuestions: Question[] = [];
-      let detectedMeta: { title?: string; grade?: 10 | 11 | 12; durationMinutes?: number } = {};
+      let detectedMeta: { title?: string; grade?: ExamGrade; durationMinutes?: number } = {};
       let usedVisualMethodLabel = '';
       let noticeMsg = '';
       let visualErrMsg = '';
@@ -1569,15 +1569,16 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
           </div>
 
           <div className="sm:col-span-2 space-y-1">
-            <label className="font-bold text-slate-700">Khối Lớp *</label>
+            <label className="font-bold text-slate-700">Kho Đề / Khối *</label>
             <select
               value={examGrade}
-              onChange={(e) => setExamGrade(Number(e.target.value) as 10 | 11 | 12)}
+              onChange={(e) => setExamGrade(parseExamGradeInput(e.target.value))}
               className="w-full h-9 px-3 rounded-xl border border-slate-300 font-bold focus:border-indigo-600 focus:outline-none bg-white cursor-pointer"
             >
               <option value={10}>Lớp 10</option>
               <option value={11}>Lớp 11</option>
               <option value={12}>Lớp 12</option>
+              <option value="tong_hop">Kho đề tổng hợp</option>
             </select>
           </div>
 
