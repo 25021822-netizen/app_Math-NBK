@@ -1859,8 +1859,10 @@ export default function App() {
 
   // Lưu 1 bài học (Thêm mới hoặc Sửa) đồng bộ ngay lên Firestore
   const handleSaveLesson = async (lesson: ClassroomLesson) => {
+    let previousSnapshot: ClassroomLesson[] = [];
     // Cập nhật giao diện tức thời (Optimistic UI update)
     setClassroomLessons((prev) => {
+      previousSnapshot = prev;
       const idx = prev.findIndex((l) => l.id === lesson.id);
       if (idx >= 0) {
         const copy = [...prev];
@@ -1910,6 +1912,7 @@ export default function App() {
         actionLabel: 'Xem bài học',
       });
     } catch (error: any) {
+      setClassroomLessons(previousSnapshot);
       console.error('[handleSaveLesson] LỖI ĐỒNG BỘ BÀI HỌC LÊN FIRESTORE HOẶC SERVER:', {
         lessonId: lesson.id,
         lessonTitle: lesson.title,

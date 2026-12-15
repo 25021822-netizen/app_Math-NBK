@@ -791,15 +791,29 @@ export function drawInkText(ctx: CanvasRenderingContext2D, item: InkTextItem) {
   ctx.restore();
 }
 
+function applySafeCrossOrigin(img: HTMLImageElement, src: string) {
+  if (!src || /^(data:|blob:)/i.test(src)) return;
+  try {
+    const resolved = new URL(src, typeof window !== 'undefined' ? window.location.href : 'http://localhost');
+    if (typeof window !== 'undefined' && resolved.origin !== window.location.origin) {
+      img.crossOrigin = 'anonymous';
+    }
+  } catch {
+    // ignore URL parse error
+  }
+}
+
 export function drawInkImage(
   ctx: CanvasRenderingContext2D,
   item: InkImageItem,
   imageCache: Map<string, HTMLImageElement>,
   onImageLoad?: () => void
 ) {
-  let img = imageCache.get(item.dataUrl) || imageCache.get(item.id);
-  if (!img || img.src !== item.dataUrl) {
+  let img = imageCache.get(item.id) || imageCache.get(item.dataUrl);
+  if (!img || (img.dataset.rawSrc !== item.dataUrl && img.src !== item.dataUrl)) {
     img = new Image();
+    img.dataset.rawSrc = item.dataUrl;
+    applySafeCrossOrigin(img, item.dataUrl);
     img.onload = () => {
       onImageLoad?.();
     };
@@ -1286,8 +1300,10 @@ export function drawPageBackgroundImage(
   if (!page.backgroundDataUrl) return;
   const cacheKey = `__bg_${page.id}`;
   let img = imageCache.get(cacheKey);
-  if (!img || img.src !== page.backgroundDataUrl) {
+  if (!img || (img.dataset.rawSrc !== page.backgroundDataUrl && img.src !== page.backgroundDataUrl)) {
     img = new Image();
+    img.dataset.rawSrc = page.backgroundDataUrl;
+    applySafeCrossOrigin(img, page.backgroundDataUrl);
     img.onload = () => {
       onImageLoad?.();
     };
@@ -1304,9 +1320,33 @@ export function drawPageBackgroundImage(
   }
 }
 
+function loadExportImage(src: string): Promise<HTMLImageElement | null> {
+  return new Promise((resolve) => {
+    if (!src) {
+      resolve(null);
+      return;
+    }
+    let settled = false;
+    const finish = (res: HTMLImageElement | null) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      resolve(res);
+    };
+    const timer = window.setTimeout(() => finish(null), 4500);
+    const img = new Image();
+    img.dataset.rawSrc = src;
+    applySafeCrossOrigin(img, src);
+    img.onload = () => finish(img);
+    img.onerror = () => finish(null);
+    img.src = src;
+  });
+}
+
 export async function renderPageToCanvas(
   page: NotePage,
-  scale: number = 1.5
+  scale: number = 1.5,
+  options?: { skipExternalImages?: boolean }
 ): Promise<HTMLCanvasElement> {
   const pageHeight = page.height || PAGE_HEIGHT;
   const canvas = document.createElement('canvas');
@@ -1325,33 +1365,26 @@ export async function renderPageToCanvas(
   );
 
   const imgCache = new Map<string, HTMLImageElement>();
+  const skipExt = Boolean(options?.skipExternalImages);
 
-  if (page.backgroundDataUrl) {
-    await new Promise<void>((resolve) => {
-      const bgImg = new Image();
-      bgImg.onload = () => {
-        ctx.drawImage(bgImg, 0, 0, PAGE_WIDTH, pageHeight);
-        resolve();
-      };
-      bgImg.onerror = () => resolve();
-      bgImg.src = page.backgroundDataUrl!;
-    });
+  if (page.backgroundDataUrl && (!skipExt || /^(data:|blob:)/i.test(page.backgroundDataUrl))) {
+    const bgImg = await loadExportImage(page.backgroundDataUrl);
+    if (bgImg && bgImg.naturalWidth > 0) {
+      ctx.drawImage(bgImg, 0, 0, PAGE_WIDTH, pageHeight);
+    }
   }
 
-  const imageElements = page.elements.filter((el): el is InkImageItem => el.kind === 'image');
+  const elements = Array.isArray(page.elements) ? page.elements : [];
+  const imageElements = elements.filter((el): el is InkImageItem => el.kind === 'image');
   await Promise.all(
-    imageElements.map(
-      (imgEl) =>
-        new Promise<void>((resolve) => {
-          const img = new Image();
-          img.onload = () => {
-            imgCache.set(imgEl.id, img);
-            resolve();
-          };
-          img.onerror = () => resolve();
-          img.src = imgEl.dataUrl;
-        })
-    )
+    imageElements.map(async (imgEl) => {
+      if (!imgEl.dataUrl) return;
+      if (skipExt && !/^(data:|blob:)/i.test(imgEl.dataUrl)) return;
+      const loaded = await loadExportImage(imgEl.dataUrl);
+      if (loaded && loaded.naturalWidth > 0) {
+        imgCache.set(imgEl.id, loaded);
+      }
+    })
   );
 
   if (!page.backgroundDataUrl && page.pageTitle && page.pageTitle.trim()) {
@@ -1365,12 +1398,12 @@ export async function renderPageToCanvas(
   }
 
   // Render images first, then shapes/strokes/text in natural order
-  for (const el of page.elements) {
+  for (const el of elements) {
     if (el.kind === 'image') {
       drawInkImage(ctx, el, imgCache);
     }
   }
-  for (const el of page.elements) {
+  for (const el of elements) {
     if (el.kind !== 'image') {
       drawElement(ctx, el, imgCache);
     }

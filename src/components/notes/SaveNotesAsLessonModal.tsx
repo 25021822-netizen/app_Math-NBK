@@ -33,7 +33,7 @@ import {
   isFirebaseStorageConfigured,
   uploadLessonPdfToFirebaseStorage,
 } from '../../services/cloudStorageService';
-import { dbUploadPdfFile } from '../../services/dbSyncService';
+import { dbUploadPdfBlob } from '../../services/dbSyncService';
 
 interface SaveNotesAsLessonModalProps {
   isOpen: boolean;
@@ -60,18 +60,6 @@ type SaveStage =
   | 'uploading_server'
   | 'saving_lesson'
   | 'done';
-
-function blobToDataUrl(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') resolve(reader.result);
-      else reject(new Error('Không thể đọc dữ liệu tệp PDF.'));
-    };
-    reader.onerror = () => reject(new Error('Lỗi khi đọc dữ liệu tệp PDF.'));
-    reader.readAsDataURL(blob);
-  });
-}
 
 export const SaveNotesAsLessonModal: React.FC<SaveNotesAsLessonModalProps> = ({
   isOpen,
@@ -107,9 +95,7 @@ export const SaveNotesAsLessonModal: React.FC<SaveNotesAsLessonModalProps> = ({
   const [selectedExamId, setSelectedExamId] = useState<string>('');
   const [examSearch, setExamSearch] = useState<string>('');
 
-  const [storageDestination, setStorageDestination] = useState<StorageDestination>(
-    storageAvailable ? 'firebase_storage' : 'server'
-  );
+  const [storageDestination, setStorageDestination] = useState<StorageDestination>('server');
   const [shareWithStudents, setShareWithStudents] = useState<boolean>(true);
   const [driveToken, setDriveToken] = useState<string | null>(() => getGoogleDriveAccessToken());
   const [driveAccount, setDriveAccount] = useState<GoogleDriveAccountInfo | null>(() =>
@@ -130,6 +116,7 @@ export const SaveNotesAsLessonModal: React.FC<SaveNotesAsLessonModalProps> = ({
     fileUrl: string;
     examTitle?: string;
     destination: StorageDestination;
+    warningNote?: string;
   } | null>(null);
 
   useEffect(() => {
@@ -255,13 +242,36 @@ export const SaveNotesAsLessonModal: React.FC<SaveNotesAsLessonModalProps> = ({
     [exams, selectedExamId]
   );
 
+  useEffect(() => {
+    if (!isOpen) return;
+    if (managedClassrooms.length === 0) {
+      if (selectedClassId) setSelectedClassId('');
+      return;
+    }
+    if (!selectedClassId || !managedClassrooms.some((c) => c.id === selectedClassId)) {
+      const firstId = managedClassrooms[0].id;
+      setSelectedClassId(firstId);
+      const nextChapters = getChaptersForClass(firstId);
+      if (nextChapters.length > 0) {
+        setChapterSelection(nextChapters[0].name);
+        setCustomChapterInput('');
+      } else {
+        setChapterSelection('__new__');
+        setCustomChapterInput('Chữa đề & Luyện tập');
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, managedClassrooms, selectedClassId]);
+
   if (!isOpen) return null;
 
   const isBusy = stage !== 'idle' && stage !== 'done';
-  const safeBaseFileName = `${(lessonTitle || notebook.title || 'bai-chua')
+  const cleanedPdfStem = (lessonTitle || notebook.title || 'bai-chua')
     .trim()
     .replace(/[^a-zA-Z0-9\u00C0-\u1EF9_-]+/g, '_')
-    .slice(0, 72)}.pdf`;
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 72);
+  const safeBaseFileName = `${cleanedPdfStem || 'bai_hoc'}.pdf`;
 
   const handleGoogleSignIn = async () => {
     setErrorMsg(null);
@@ -316,15 +326,34 @@ export const SaveNotesAsLessonModal: React.FC<SaveNotesAsLessonModalProps> = ({
 
       let uploadedUrl = '';
       let driveViewLink: string | undefined;
+      let resolvedDestination: StorageDestination = activeDestination;
+      let warningNote: string | undefined;
 
       if (activeDestination === 'firebase_storage') {
         setStage('uploading_cloud');
-        const cloudRes = await uploadLessonPdfToFirebaseStorage(blob, {
-          classId: selectedClassId,
-          fileName: targetFileName,
-          onProgress: (pct) => setUploadProgress(pct),
-        });
-        uploadedUrl = cloudRes.downloadUrl;
+        try {
+          const cloudRes = await uploadLessonPdfToFirebaseStorage(blob, {
+            classId: selectedClassId,
+            fileName: targetFileName,
+            onProgress: (pct) => setUploadProgress(pct),
+          });
+          uploadedUrl = cloudRes.downloadUrl;
+        } catch (cloudErr: any) {
+          console.warn('[SaveNotesAsLessonModal] Firebase Storage không khả dụng, tự động chuyển sang Máy chủ web:', cloudErr);
+          setStage('uploading_server');
+          const serverUpload = await dbUploadPdfBlob(targetFileName, blob);
+          if (!serverUpload.success || !serverUpload.fileUrl) {
+            throw new Error(
+              cloudErr?.message ||
+                serverUpload.error ||
+                'Không thể tải tệp PDF lên kho lưu trữ. Vui lòng thử lại.'
+            );
+          }
+          uploadedUrl = serverUpload.fileUrl;
+          resolvedDestination = 'server';
+          warningNote =
+            'Firebase Storage chưa được kích hoạt nên hệ thống đã tự động lưu tệp PDF lên Máy chủ web.';
+        }
       } else if (activeDestination === 'drive') {
         const token = getGoogleDriveAccessToken() || driveToken;
         if (!token) {
@@ -342,15 +371,20 @@ export const SaveNotesAsLessonModal: React.FC<SaveNotesAsLessonModalProps> = ({
 
         if (shareWithStudents) {
           setStage('sharing_drive');
-          await shareDriveFileAnyoneReader(token, uploaded.id);
+          try {
+            await shareDriveFileAnyoneReader(token, uploaded.id);
+          } catch (shareErr: any) {
+            console.warn('[SaveNotesAsLessonModal] Không thể bật quyền chia sẻ công khai trên Drive:', shareErr);
+            warningNote =
+              'Tệp đã lưu vào Google Drive nhưng tài khoản của bạn hạn chế chia sẻ công khai — hãy cấp quyền xem trong Drive nếu học sinh không mở được.';
+          }
         }
 
         uploadedUrl = uploaded.webViewLink;
         driveViewLink = uploaded.webViewLink;
       } else {
         setStage('uploading_server');
-        const dataUrl = await blobToDataUrl(blob);
-        const serverUpload = await dbUploadPdfFile(targetFileName, dataUrl);
+        const serverUpload = await dbUploadPdfBlob(targetFileName, blob);
         if (!serverUpload.success || !serverUpload.fileUrl) {
           throw new Error(
             serverUpload.error || 'Không thể tải tệp PDF lên máy chủ lưu trữ. Vui lòng thử lại.'
@@ -373,13 +407,14 @@ export const SaveNotesAsLessonModal: React.FC<SaveNotesAsLessonModalProps> = ({
 
       const nowIso = new Date().toISOString();
       const cleanTitle = lessonTitle.trim();
+      const pagesCount = Array.isArray(notebook.pages) ? notebook.pages.length : 1;
       const cleanDesc =
         lessonDescription.trim() ||
         (selectedExam
-          ? `Bài viết chữa chi tiết (${notebook.pages.length} trang) kèm đề "${selectedExam.title}".`
-          : `Tài liệu viết bảng bài giảng (${notebook.pages.length} trang).`);
+          ? `Bài viết chữa chi tiết (${pagesCount} trang) kèm đề "${selectedExam.title}".`
+          : `Tài liệu viết bảng bài giảng (${pagesCount} trang).`);
 
-      const theorySummary = `Tài liệu bài giảng & bài chữa: "${cleanTitle}" (${notebook.pages.length} trang).`;
+      const theorySummary = `Tài liệu bài giảng & bài chữa: "${cleanTitle}" (${pagesCount} trang).`;
 
       const practiceSummary = selectedExam
         ? `Đề thi / bài tập đi kèm: "${selectedExam.title}" (${selectedExam.questions.length} câu hỏi · ${selectedExam.durationMinutes} phút). Học sinh chuyển sang tab Luyện tập để làm bài trực tiếp.`
@@ -430,12 +465,13 @@ export const SaveNotesAsLessonModal: React.FC<SaveNotesAsLessonModalProps> = ({
         chapter: cleanChapter,
         fileUrl: uploadedUrl,
         examTitle: selectedExam?.title,
-        destination: activeDestination,
+        destination: resolvedDestination,
+        warningNote,
       });
     } catch (err: any) {
       console.error('[SaveNotesAsLessonModal] Error saving lesson:', err);
       setErrorMsg(err?.message || 'Có lỗi xảy ra khi lưu bài học. Vui lòng thử lại.');
-      setOfferServerFallback(activeDestination === 'firebase_storage');
+      setOfferServerFallback(activeDestination === 'firebase_storage' || activeDestination === 'drive');
       setStage('idle');
     }
   };
@@ -522,6 +558,12 @@ export const SaveNotesAsLessonModal: React.FC<SaveNotesAsLessonModalProps> = ({
                 </p>
               </div>
             </div>
+
+            {savedResult.warningNote && (
+              <div className="rounded-xl bg-amber-50 border border-amber-200 px-3.5 py-2.5 text-xs text-amber-900 leading-relaxed">
+                {savedResult.warningNote}
+              </div>
+            )}
 
             {savedResult.fileUrl && (
               <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 flex items-center justify-between gap-3 text-xs">
@@ -784,20 +826,20 @@ export const SaveNotesAsLessonModal: React.FC<SaveNotesAsLessonModalProps> = ({
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                       <button
                         type="button"
-                        disabled={isBusy || !storageAvailable}
+                        disabled={isBusy}
                         onClick={() => {
-                          setStorageDestination('firebase_storage');
+                          setStorageDestination('server');
                           setOfferServerFallback(false);
                         }}
-                        className={`p-3 rounded-xl border text-left transition-all cursor-pointer disabled:opacity-45 ${
-                          storageDestination === 'firebase_storage'
+                        className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                          storageDestination === 'server'
                             ? 'bg-emerald-50/80 border-emerald-500 ring-1 ring-emerald-500/25'
                             : 'bg-white border-slate-200 hover:bg-slate-50'
                         }`}
                       >
                         <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
-                          <CloudUpload size={15} className="text-emerald-600 shrink-0" />
-                          <span>Kho chung của web</span>
+                          <HardDrive size={15} className="text-emerald-600 shrink-0" />
+                          <span>Máy chủ web</span>
                         </div>
                       </button>
 
@@ -822,20 +864,20 @@ export const SaveNotesAsLessonModal: React.FC<SaveNotesAsLessonModalProps> = ({
 
                       <button
                         type="button"
-                        disabled={isBusy}
+                        disabled={isBusy || !storageAvailable}
                         onClick={() => {
-                          setStorageDestination('server');
+                          setStorageDestination('firebase_storage');
                           setOfferServerFallback(false);
                         }}
-                        className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
-                          storageDestination === 'server'
-                            ? 'bg-slate-100 border-slate-700 ring-1 ring-slate-700/20'
+                        className={`p-3 rounded-xl border text-left transition-all cursor-pointer disabled:opacity-45 ${
+                          storageDestination === 'firebase_storage'
+                            ? 'bg-violet-50/80 border-violet-500 ring-1 ring-violet-500/25'
                             : 'bg-white border-slate-200 hover:bg-slate-50'
                         }`}
                       >
                         <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
-                          <HardDrive size={15} className="text-slate-700 shrink-0" />
-                          <span>Máy chủ web</span>
+                          <CloudUpload size={15} className="text-violet-600 shrink-0" />
+                          <span>Kho đám mây</span>
                         </div>
                       </button>
                     </div>

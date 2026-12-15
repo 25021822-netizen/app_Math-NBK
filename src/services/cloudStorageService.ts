@@ -54,8 +54,8 @@ export async function uploadLessonPdfToFirebaseStorage(
   }
 
   // Prevent Firebase's default 10-minute retry hang when Storage bucket is not yet enabled
-  storage.maxUploadRetryTime = 12000;
-  storage.maxOperationRetryTime = 12000;
+  storage.maxUploadRetryTime = 7000;
+  storage.maxOperationRetryTime = 7000;
 
   const safeClass = sanitizeSegment(options.classId, 'general', 40);
   const rawName = options.fileName.replace(/\.pdf$/i, '');
@@ -78,7 +78,7 @@ export async function uploadLessonPdfToFirebaseStorage(
 
     const stallWatcher = window.setInterval(() => {
       if (settled) return;
-      if (Date.now() - lastProgressAt > 15000) {
+      if (Date.now() - lastProgressAt > 8500) {
         settled = true;
         window.clearInterval(stallWatcher);
         try {
@@ -90,7 +90,7 @@ export async function uploadLessonPdfToFirebaseStorage(
           )
         );
       }
-    }, 2000);
+    }, 1500);
 
     task.on(
       'state_changed',

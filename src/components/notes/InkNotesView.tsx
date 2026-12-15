@@ -1818,12 +1818,16 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
     fileName: string;
     fileSize: string;
   }> => {
-    if (!activeNotebook) {
+    const targetNb = activeNotebookRef.current || activeNotebook;
+    if (!targetNb) {
       throw new Error('Không tìm thấy sổ ghi chú đang mở.');
     }
+    const pages = Array.isArray(targetNb.pages) && targetNb.pages.length > 0
+      ? targetNb.pages
+      : [createBlankPage()];
     const jspdfMod = await import('jspdf');
     const JsPdfCtor = jspdfMod.jsPDF || jspdfMod.default;
-    const firstPg = activeNotebook.pages[0];
+    const firstPg = pages[0];
     const firstH = firstPg?.height || PAGE_HEIGHT;
     const pdf = new JsPdfCtor({
       orientation: firstH > PAGE_WIDTH ? 'portrait' : 'landscape',
@@ -1831,16 +1835,35 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
       format: [PAGE_WIDTH, firstH],
       hotfixes: ['px_scaling'],
     });
-    for (let i = 0; i < activeNotebook.pages.length; i++) {
-      const pg = activeNotebook.pages[i];
-      const pgH = pg.height || PAGE_HEIGHT;
+    const renderScale = pages.length <= 5 ? 1.15 : pages.length <= 14 ? 0.95 : 0.8;
+    const jpegQuality = pages.length <= 5 ? 0.85 : pages.length <= 14 ? 0.78 : 0.72;
+
+    for (let i = 0; i < pages.length; i++) {
+      const pg = pages[i];
+      const pgH = pg?.height || PAGE_HEIGHT;
       if (i > 0) pdf.addPage([PAGE_WIDTH, pgH], pgH > PAGE_WIDTH ? 'portrait' : 'landscape');
-      const pageCanvas = await renderPageToCanvas(pg, 1.2);
-      const imgData = pageCanvas.toDataURL('image/jpeg', 0.88);
+      let pageCanvas = await renderPageToCanvas(pg, renderScale);
+      let imgData = '';
+      try {
+        imgData = pageCanvas.toDataURL('image/jpeg', jpegQuality);
+      } catch {
+        pageCanvas.width = 0;
+        pageCanvas.height = 0;
+        pageCanvas = await renderPageToCanvas(pg, renderScale, { skipExternalImages: true });
+        imgData = pageCanvas.toDataURL('image/jpeg', jpegQuality);
+      }
       pdf.addImage(imgData, 'JPEG', 0, 0, PAGE_WIDTH, pgH);
+      pageCanvas.width = 0;
+      pageCanvas.height = 0;
     }
-    const safeTitle = (activeNotebook.title || 'ghi-chu').replace(/[^a-zA-Z0-9\u00C0-\u1EF9_-]+/g, '_');
+    const rawTitle = (targetNb.title || 'ghi-chu')
+      .replace(/[^a-zA-Z0-9\u00C0-\u1EF9_-]+/g, '_')
+      .replace(/^_+|_+$/g, '');
+    const safeTitle = rawTitle || 'ghi-chu';
     const blob = pdf.output('blob') as Blob;
+    if (!blob || blob.size === 0) {
+      throw new Error('Tệp PDF tạo ra bị rỗng, vui lòng thử lại.');
+    }
     const sizeMb = blob.size / (1024 * 1024);
     const fileSize = sizeMb >= 0.1 ? `${sizeMb.toFixed(2)} MB` : `${Math.max(1, Math.round(blob.size / 1024))} KB`;
     return {

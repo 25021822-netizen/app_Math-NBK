@@ -4340,6 +4340,59 @@ app.post('/api/upload/file', (req, res) => {
   }
 });
 
+// 13b. Tải lên file nhị phân trực tiếp (không cần mã hóa base64 +33% dung lượng)
+app.post(
+  '/api/upload/file-binary',
+  express.raw({ type: ['application/pdf', 'application/octet-stream'], limit: '100mb' }),
+  (req, res) => {
+    try {
+      const rawHeaderName = String(req.headers['x-file-name'] || 'tai_lieu.pdf');
+      let fileName = 'tai_lieu.pdf';
+      try {
+        fileName = decodeURIComponent(rawHeaderName);
+      } catch {
+        fileName = rawHeaderName;
+      }
+      const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.from(req.body || '');
+      if (buffer.length === 0) {
+        return res.status(400).json({ success: false, error: 'Dữ liệu file tải lên rỗng!' });
+      }
+
+      if (!fs.existsSync(UPLOADS_DIR)) {
+        fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+      }
+
+      const ext = path.extname(fileName) || '.pdf';
+      const baseName = path
+        .basename(fileName, ext)
+        .replace(/[^a-zA-Z0-9_\-\u00C0-\u024F\u1E00-\u1EFF]/g, '_')
+        .replace(/^_+|_+$/g, '');
+      const safeBaseName = baseName.substring(0, 50) || 'document';
+      const uniqueFileName = `${Date.now()}-${crypto.randomBytes(4).toString('hex')}-${safeBaseName}${ext}`;
+      const resolvedUploadsDir = path.resolve(UPLOADS_DIR);
+      const targetPath = path.resolve(UPLOADS_DIR, uniqueFileName);
+      if (!targetPath.startsWith(resolvedUploadsDir + path.sep)) {
+        return res.status(400).json({ success: false, error: 'Đường dẫn tệp không hợp lệ!' });
+      }
+
+      fs.writeFileSync(targetPath, buffer);
+      const sizeInMB = (buffer.length / (1024 * 1024)).toFixed(2);
+      const fileSizeStr =
+        buffer.length >= 1024 * 1024 ? `${sizeInMB} MB` : `${Math.max(1, Math.round(buffer.length / 1024))} KB`;
+
+      res.json({
+        success: true,
+        fileUrl: `/api/files/${uniqueFileName}`,
+        fileName,
+        fileSize: fileSizeStr,
+      });
+    } catch (err: any) {
+      console.error('Lỗi khi lưu file nhị phân tải lên:', err);
+      res.status(500).json({ success: false, error: err.message || 'Lỗi lưu trữ file trên máy chủ!' });
+    }
+  }
+);
+
 // 14. Phục vụ file PDF nhị phân với đầy đủ Content-Type & Content-Disposition
 app.get('/api/files/:filename', (req, res) => {
   try {
@@ -4356,6 +4409,8 @@ app.get('/api/files/:filename', (req, res) => {
 
     // Lấy tên hiển thị gốc nếu có
     const originalName = safeFileName.replace(/^\d+-[a-f0-9]+-/, '') || 'tai_lieu.pdf';
+    const asciiFallback =
+      originalName.replace(/[^\x20-\x7E]/g, '_').replace(/["\\]/g, '_') || 'document.pdf';
 
     // Xác định Content-Type theo đuôi file
     const ext = path.extname(safeFileName).toLowerCase();
@@ -4371,7 +4426,10 @@ app.get('/api/files/:filename', (req, res) => {
     const contentType = mimeMap[ext] || 'application/octet-stream';
 
     res.setHeader('Content-Type', contentType);
-    res.setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(originalName)}"`);
+    res.setHeader(
+      'Content-Disposition',
+      `inline; filename="${asciiFallback}"; filename*=UTF-8''${encodeURIComponent(originalName)}`
+    );
     res.sendFile(filePath);
   } catch (err: any) {
     console.error('Lỗi khi phục vụ file tải lên:', err);

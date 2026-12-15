@@ -1914,6 +1914,45 @@ export async function dbUploadPdfFile(
   }
 }
 
+export async function dbUploadPdfBlob(
+  fileName: string,
+  pdfBlob: Blob
+): Promise<{ success: boolean; fileUrl?: string; fileName?: string; fileSize?: string; error?: string }> {
+  try {
+    const res = await fetch('/api/upload/file-binary', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/pdf',
+        'X-File-Name': encodeURIComponent(fileName || 'tai_lieu.pdf'),
+      },
+      body: pdfBlob,
+    });
+    if (res.ok) {
+      const data = await res.json();
+      if (data?.success && data?.fileUrl) {
+        return data;
+      }
+    }
+  } catch (err) {
+    console.warn('Lỗi upload nhị phân, thử lại bằng JSON base64:', err);
+  }
+
+  try {
+    const dataUrl = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === 'string') resolve(reader.result);
+        else reject(new Error('Không thể đọc dữ liệu PDF.'));
+      };
+      reader.onerror = () => reject(new Error('Lỗi đọc dữ liệu PDF.'));
+      reader.readAsDataURL(pdfBlob);
+    });
+    return await dbUploadPdfFile(fileName, dataUrl);
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Không thể tải tệp PDF lên máy chủ.' };
+  }
+}
+
 /**
  * Lưu 1 bài học chuyên đề lớp học (Thêm mới hoặc Cập nhật) - Đồng bộ Real-Time cả Firestore và Server
  */
@@ -2004,6 +2043,18 @@ export async function dbSaveLesson(lesson: ClassroomLesson): Promise<boolean> {
     const missingIdError = new Error('Dữ liệu bài học không hợp lệ hoặc thiếu mã định danh (id).');
     console.error('[dbSaveLesson] Thất bại kiểm tra định danh bài học:', cleanLesson);
     throw missingIdError;
+  }
+
+  if (activeAccumulatorRef) {
+    const existingList = activeAccumulatorRef.classroomLessons || [];
+    const idx = existingList.findIndex((l) => l && l.id === cleanLesson.id);
+    if (idx >= 0) {
+      const copy = [...existingList];
+      copy[idx] = cleanLesson as ClassroomLesson;
+      activeAccumulatorRef.classroomLessons = copy;
+    } else {
+      activeAccumulatorRef.classroomLessons = [cleanLesson as ClassroomLesson, ...existingList];
+    }
   }
 
   // 4. Lưu lên Server API để lưu trữ bền vững

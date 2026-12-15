@@ -414,16 +414,23 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
     );
   };
 
+  const skipCollapseClassIdRef = useRef<string | null>(null);
+
   // Khi chuyển hoặc mở nhóm lớp khác thì thu gọn toàn bộ chương để người dùng tự ấn mở chương cần xem
   useEffect(() => {
+    if (skipCollapseClassIdRef.current && skipCollapseClassIdRef.current === selectedClassId) {
+      skipCollapseClassIdRef.current = null;
+      return;
+    }
     setExpandedChapters([]);
   }, [selectedClassId]);
 
-  // Điều hướng trực tiếp từ thông báo nổi (mở đúng lớp, đúng tab và mở ngay bài học mới)
+  // Điều hướng trực tiếp từ thông báo nổi hoặc từ Ghi chú (mở đúng lớp, đúng tab và mở ngay bài học mới)
   useEffect(() => {
     if (!externalClassJump || !externalClassJump.classId) return;
     const targetCls = visibleClassrooms.find((c) => c.id === externalClassJump.classId);
     if (targetCls) {
+      skipCollapseClassIdRef.current = targetCls.id;
       setSelectedClassId(targetCls.id);
     }
     setActiveRightTab(externalClassJump.tab || 'curriculum');
