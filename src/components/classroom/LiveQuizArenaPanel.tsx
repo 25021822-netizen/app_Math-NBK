@@ -423,7 +423,7 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
   const [timePart3ShortAnswer, setTimePart3ShortAnswer] = useState<number>(
     DEFAULT_TIME_BY_TYPE.part_3_short_answer
   );
-  const [maxQuestionCount, setMaxQuestionCount] = useState<number>(10);
+  const [questionCountInput, setQuestionCountInput] = useState<string>('10');
   const [createError, setCreateError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [isCreating, setIsCreating] = useState<boolean>(false);
@@ -435,17 +435,42 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
     [eligibleExams, sourceExamId]
   );
 
+  const sortedCompatibleQuestions = useMemo(() => {
+    if (!selectedSourceExam) return [];
+    return sortLiveQuestionsByExamOrder(
+      (selectedSourceExam.questions || []).filter(isLiveCompatibleQuestion)
+    );
+  }, [selectedSourceExam]);
+
+  const totalCompatibleCount = sortedCompatibleQuestions.length;
+
+  const parsedQuestionCount = useMemo(() => {
+    const raw = Math.floor(Number(questionCountInput));
+    if (!Number.isFinite(raw) || raw < 1) return 1;
+    return raw;
+  }, [questionCountInput]);
+
+  const effectiveQuestionCount = useMemo(() => {
+    if (totalCompatibleCount <= 0) return 0;
+    return Math.max(1, Math.min(totalCompatibleCount, parsedQuestionCount));
+  }, [totalCompatibleCount, parsedQuestionCount]);
+
+  useEffect(() => {
+    if (totalCompatibleCount <= 0) return;
+    const raw = Math.floor(Number(questionCountInput));
+    if (questionCountInput.trim() !== '' && Number.isFinite(raw) && raw > totalCompatibleCount) {
+      setQuestionCountInput(String(totalCompatibleCount));
+    }
+  }, [sourceExamId, totalCompatibleCount]);
+
   const selectedExamPartCounts = useMemo(() => {
     const counts = { part_1_mcq: 0, part_2_true_false: 0, part_3_short_answer: 0 };
-    if (!selectedSourceExam) return counts;
-    const compatible = sortLiveQuestionsByExamOrder(
-      (selectedSourceExam.questions || []).filter(isLiveCompatibleQuestion)
-    ).slice(0, Math.max(1, Math.min(25, maxQuestionCount)));
-    compatible.forEach((q) => {
+    if (effectiveQuestionCount <= 0) return counts;
+    sortedCompatibleQuestions.slice(0, effectiveQuestionCount).forEach((q) => {
       counts[getLiveQuestionPart(q)] += 1;
     });
     return counts;
-  }, [selectedSourceExam, maxQuestionCount]);
+  }, [sortedCompatibleQuestions, effectiveQuestionCount]);
 
   // Trạng thái trả lời của học sinh
   const [shortAnswerInput, setShortAnswerInput] = useState<string>('');
@@ -611,8 +636,18 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
     const sortedCompatible = sortLiveQuestionsByExamOrder(
       (exam.questions || []).filter(isLiveCompatibleQuestion)
     );
+    const requestedRaw = Math.floor(Number(questionCountInput));
+    if (questionCountInput.trim() === '' || !Number.isFinite(requestedRaw) || requestedRaw < 1) {
+      setCreateError('Vui lòng nhập số câu hỏi được lấy hợp lệ (tối thiểu 1 câu).');
+      return;
+    }
+    const targetCount = Math.max(1, Math.min(sortedCompatible.length, requestedRaw));
+    if (targetCount !== requestedRaw) {
+      setQuestionCountInput(String(targetCount));
+    }
+
     const pickedQuestions: Question[] = sortedCompatible
-      .slice(0, Math.max(1, Math.min(25, maxQuestionCount)))
+      .slice(0, targetCount)
       .map((q, idx) => {
         if (
           q.part === 'part_1_mcq' ||
@@ -1156,21 +1191,84 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
             </div>
 
             <div className="space-y-1 sm:col-span-2">
-              <label className="font-bold text-slate-700 block">
-                Số câu hỏi tối đa (theo thứ tự Phần I → Phần II → Phần III)
-              </label>
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <label className="font-bold text-slate-700 block">
+                  Số câu hỏi được lấy (theo thứ tự Phần I → Phần II → Phần III)
+                </label>
+                {totalCompatibleCount > 0 && (
+                  <span className="text-[11px] font-semibold text-indigo-700 tabular-nums">
+                    Sẽ lấy {effectiveQuestionCount} / {totalCompatibleCount} câu khả dụng
+                  </span>
+                )}
+              </div>
               <div className="flex flex-wrap items-center gap-2">
-                <select
-                  value={maxQuestionCount}
-                  onChange={(e) => setMaxQuestionCount(Number(e.target.value))}
-                  className="h-9 px-3 rounded-xl border border-slate-300 bg-white focus:outline-none focus:border-indigo-500"
-                >
-                  {[5, 10, 15, 20, 25].map((n) => (
-                    <option key={n} value={n}>
-                      Tối đa {n} câu
-                    </option>
-                  ))}
-                </select>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="number"
+                    min={1}
+                    max={Math.max(1, totalCompatibleCount)}
+                    step={1}
+                    value={questionCountInput}
+                    disabled={totalCompatibleCount === 0}
+                    onChange={(e) => {
+                      const rawVal = e.target.value;
+                      if (rawVal === '') {
+                        setQuestionCountInput('');
+                        return;
+                      }
+                      const digitsOnly = rawVal.replace(/[^\d]/g, '');
+                      setQuestionCountInput(digitsOnly);
+                    }}
+                    onBlur={() => {
+                      const fallback = totalCompatibleCount > 0 ? Math.min(10, totalCompatibleCount) : 1;
+                      const parsed = Math.floor(Number(questionCountInput));
+                      if (questionCountInput.trim() === '' || !Number.isFinite(parsed) || parsed < 1) {
+                        setQuestionCountInput(String(fallback));
+                        return;
+                      }
+                      const maxAllowed = Math.max(1, totalCompatibleCount);
+                      setQuestionCountInput(String(Math.min(maxAllowed, parsed)));
+                    }}
+                    placeholder="VD: 15"
+                    className="w-24 h-9 px-3 rounded-xl border border-slate-300 bg-white font-mono font-bold text-slate-800 focus:outline-none focus:border-indigo-500 disabled:bg-slate-100 tabular-nums"
+                  />
+                  <span className="text-[11px] font-semibold text-slate-500">câu</span>
+                </div>
+
+                {totalCompatibleCount > 0 && (
+                  <div className="flex flex-wrap items-center gap-1">
+                    {[5, 10, 15, 20, 25]
+                      .filter((n) => n < totalCompatibleCount)
+                      .map((n) => (
+                        <button
+                          key={n}
+                          type="button"
+                          onClick={() => setQuestionCountInput(String(n))}
+                          className={`px-2 py-1 rounded-lg text-[11px] font-bold border cursor-pointer tabular-nums ${
+                            effectiveQuestionCount === n &&
+                            Number(questionCountInput) === n
+                              ? 'bg-indigo-600 border-indigo-600 text-white'
+                              : 'bg-white border-slate-200 text-slate-600 hover:border-indigo-300'
+                          }`}
+                        >
+                          {n} câu
+                        </button>
+                      ))}
+                    <button
+                      type="button"
+                      onClick={() => setQuestionCountInput(String(totalCompatibleCount))}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border cursor-pointer tabular-nums ${
+                        effectiveQuestionCount === totalCompatibleCount &&
+                        Number(questionCountInput) >= totalCompatibleCount
+                          ? 'bg-indigo-600 border-indigo-600 text-white'
+                          : 'bg-white border-slate-200 text-indigo-700 hover:border-indigo-300'
+                      }`}
+                    >
+                      Tất cả ({totalCompatibleCount})
+                    </button>
+                  </div>
+                )}
+
                 {selectedSourceExam && (
                   <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold text-slate-600">
                     <span className="px-2 py-1 rounded-lg bg-white border border-slate-200 tabular-nums">
@@ -1185,6 +1283,13 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
                   </div>
                 )}
               </div>
+              {totalCompatibleCount > 0 &&
+                questionCountInput.trim() !== '' &&
+                Number(questionCountInput) > totalCompatibleCount && (
+                  <p className="text-[11px] font-semibold text-amber-700">
+                    Đề nguồn chỉ có {totalCompatibleCount} câu khả dụng, hệ thống sẽ lấy tối đa {totalCompatibleCount} câu.
+                  </p>
+                )}
             </div>
 
             <div className="sm:col-span-2 p-3 rounded-xl bg-white border border-indigo-200/80 space-y-2.5">
