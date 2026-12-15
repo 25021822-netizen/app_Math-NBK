@@ -753,6 +753,42 @@ function replaceMathMlWithKatex(doc: Document): void {
   }
 }
 
+function sanitizeImportedWordHtml(rawHtml: string): string {
+  if (!rawHtml || typeof DOMParser === 'undefined') return '';
+  try {
+    const parser = new DOMParser();
+    const parsedDoc = parser.parseFromString(rawHtml, 'text/html');
+    parsedDoc
+      .querySelectorAll('script, iframe, object, embed, link, meta, base, form, style')
+      .forEach((node) => node.remove());
+
+    parsedDoc.body.querySelectorAll('*').forEach((el) => {
+      for (const attr of Array.from(el.attributes)) {
+        const name = attr.name.toLowerCase();
+        const val = attr.value.trim();
+        if (name.startsWith('on') || name === 'srcdoc') {
+          el.removeAttribute(attr.name);
+          continue;
+        }
+        if (name === 'href' || name === 'src' || name === 'action' || name === 'xlink:href') {
+          const lowered = val.replace(/[\u0000-\u0020]+/g, '').toLowerCase();
+          if (
+            lowered.startsWith('javascript:') ||
+            lowered.startsWith('vbscript:') ||
+            lowered.startsWith('data:text/html')
+          ) {
+            el.removeAttribute(attr.name);
+          }
+        }
+      }
+    });
+
+    return parsedDoc.body.innerHTML;
+  } catch {
+    return '';
+  }
+}
+
 async function createCleanRenderIframe(): Promise<{
   iframe: HTMLIFrameElement;
   doc: Document;
@@ -779,7 +815,7 @@ async function createCleanRenderIframe(): Promise<{
 <html lang="vi">
 <head>
   <meta charset="UTF-8" />
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.19.0/dist/katex.min.css" crossorigin="anonymous" />
   <style>
     * { box-sizing: border-box; }
     html, body {
@@ -882,8 +918,9 @@ export async function renderWordDocxToPageImages(
       pageDiv.className = 'word-fallback-page';
       try {
         const mammothResult = await mammoth.convertToHtml({ arrayBuffer });
-        if (mammothResult.value && mammothResult.value.trim()) {
-          pageDiv.innerHTML = mammothResult.value;
+        const sanitizedHtml = mammothResult.value ? sanitizeImportedWordHtml(mammothResult.value) : '';
+        if (sanitizedHtml.trim()) {
+          pageDiv.innerHTML = sanitizedHtml;
         } else {
           pageDiv.innerHTML = extractedText
             .split('\n')
@@ -1186,8 +1223,9 @@ export async function autoCropWordDocxToQuestions(
       pageDiv.className = 'word-fallback-page';
       try {
         const mammothResult = await mammoth.convertToHtml({ arrayBuffer });
-        pageDiv.innerHTML = mammothResult.value?.trim()
-          ? mammothResult.value
+        const sanitizedHtml = mammothResult.value ? sanitizeImportedWordHtml(mammothResult.value) : '';
+        pageDiv.innerHTML = sanitizedHtml.trim()
+          ? sanitizedHtml
           : extractedText.split('\n').map((line) => `<p>${renderTextLineWithKatex(line)}</p>`).join('');
       } catch {
         pageDiv.innerHTML = extractedText.split('\n').map((line) => `<p>${renderTextLineWithKatex(line)}</p>`).join('');

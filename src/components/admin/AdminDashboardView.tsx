@@ -361,9 +361,18 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       return;
     }
 
+    const normalizedSlug =
+      newUserName
+        .trim()
+        .replace(/đ/g, 'd')
+        .replace(/Đ/g, 'D')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .replace(/[^a-z0-9]/g, '') || 'user';
     const finalEmail =
       newUserEmail.trim() ||
-      `${newUserName.trim().toLowerCase().replace(/\s+/g, '')}.${Math.floor(100 + Math.random() * 900)}@liki.edu.vn`;
+      `${normalizedSlug}.${Math.floor(100 + Math.random() * 900)}@liki.edu.vn`;
 
     const newUser: UserProfile = {
       id: trimmedId,

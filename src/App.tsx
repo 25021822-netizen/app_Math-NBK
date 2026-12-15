@@ -1771,6 +1771,7 @@ export default function App() {
 
   // Cập nhật lớp học đồng bộ lên Server
   const handleUpdateClassrooms = (updated: Classroom[]) => {
+    classroomsRef.current = updated;
     setClassrooms(updated);
     dbSaveClassrooms(updated).catch(console.error);
   };
@@ -1888,14 +1889,15 @@ export default function App() {
         throw new Error('Hệ thống cơ sở dữ liệu không phản hồi trạng thái thành công.');
       }
       console.log('[handleSaveLesson] Đồng bộ bài học lên Firestore & Server THÀNH CÔNG:', lesson.id);
-      const targetClass = classrooms.find((c) => c.id === lesson.classId);
+      const latestClassrooms = classroomsRef.current;
+      const targetClass = latestClassrooms.find((c) => c.id === lesson.classId);
       if (
         targetClass &&
         Array.isArray(targetClass.chapterOrder) &&
         lesson.chapter?.trim() &&
         !targetClass.chapterOrder.includes(lesson.chapter.trim())
       ) {
-        const updatedClasses = classrooms.map((c) =>
+        const updatedClasses = latestClassrooms.map((c) =>
           c.id === targetClass.id
             ? { ...c, chapterOrder: [...(c.chapterOrder || []), lesson.chapter.trim()] }
             : c

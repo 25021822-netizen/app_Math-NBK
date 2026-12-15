@@ -251,6 +251,9 @@ export function parseBoundExpression(raw: string): number | null {
 
   const safePattern = /^[0-9\s\+\-\*\/\(\)\.pieEsqrt]+$/;
   if (!safePattern.test(expr)) return null;
+  const boundTokens = expr.match(/[a-zA-Z_]+/g) || [];
+  const allowedBoundTokens = new Set(['pi', 'PI', 'e', 'E', 'sqrt']);
+  if (boundTokens.some((tok) => !allowedBoundTokens.has(tok))) return null;
 
   try {
     const fn = new Function(
@@ -388,15 +391,17 @@ export function parseMathFunction(input: string, domain?: DomainRange | null): P
     .replace(/^(y\d*|f\d*\(x\)|g\d*\(x\)|h\d*\(x\))\s*=\s*/i, '')
     .trim();
 
-  // Chuẩn hóa dấu và biến X hoa -> x thường
+  // Chuẩn hóa dấu, dấu phẩy thập phân tiếng Việt và biến X hoa -> x thường
   let processed = expr
+    .replace(/(\d),(\d)/g, '$1.$2')
     .replace(/[\u2212\u2013\u2014]/g, '-') // unicode minus
     .replace(/[\u00D7\u22C5]/g, '*') // multiplication symbol
     .replace(/[\u00F7:]/g, '/') // division symbol
     .replace(/π/g, 'pi')
     .replace(/\bX\b/g, 'x')
     .replace(/(\d)X/g, '$1x')
-    .replace(/X(\d|\()/g, 'x$1');
+    .replace(/X(\d|\()/g, 'x$1')
+    .replace(/\b(sin|cos|tan|cot|sqrt|abs|ln|log|exp|pi)\b/gi, (m) => m.toLowerCase());
 
   // Xử lý nhân ẩn: 3x -> 3*x, 2(x+1) -> 2*(x+1), x(x-1) -> x*(x-1), 2pi -> 2*pi
   processed = processed.replace(/(\d+(\.\d+)?)\s*(x|pi|e(?![a-zA-Z0-9_]))/gi, '$1*$3');
@@ -410,8 +415,29 @@ export function parseMathFunction(input: string, domain?: DomainRange | null): P
   processed = processed.replace(/\)\s*(sin|cos|tan|cot|sqrt|abs|log|ln|exp)/gi, ')*$1');
   processed = processed.replace(/\^/g, '**');
 
-  const safeRegex = /^[0-9xX\s\+\-\*\/\(\)\.\,sincotaqrblgexpiPIE]+$/;
-  if (!safeRegex.test(processed)) {
+  const safeRegex = /^[0-9xX\s\+\-\*\/\(\)\.sincotaqrblgexpiPIE]+$/;
+  const allowedIdentifiers = new Set([
+    'x',
+    'sin',
+    'cos',
+    'tan',
+    'cot',
+    'sqrt',
+    'abs',
+    'ln',
+    'log',
+    'exp',
+    'pi',
+    'PI',
+    'e',
+    'E',
+  ]);
+  const identifierTokens = processed.match(/[a-zA-Z_]+/g) || [];
+  if (
+    !processed.trim() ||
+    !safeRegex.test(processed) ||
+    identifierTokens.some((tok) => !allowedIdentifiers.has(tok))
+  ) {
     return {
       rawInput: input,
       cleanedFormula: expr,
@@ -423,7 +449,7 @@ export function parseMathFunction(input: string, domain?: DomainRange | null): P
       xIntercepts: [],
       asymptotes: { vertical: [], hasAny: false, details: [] },
       sampleTable: [],
-      error: 'Biểu thức chứa ký tự không được hỗ trợ!',
+      error: 'Biểu thức chứa ký tự hoặc hàm toán học không được hỗ trợ!',
     };
   }
 

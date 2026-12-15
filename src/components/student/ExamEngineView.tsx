@@ -288,12 +288,18 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
   const isMaxAttemptsReached =
     !isWrongBankPractice && maxAttemptsAllowed > 0 && currentAttemptCount >= maxAttemptsAllowed;
 
-  // Kiểm tra thời gian mở / đóng đề thi
-  const currentTime = new Date();
-  const isOpenStarted = !exam.openTime || new Date(exam.openTime) <= currentTime;
-  const isCloseTimePassed = exam.closeTime ? new Date(exam.closeTime) < currentTime : false;
+  // Kiểm tra thời gian mở / đóng đề thi theo đồng hồ thời gian thực
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 15000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const openTimestamp = exam.openTime ? Date.parse(exam.openTime) : NaN;
+  const closeTimestamp = exam.closeTime ? Date.parse(exam.closeTime) : NaN;
+  const isOpenStarted = !Number.isFinite(openTimestamp) || openTimestamp <= nowMs;
+  const isCloseTimePassed = Number.isFinite(closeTimestamp) ? closeTimestamp < nowMs : false;
   const isExamTimeActive = isOpenStarted && !isCloseTimePassed;
-  const canViewScore = canStudentViewExamScore(exam, currentTime.getTime());
+  const canViewScore = canStudentViewExamScore(exam, nowMs);
 
   // Cập nhật khi chọn đề thi khác HOẶC khi đề thi hiện tại được đồng bộ bản mới (ví dụ cập nhật link ảnh đám mây)
   useEffect(() => {

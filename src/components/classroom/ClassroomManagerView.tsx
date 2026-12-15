@@ -384,18 +384,20 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
   }, [classroomMessages]);
 
   // Tự động tải tin nhắn khi chuyển sang tab Thảo Luận hoặc đổi lớp học
+  const activeChatClassId =
+    selectedClassId && visibleClassrooms.some((c) => c.id === selectedClassId) ? selectedClassId : '';
   useEffect(() => {
-    if (activeRightTab === 'chat' && currentClass) {
-      dbFetchClassMessages(currentClass.id).then((serverList) => {
+    if (activeRightTab === 'chat' && activeChatClassId) {
+      dbFetchClassMessages(activeChatClassId).then((serverList) => {
         if (serverList && serverList.length > 0) {
           setLocalMessages((prev) => {
-            const existing = prev[currentClass.id] || [];
+            const existing = prev[activeChatClassId] || [];
             const msgMap = new Map<string, ClassroomChatMessage>();
             existing.forEach((m) => msgMap.set(m.id, m));
             serverList.forEach((m) => msgMap.set(m.id, m));
             return {
               ...prev,
-              [currentClass.id]: Array.from(msgMap.values()).sort(
+              [activeChatClassId]: Array.from(msgMap.values()).sort(
                 (a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
               ),
             };
@@ -403,7 +405,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
         }
       });
     }
-  }, [activeRightTab, selectedClassId]);
+  }, [activeRightTab, activeChatClassId]);
   // Trạng thái thu gọn/mở rộng các chương học: Mặc định thu gọn tất cả, chỉ mở khi người dùng ấn vào chương
   const [expandedChapters, setExpandedChapters] = useState<string[]>([]);
   const [isRefreshingLessons, setIsRefreshingLessons] = useState<boolean>(false);
@@ -415,6 +417,8 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
   };
 
   const skipCollapseClassIdRef = useRef<string | null>(null);
+  const handledJumpNonceRef = useRef<number | null>(null);
+  const jumpAppliedClassNonceRef = useRef<number | null>(null);
 
   // Khi chuyển hoặc mở nhóm lớp khác thì thu gọn toàn bộ chương để người dùng tự ấn mở chương cần xem
   useEffect(() => {
@@ -428,12 +432,18 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
   // Điều hướng trực tiếp từ thông báo nổi hoặc từ Ghi chú (mở đúng lớp, đúng tab và mở ngay bài học mới)
   useEffect(() => {
     if (!externalClassJump || !externalClassJump.classId) return;
+    if (handledJumpNonceRef.current === externalClassJump.nonce) return;
+
     const targetCls = visibleClassrooms.find((c) => c.id === externalClassJump.classId);
-    if (targetCls) {
+    if (targetCls && jumpAppliedClassNonceRef.current !== externalClassJump.nonce) {
       skipCollapseClassIdRef.current = targetCls.id;
       setSelectedClassId(targetCls.id);
+      setActiveRightTab(externalClassJump.tab || 'curriculum');
+      jumpAppliedClassNonceRef.current = externalClassJump.nonce;
+    } else if (!externalClassJump.lessonId) {
+      setActiveRightTab(externalClassJump.tab || 'curriculum');
     }
-    setActiveRightTab(externalClassJump.tab || 'curriculum');
+
     if (externalClassJump.lessonId) {
       const targetLesson =
         localLessons.find((l) => l.id === externalClassJump.lessonId) ||
@@ -446,9 +456,20 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
         }
         setSelectedLessonDetail(targetLesson);
         setLessonDetailTab('theory');
+        handledJumpNonceRef.current = externalClassJump.nonce;
       }
+    } else if (targetCls) {
+      handledJumpNonceRef.current = externalClassJump.nonce;
     }
-  }, [externalClassJump?.nonce]);
+  }, [
+    externalClassJump?.nonce,
+    externalClassJump?.classId,
+    externalClassJump?.lessonId,
+    externalClassJump?.tab,
+    visibleClassrooms,
+    localLessons,
+    classroomLessons,
+  ]);
 
   const handleManualRefreshLessons = async () => {
     setIsRefreshingLessons(true);

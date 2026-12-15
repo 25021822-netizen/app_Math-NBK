@@ -110,10 +110,14 @@ export const StudentHistoryView: React.FC<StudentHistoryViewProps> = ({
 
       if (searchTerm.trim()) {
         const query = searchTerm.toLowerCase();
-        return sub.examTitle.toLowerCase().includes(query);
+        return (sub.examTitle || '').toLowerCase().includes(query);
       }
       return true;
-    }).sort((a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime());
+    }).sort((a, b) => {
+      const tb = Date.parse(b.submittedAt || '');
+      const ta = Date.parse(a.submittedAt || '');
+      return (Number.isFinite(tb) ? tb : 0) - (Number.isFinite(ta) ? ta : 0);
+    });
   }, [studentSubmissions, scoreFilter, searchTerm, examById, examsList]);
 
   // Thống kê cá nhân (tính theo thang điểm thực của từng đề)
@@ -134,7 +138,7 @@ export const StudentHistoryView: React.FC<StudentHistoryViewProps> = ({
     }
     const visibleSubs = studentSubmissions.filter((s) => canViewSubmissionScore(s));
     const analytics = computeGradebookAnalytics(visibleSubs, examsList);
-    const totalSec = studentSubmissions.reduce((a, b) => a + b.timeSpentSeconds, 0);
+    const totalSec = studentSubmissions.reduce((a, b) => a + (Number(b.timeSpentSeconds) || 0), 0);
     const totalHours = (totalSec / 3600).toFixed(1);
 
     return {
@@ -697,8 +701,17 @@ export const StudentHistoryView: React.FC<StudentHistoryViewProps> = ({
             const cls = classrooms.find((c) => c.id === sub.classId);
             const examObj = examById.get(sub.examId);
             const canViewScore = canViewSubmissionScore(sub);
-            const subScale = getExamScaleInfo(examObj, sub.score).totalPoints;
-            const rankInfo = classifyScoreByScale(sub.score, subScale);
+            const safeScore = Number(sub.score) || 0;
+            const safeSubmittedTs = Date.parse(sub.submittedAt || '');
+            const formattedSubmittedAt = Number.isFinite(safeSubmittedTs)
+              ? new Date(safeSubmittedTs).toLocaleString('vi-VN')
+              : 'Chưa rõ thời gian';
+            const safeMinutes = Math.round((Number(sub.timeSpentSeconds) || 0) / 60);
+            const part1Score = sub.partScores?.part1 ?? 0;
+            const part2Score = sub.partScores?.part2 ?? 0;
+            const part3Score = sub.partScores?.part3 ?? 0;
+            const subScale = getExamScaleInfo(examObj, safeScore).totalPoints;
+            const rankInfo = classifyScoreByScale(safeScore, subScale);
 
             return (
               <div
@@ -712,28 +725,28 @@ export const StudentHistoryView: React.FC<StudentHistoryViewProps> = ({
                     </span>
                     <span className="text-xs text-slate-400 flex items-center gap-1">
                       <Calendar size={13} />
-                      <span>{new Date(sub.submittedAt).toLocaleString('vi-VN')}</span>
+                      <span>{formattedSubmittedAt}</span>
                     </span>
                     <span className="text-xs text-slate-400 flex items-center gap-1">
                       <Clock size={13} />
-                      <span>{Math.round(sub.timeSpentSeconds / 60)} phút</span>
+                      <span>{safeMinutes} phút</span>
                     </span>
                   </div>
 
-                  <h3 className="text-base font-extrabold text-slate-900">{sub.examTitle}</h3>
+                  <h3 className="text-base font-extrabold text-slate-900">{sub.examTitle || 'Bài thi'}</h3>
 
                   {/* Part scores summary */}
                   <div className="flex flex-wrap items-center gap-3 text-xs font-mono">
                     {canViewScore ? (
                       <>
                         <span className="text-blue-700 bg-blue-50 px-2 py-0.5 rounded-lg">
-                          P.I: <strong>{sub.partScores.part1}đ</strong>
+                          P.I: <strong>{part1Score}đ</strong>
                         </span>
                         <span className="text-purple-700 bg-purple-50 px-2 py-0.5 rounded-lg">
-                          P.II: <strong>{sub.partScores.part2}đ</strong>
+                          P.II: <strong>{part2Score}đ</strong>
                         </span>
                         <span className="text-amber-700 bg-amber-50 px-2 py-0.5 rounded-lg">
-                          P.III: <strong>{sub.partScores.part3}đ</strong>
+                          P.III: <strong>{part3Score}đ</strong>
                         </span>
                       </>
                     ) : (
@@ -778,7 +791,7 @@ export const StudentHistoryView: React.FC<StudentHistoryViewProps> = ({
                               : 'text-rose-600'
                           }`}
                         >
-                          {sub.score.toFixed(2)}
+                          {safeScore.toFixed(2)}
                           <span className="text-xs text-slate-400 font-sans font-normal">
                             /{formatPointsNumber(subScale)}đ
                           </span>
@@ -854,10 +867,14 @@ export const StudentHistoryView: React.FC<StudentHistoryViewProps> = ({
                   Xem Lại Lời Giải & Đáp Án Bài Thi
                 </span>
                 <h3 className="text-xl font-extrabold text-slate-900 mt-0.5">
-                  {selectedSubmission.examTitle}
+                  {selectedSubmission.examTitle || 'Bài thi'}
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Nộp lúc: {new Date(selectedSubmission.submittedAt).toLocaleString('vi-VN')} · Thời gian: {Math.round(selectedSubmission.timeSpentSeconds / 60)} phút
+                  Nộp lúc:{' '}
+                  {Number.isFinite(Date.parse(selectedSubmission.submittedAt || ''))
+                    ? new Date(selectedSubmission.submittedAt).toLocaleString('vi-VN')
+                    : 'Chưa rõ thời gian'}{' '}
+                  · Thời gian: {Math.round((Number(selectedSubmission.timeSpentSeconds) || 0) / 60)} phút
                 </p>
               </div>
 
@@ -882,9 +899,9 @@ export const StudentHistoryView: React.FC<StudentHistoryViewProps> = ({
                   <span className="text-xs text-slate-400 font-semibold block">Điểm số:</span>
                   {canViewActiveScore ? (
                     <span className="text-2xl font-black font-mono text-blue-600">
-                      {selectedSubmission.score.toFixed(2)} /{' '}
+                      {(Number(selectedSubmission.score) || 0).toFixed(2)} /{' '}
                       {formatPointsNumber(
-                        getExamScaleInfo(activeExam, selectedSubmission.score).totalPoints
+                        getExamScaleInfo(activeExam, Number(selectedSubmission.score) || 0).totalPoints
                       )}{' '}
                       điểm
                     </span>
@@ -910,19 +927,20 @@ export const StudentHistoryView: React.FC<StudentHistoryViewProps> = ({
                 <AlertTriangle size={28} className="mx-auto text-amber-600" />
                 <h4 className="font-extrabold text-sm">Đề thi gốc đã bị xóa hoặc gỡ khỏi hệ thống</h4>
                 <p className="text-amber-800">
-                  Kết quả điểm số của bạn vẫn được lưu lại (Phần I: {selectedSubmission.partScores.part1}đ · Phần II: {selectedSubmission.partScores.part2}đ · Phần III: {selectedSubmission.partScores.part3}đ), tuy nhiên nội dung từng câu hỏi không còn khả dụng.
+                  Kết quả điểm số của bạn vẫn được lưu lại (Phần I: {selectedSubmission.partScores?.part1 ?? 0}đ · Phần II: {selectedSubmission.partScores?.part2 ?? 0}đ · Phần III: {selectedSubmission.partScores?.part3 ?? 0}đ), tuy nhiên nội dung từng câu hỏi không còn khả dụng.
                 </p>
               </div>
             ) : (
             <div className="space-y-4">
               {activeExam.questions.map((q) => {
+                const submissionAnswers = selectedSubmission.answers || {};
                 let isQuestionCorrect = false;
                 let isQuestionPartial = false;
                 let studentDisplayAns = '';
                 let correctDisplayAns = '';
 
                 if (q.part === 'part_1_mcq') {
-                  const rawMcq = selectedSubmission.answers[q.id];
+                  const rawMcq = submissionAnswers[q.id];
                   const hasMcq = rawMcq !== undefined && rawMcq !== null && String(rawMcq).trim() !== '';
                   studentDisplayAns = hasMcq ? String(rawMcq).trim() : 'Chưa trả lời';
                   correctDisplayAns = q.correctAnswer;
@@ -931,29 +949,29 @@ export const StudentHistoryView: React.FC<StudentHistoryViewProps> = ({
                     String(rawMcq).trim().toUpperCase() ===
                       String(q.correctAnswer || '').trim().toUpperCase();
                 } else if (q.part === 'part_2_true_false') {
-                  const aAns = selectedSubmission.answers[`${q.id}_a`];
-                  const bAns = selectedSubmission.answers[`${q.id}_b`];
-                  const cAns = selectedSubmission.answers[`${q.id}_c`];
-                  const dAns = selectedSubmission.answers[`${q.id}_d`];
+                  const aAns = submissionAnswers[`${q.id}_a`];
+                  const bAns = submissionAnswers[`${q.id}_b`];
+                  const cAns = submissionAnswers[`${q.id}_c`];
+                  const dAns = submissionAnswers[`${q.id}_d`];
                   const fmtTF = (v: unknown) => {
                     if (v === undefined || v === null || v === '') return '—';
                     if (v === true || v === 'true' || v === 'Đ') return 'Đ';
                     if (v === false || v === 'false' || v === 'S') return 'S';
                     return String(v);
                   };
-                  studentDisplayAns = `a:${fmtTF(aAns)}, b:${fmtTF(bAns)}, c:${fmtTF(cAns)}, d:${fmtTF(dAns)}`;
-                  correctDisplayAns = q.items.map((it) => `${it.subKey}:${it.isCorrect ? 'Đ' : 'S'}`).join(', ');
                   const items = Array.isArray(q.items) ? q.items : [];
+                  studentDisplayAns = `a:${fmtTF(aAns)}, b:${fmtTF(bAns)}, c:${fmtTF(cAns)}, d:${fmtTF(dAns)}`;
+                  correctDisplayAns = items.map((it) => `${it.subKey}:${it.isCorrect ? 'Đ' : 'S'}`).join(', ');
                   let matchedCount = 0;
                   items.forEach((it) => {
-                    const fmt = fmtTF(selectedSubmission.answers[`${q.id}_${it.subKey}`]);
+                    const fmt = fmtTF(submissionAnswers[`${q.id}_${it.subKey}`]);
                     const expected = it.isCorrect ? 'Đ' : 'S';
                     if (fmt === expected) matchedCount += 1;
                   });
                   isQuestionCorrect = items.length > 0 && matchedCount === items.length;
                   isQuestionPartial = !isQuestionCorrect && matchedCount > 0;
                 } else if (q.part === 'part_3_short_answer') {
-                  const rawShort = selectedSubmission.answers[q.id];
+                  const rawShort = submissionAnswers[q.id];
                   const hasShort = rawShort !== undefined && rawShort !== null && String(rawShort).trim() !== '';
                   studentDisplayAns = hasShort ? String(rawShort).trim() : 'Chưa trả lời';
                   correctDisplayAns = q.correctAnswer;

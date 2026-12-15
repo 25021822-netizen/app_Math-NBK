@@ -284,7 +284,7 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
       Boolean(document.fullscreenElement || (document as unknown as { webkitFullscreenElement?: Element }).webkitFullscreenElement)
     );
   });
-  const [isImmersiveFullscreen, setIsImmersiveFullscreen] = useState<boolean>(() => !isTeacher);
+  const [isImmersiveFullscreen, setIsImmersiveFullscreen] = useState<boolean>(false);
   const wasNativeFsRef = useRef<boolean>(false);
 
   useEffect(() => {
@@ -303,11 +303,18 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
         setIsImmersiveFullscreen(false);
       }
     };
+    const handleEscKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsImmersiveFullscreen(false);
+      }
+    };
     document.addEventListener('fullscreenchange', handleFsChange);
     document.addEventListener('webkitfullscreenchange', handleFsChange);
+    document.addEventListener('keydown', handleEscKey);
     return () => {
       document.removeEventListener('fullscreenchange', handleFsChange);
       document.removeEventListener('webkitfullscreenchange', handleFsChange);
+      document.removeEventListener('keydown', handleEscKey);
     };
   }, []);
 
@@ -400,12 +407,7 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
     return activeOrLatestQuiz;
   }, [classQuizzes, selectedQuizId, activeOrLatestQuiz]);
 
-  // Tự động kích hoạt chế độ toàn màn hình cho học sinh khi vào phiên Live (nếu trình duyệt cho phép)
-  useEffect(() => {
-    if (!isTeacher && currentQuiz) {
-      enterFullscreen();
-    }
-  }, [isTeacher, currentQuiz?.id, enterFullscreen]);
+  // Chế độ toàn màn hình do học sinh chủ động bật bằng nút bấm / tham gia phòng thi
 
   // Form tạo phòng thi Live mới (Giáo viên)
   const eligibleExams = useMemo(() => {
@@ -982,7 +984,6 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
               onChange={(e) => {
                 setSelectedQuizId(e.target.value);
                 setConfirmDeleteQuizId(null);
-                if (!isTeacher) enterFullscreen();
               }}
               className="h-9 px-3 rounded-xl border border-indigo-200 bg-white text-xs font-bold text-slate-700 focus:outline-none focus:border-indigo-500 max-w-[220px]"
             >
@@ -1064,7 +1065,6 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
                 onClick={() => {
                   setSelectedQuizId(qz.id);
                   setConfirmDeleteQuizId(null);
-                  if (!isTeacher) enterFullscreen();
                 }}
                 className={`px-3 py-1.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer ${
                   isSelected

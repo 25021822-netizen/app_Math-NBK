@@ -4294,6 +4294,30 @@ app.post('/api/db/reset-clean', (_req, res) => {
   });
 });
 
+const ALLOWED_UPLOAD_EXTENSIONS = new Set([
+  '.pdf',
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.webp',
+  '.gif',
+  '.docx',
+  '.doc',
+  '.txt',
+  '.tex',
+  '.latex',
+  '.ltx',
+]);
+
+const INLINE_SAFE_MIME_MAP: Record<string, string> = {
+  '.pdf': 'application/pdf',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+};
+
 // 13. Tải lên file tài liệu PDF bài học / luyện tập (Lưu file nhị phân chuẩn vào data/uploads)
 app.post('/api/upload/file', (req, res) => {
   try {
@@ -4302,9 +4326,23 @@ app.post('/api/upload/file', (req, res) => {
       return res.status(400).json({ success: false, error: 'Thiếu thông tin tên file hoặc nội dung file!' });
     }
 
-    // Làm sạch tên file để bảo mật đường dẫn và tránh ký tự đặc biệt
-    const ext = path.extname(fileName) || '.pdf';
-    const baseName = path.basename(fileName, ext).replace(/[^a-zA-Z0-9_\-\u00C0-\u024F\u1E00-\u1EFF]/g, '_');
+    // Làm sạch tên file và kiểm tra định dạng cho phép
+    const ext = (path.extname(String(fileName)) || '.pdf').toLowerCase();
+    if (!ALLOWED_UPLOAD_EXTENSIONS.has(ext)) {
+      return res.status(400).json({
+        success: false,
+        error: `Định dạng tệp "${ext}" không được hỗ trợ tải lên!`,
+      });
+    }
+
+    if (!fs.existsSync(UPLOADS_DIR)) {
+      fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+    }
+
+    const baseName = path
+      .basename(String(fileName), path.extname(String(fileName)))
+      .replace(/[^a-zA-Z0-9_\-\u00C0-\u024F\u1E00-\u1EFF]/g, '_')
+      .replace(/^_+|_+$/g, '');
     const safeBaseName = baseName.substring(0, 50) || 'document';
     const uniqueFileName = `${Date.now()}-${crypto.randomBytes(4).toString('hex')}-${safeBaseName}${ext}`;
     const resolvedUploadsDir = path.resolve(UPLOADS_DIR);
@@ -4314,7 +4352,7 @@ app.post('/api/upload/file', (req, res) => {
     }
 
     // Xử lý Base64 Data URL hoặc base64 thuần
-    const base64Data = fileData.replace(/^data:[^;]+;base64,/, '');
+    const base64Data = String(fileData).replace(/^data:[^;]+;base64,/, '');
     const buffer = Buffer.from(base64Data, 'base64');
 
     if (buffer.length === 0) {
@@ -4358,13 +4396,20 @@ app.post(
         return res.status(400).json({ success: false, error: 'Dữ liệu file tải lên rỗng!' });
       }
 
+      const ext = (path.extname(fileName) || '.pdf').toLowerCase();
+      if (!ALLOWED_UPLOAD_EXTENSIONS.has(ext)) {
+        return res.status(400).json({
+          success: false,
+          error: `Định dạng tệp "${ext}" không được hỗ trợ tải lên!`,
+        });
+      }
+
       if (!fs.existsSync(UPLOADS_DIR)) {
         fs.mkdirSync(UPLOADS_DIR, { recursive: true });
       }
 
-      const ext = path.extname(fileName) || '.pdf';
       const baseName = path
-        .basename(fileName, ext)
+        .basename(fileName, path.extname(fileName))
         .replace(/[^a-zA-Z0-9_\-\u00C0-\u024F\u1E00-\u1EFF]/g, '_')
         .replace(/^_+|_+$/g, '');
       const safeBaseName = baseName.substring(0, 50) || 'document';
@@ -4412,23 +4457,17 @@ app.get('/api/files/:filename', (req, res) => {
     const asciiFallback =
       originalName.replace(/[^\x20-\x7E]/g, '_').replace(/["\\]/g, '_') || 'document.pdf';
 
-    // Xác định Content-Type theo đuôi file
+    // Xác định Content-Type an toàn theo đuôi file
     const ext = path.extname(safeFileName).toLowerCase();
-    const mimeMap: Record<string, string> = {
-      '.pdf': 'application/pdf',
-      '.jpg': 'image/jpeg',
-      '.jpeg': 'image/jpeg',
-      '.png': 'image/png',
-      '.webp': 'image/webp',
-      '.svg': 'image/svg+xml',
-      '.gif': 'image/gif',
-    };
-    const contentType = mimeMap[ext] || 'application/octet-stream';
+    const inlineMime = INLINE_SAFE_MIME_MAP[ext];
+    const contentType = inlineMime || 'application/octet-stream';
+    const dispositionType = inlineMime ? 'inline' : 'attachment';
 
+    res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Content-Type', contentType);
     res.setHeader(
       'Content-Disposition',
-      `inline; filename="${asciiFallback}"; filename*=UTF-8''${encodeURIComponent(originalName)}`
+      `${dispositionType}; filename="${asciiFallback}"; filename*=UTF-8''${encodeURIComponent(originalName)}`
     );
     res.sendFile(filePath);
   } catch (err: any) {
