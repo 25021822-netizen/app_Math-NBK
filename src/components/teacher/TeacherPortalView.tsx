@@ -70,6 +70,12 @@ import { InteractiveEmbedPicker } from '../common/InteractiveEmbedModal';
 import { DIFFICULTY_META, TOPIC_SUGGESTIONS, shuffleExamVariant } from '../../lib/questionBankUtils';
 import { examNeedsImageCloudSync, persistExamImagesEverywhere } from '../../services/examImageService';
 import { convertQuestionPart } from '../../lib/questionConvert';
+import {
+  QuestionImagePasteZone,
+  extractImageFileFromClipboardEvent,
+  questionHasFigureHint,
+  readImageFileToOptimizedDataUrl,
+} from './QuestionImagePasteZone';
 
 interface TeacherPortalViewProps {
   onPublishExam?: (newExam: Exam) => Promise<boolean> | void;
@@ -307,6 +313,7 @@ export const TeacherPortalView: React.FC<TeacherPortalViewProps> = ({
   const [isDraggingPdf, setIsDraggingPdf] = useState<boolean>(false);
   const [isDraggingLatex, setIsDraggingLatex] = useState<boolean>(false);
   const [showLatexQuickPreview, setShowLatexQuickPreview] = useState<boolean>(false);
+  const [isPublishingAiExam, setIsPublishingAiExam] = useState<boolean>(false);
   const pdfExamInputRef = useRef<HTMLInputElement>(null);
   const latexFileInputRef = useRef<HTMLInputElement>(null);
 
@@ -868,31 +875,92 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
 
   // Lưu trực tiếp đề thi vừa quét vào Kho Đề Thi
   const handleDirectPublishAiExam = async () => {
-    if (!aiParsedExam) return;
+    if (!aiParsedExam || isPublishingAiExam) return;
 
-    const publishedExam: Exam = {
-      ...aiParsedExam,
-      teacherId: aiParsedExam.teacherId || currentUserId || undefined,
-      createdById: aiParsedExam.createdById || currentUserId || undefined,
-      createdByEmail: aiParsedExam.createdByEmail || currentUserEmail || undefined,
-      distributionType: 'repository',
-      targetClassIds: undefined,
-      maxAttempts: aiMaxAttempts > 0 ? aiMaxAttempts : undefined,
-      scoreVisibility: aiScoreVisibility,
-      questionDisplayMode: aiQuestionDisplayMode,
-      enableScreenMonitoring: aiScreenMonitoring,
-      maxInfractions: aiMaxInfractions,
-    };
+    setIsPublishingAiExam(true);
+    try {
+      const publishedExam: Exam = {
+        ...aiParsedExam,
+        teacherId: aiParsedExam.teacherId || currentUserId || undefined,
+        createdById: aiParsedExam.createdById || currentUserId || undefined,
+        createdByEmail: aiParsedExam.createdByEmail || currentUserEmail || undefined,
+        distributionType: 'repository',
+        targetClassIds: undefined,
+        maxAttempts: aiMaxAttempts > 0 ? aiMaxAttempts : undefined,
+        scoreVisibility: aiScoreVisibility,
+        questionDisplayMode: aiQuestionDisplayMode,
+        enableScreenMonitoring: aiScreenMonitoring,
+        maxInfractions: aiMaxInfractions,
+      };
 
-    if (onPublishExam) {
-      await onPublishExam(publishedExam);
+      if (onPublishExam) {
+        await onPublishExam(publishedExam);
+      }
+
+      setPublishSuccessMessage(
+        `Đã lưu thành công đề thi "${publishedExam.title}" vào Kho Đề Thi (${publishedExam.questions.length} câu - ${publishedExam.totalPoints} điểm)! Hãy vào Kho Đề Thi để giao cho các nhóm lớp.`
+      );
+      setTimeout(() => setPublishSuccessMessage(null), 5000);
+      setCreationMode('manage_exams');
+    } catch (err: any) {
+      console.error('Lỗi khi lưu đề thi AI/LaTeX:', err);
+      setAiScanError(err?.message || 'Không thể lưu đề thi. Vui lòng thử lại.');
+    } finally {
+      setIsPublishingAiExam(false);
     }
+  };
 
-    setPublishSuccessMessage(
-      `Đã lưu thành công đề thi "${publishedExam.title}" vào Kho Đề Thi (${publishedExam.questions.length} câu - ${publishedExam.totalPoints} điểm)! Hãy vào Kho Đề Thi để giao cho các nhóm lớp.`
+  // Cập nhật ảnh minh họa cho 1 câu hỏi đã bóc tách từ LaTeX / AI
+  const handleUpdateAiQuestionImage = (questionId: string, nextUrl: string | undefined) => {
+    setAiParsedExam((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        questions: prev.questions.map((q) =>
+          q.id === questionId
+            ? {
+                ...q,
+                imageAttachment: nextUrl || undefined,
+                pdfAttachmentUrl: nextUrl || undefined,
+              }
+            : q
+        ),
+      };
+    });
+  };
+
+  // Cập nhật ảnh minh họa cho 1 câu hỏi trong Trình tạo đề thủ công
+  const handleUpdateManualQuestionImage = (questionId: string, nextUrl: string | undefined) => {
+    setManualQuestions((prev) =>
+      prev.map((q) =>
+        q.id === questionId
+          ? {
+              ...q,
+              imageAttachment: nextUrl || undefined,
+              pdfAttachmentUrl: nextUrl || undefined,
+            }
+          : q
+      )
     );
-    setTimeout(() => setPublishSuccessMessage(null), 5000);
-    setCreationMode('manage_exams');
+  };
+
+  // Xử lý dán ảnh trực tiếp khi đang focus vào thẻ câu hỏi (Ctrl + V)
+  const handleCardImagePaste = async (
+    e: React.ClipboardEvent,
+    onApply: (nextUrl: string) => void
+  ) => {
+    const targetTag = (e.target as HTMLElement)?.tagName?.toLowerCase();
+    if (targetTag === 'input' || targetTag === 'textarea') return;
+    const file = await extractImageFileFromClipboardEvent(e);
+    if (!file) return;
+    e.preventDefault();
+    e.stopPropagation();
+    try {
+      const optimized = await readImageFileToOptimizedDataUrl(file);
+      onApply(optimized);
+    } catch (err: any) {
+      setAiScanError(err?.message || 'Không thể dán ảnh vào câu hỏi.');
+    }
   };
 
   // Xóa 1 câu hỏi trong danh sách preview của AI
@@ -1109,16 +1177,16 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
         correctAnswer: modalCorrectMcq,
         explanation: modalExplanation.trim(),
         points: modalPoints || 0.25,
-        imageAttachment: modalImageAttachment || existingQ?.imageAttachment || existingQ?.pdfAttachmentUrl || undefined,
-        pdfAttachmentUrl: modalImageAttachment || existingQ?.pdfAttachmentUrl || existingQ?.imageAttachment || undefined,
-        optionsAttachmentUrl: modalOptionsAttachmentUrl || existingQ?.optionsAttachmentUrl || undefined,
-        pdfAttachmentName: modalPdfName || existingQ?.pdfAttachmentName || undefined,
+        imageAttachment: modalImageAttachment || undefined,
+        pdfAttachmentUrl: modalImageAttachment || undefined,
+        optionsAttachmentUrl: modalOptionsAttachmentUrl || undefined,
+        pdfAttachmentName: modalPdfName || undefined,
         topic: modalTopic.trim() || undefined,
         difficulty: modalDifficulty,
         interactiveEmbed: modalInteractiveEmbed,
       };
     } else if (modalPart === 'part_2_true_false') {
-      if (!modalTfA.text.trim() && !modalTfB.text.trim() && !modalTfC.text.trim() && !modalTfD.text.trim() && !modalImageAttachment && !modalOptionsAttachmentUrl && !existingQ?.optionsAttachmentUrl) {
+      if (!modalTfA.text.trim() && !modalTfB.text.trim() && !modalTfC.text.trim() && !modalTfD.text.trim() && !modalImageAttachment && !modalOptionsAttachmentUrl) {
         setQuestionModalError('Vui lòng nhập nội dung cho 4 ý mệnh đề a, b, c, d hoặc đính kèm ảnh cắt!');
         return;
       }
@@ -1139,10 +1207,10 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
         items: mergedItems,
         explanation: modalExplanation.trim(),
         points: modalPoints || 1.0,
-        imageAttachment: modalImageAttachment || existingQ?.imageAttachment || existingQ?.pdfAttachmentUrl || undefined,
-        pdfAttachmentUrl: modalImageAttachment || existingQ?.pdfAttachmentUrl || existingQ?.imageAttachment || undefined,
-        optionsAttachmentUrl: modalOptionsAttachmentUrl || existingQ?.optionsAttachmentUrl || undefined,
-        pdfAttachmentName: modalPdfName || existingQ?.pdfAttachmentName || undefined,
+        imageAttachment: modalImageAttachment || undefined,
+        pdfAttachmentUrl: modalImageAttachment || undefined,
+        optionsAttachmentUrl: modalOptionsAttachmentUrl || undefined,
+        pdfAttachmentName: modalPdfName || undefined,
         topic: modalTopic.trim() || undefined,
         difficulty: modalDifficulty,
         interactiveEmbed: modalInteractiveEmbed,
@@ -1166,10 +1234,10 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
         correctAnswer: sanitized,
         explanation: modalExplanation.trim(),
         points: modalPoints || 0.5,
-        imageAttachment: modalImageAttachment || existingQ?.imageAttachment || existingQ?.pdfAttachmentUrl || undefined,
-        pdfAttachmentUrl: modalImageAttachment || existingQ?.pdfAttachmentUrl || existingQ?.imageAttachment || undefined,
-        optionsAttachmentUrl: modalOptionsAttachmentUrl || existingQ?.optionsAttachmentUrl || undefined,
-        pdfAttachmentName: modalPdfName || existingQ?.pdfAttachmentName || undefined,
+        imageAttachment: modalImageAttachment || undefined,
+        pdfAttachmentUrl: modalImageAttachment || undefined,
+        optionsAttachmentUrl: modalOptionsAttachmentUrl || undefined,
+        pdfAttachmentName: modalPdfName || undefined,
         topic: modalTopic.trim() || undefined,
         difficulty: modalDifficulty,
         interactiveEmbed: modalInteractiveEmbed,
@@ -2150,7 +2218,11 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
               manualQuestions.map((q, idx) => (
                 <div
                   key={q.id}
-                  className="bg-white rounded-3xl border border-slate-200 p-6 space-y-4 shadow-xs text-xs relative"
+                  tabIndex={-1}
+                  onPaste={(e) =>
+                    handleCardImagePaste(e, (url) => handleUpdateManualQuestionImage(q.id, url))
+                  }
+                  className="bg-white rounded-3xl border border-slate-200 p-6 space-y-4 shadow-xs text-xs relative outline-none"
                 >
                 <div className="flex items-center justify-between pb-3 border-b border-slate-100 flex-wrap gap-2">
                   <div className="flex items-center gap-2 flex-wrap">
@@ -2250,16 +2322,14 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                   </div>
                 )}
 
-                {/* File ảnh đề bài đính kèm / cắt từ PDF */}
-                {(q.pdfAttachmentUrl || q.imageAttachment) && (
-                  <div className="p-2 bg-slate-50 rounded-2xl border border-slate-200 inline-block max-w-full">
-                    <ExamImage
-                      src={q.pdfAttachmentUrl || q.imageAttachment}
-                      alt="Ảnh đính kèm đề bài"
-                      className="max-h-48 max-w-full w-auto rounded-xl object-contain bg-white"
-                    />
-                  </div>
-                )}
+                {/* Ảnh minh họa đề bài (cho phép dán trực tiếp Ctrl+V hoặc tải lên) */}
+                <QuestionImagePasteZone
+                  compact
+                  questionNumber={idx + 1}
+                  imageUrl={q.pdfAttachmentUrl || q.imageAttachment}
+                  hasFigurePlaceholder={questionHasFigureHint(q.prompt, q.explanation)}
+                  onChangeImage={(nextUrl) => handleUpdateManualQuestionImage(q.id, nextUrl)}
+                />
 
                 {/* Khối đáp án cắt cả khối */}
                 {q.optionsAttachmentUrl && (
@@ -2975,12 +3045,13 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
 
                   <button
                     type="button"
+                    disabled={isPublishingAiExam}
                     onClick={handleDirectPublishAiExam}
-                    className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs transition-colors"
+                    className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs transition-colors"
                     title="Lưu đề thi trực tiếp vào Kho Đề Thi"
                   >
-                    <CheckCircle2 size={15} />
-                    <span>Lưu Vào Kho Đề Ngay</span>
+                    {isPublishingAiExam ? <Loader2 size={15} className="animate-spin" /> : <CheckCircle2 size={15} />}
+                    <span>{isPublishingAiExam ? 'Đang Lưu & Đồng Bộ Ảnh...' : 'Lưu Vào Kho Đề Ngay'}</span>
                   </button>
                 </div>
               </div>
@@ -3093,12 +3164,32 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
 
               {/* Danh sách các câu hỏi xem trước */}
               <div className="space-y-4">
-                <div className="flex items-center justify-between pb-2 border-b border-slate-100">
-                  <h4 className="font-extrabold text-sm text-slate-800">
-                    Xem Trước Danh Sách Câu Hỏi Đã Quét ({aiParsedExam.questions.length} câu)
-                  </h4>
-                  <span className="text-[11px] text-slate-400">
-                    Công thức toán học hiển thị trực tiếp qua KaTeX
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-slate-100">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h4 className="font-extrabold text-sm text-slate-800">
+                      Xem Trước Danh Sách Câu Hỏi Đã Quét ({aiParsedExam.questions.length} câu)
+                    </h4>
+                    {(() => {
+                      const attachedCount = aiParsedExam.questions.filter((q) => Boolean(q.pdfAttachmentUrl || q.imageAttachment)).length;
+                      const figureHintCount = aiParsedExam.questions.filter(
+                        (q) => !q.pdfAttachmentUrl && !q.imageAttachment && questionHasFigureHint(q.prompt, q.explanation)
+                      ).length;
+                      return (
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                          <span className="px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 border border-blue-200 font-bold">
+                            Đã gắn ảnh: {attachedCount}/{aiParsedExam.questions.length} câu
+                          </span>
+                          {figureHintCount > 0 && (
+                            <span className="px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200 font-bold">
+                              {figureHintCount} câu có vị trí hình vẽ
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })()}
+                  </div>
+                  <span className="text-[11px] text-slate-500">
+                    Bấm vào câu hỏi rồi nhấn <strong className="text-slate-700">Ctrl + V</strong> hoặc chọn tệp để dán ảnh minh họa
                   </span>
                 </div>
 
@@ -3106,7 +3197,11 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                   {aiParsedExam.questions.map((question, index) => (
                     <div
                       key={question.id}
-                      className="p-5 rounded-2xl border border-slate-200 bg-slate-50/50 hover:bg-white hover:border-blue-300 transition-all space-y-3 shadow-2xs"
+                      tabIndex={-1}
+                      onPaste={(e) =>
+                        handleCardImagePaste(e, (url) => handleUpdateAiQuestionImage(question.id, url))
+                      }
+                      className="p-5 rounded-2xl border border-slate-200 bg-slate-50/50 hover:bg-white hover:border-blue-300 transition-all space-y-3 shadow-2xs outline-none focus:ring-2 focus:ring-blue-500/30"
                     >
                       <div className="flex items-start justify-between gap-3">
                         <div className="flex items-center gap-2 flex-wrap">
@@ -3140,16 +3235,13 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                         <MathView latex={question.prompt} block={false} />
                       </div>
 
-                      {/* File ảnh đề bài đính kèm / cắt từ PDF */}
-                      {(question.pdfAttachmentUrl || question.imageAttachment) && (
-                        <div className="p-2 bg-slate-50 rounded-2xl border border-slate-200 inline-block max-w-full">
-                          <ExamImage
-                            src={question.pdfAttachmentUrl || question.imageAttachment}
-                            alt={`Ảnh đề bài câu ${question.questionNumber}`}
-                            className="max-h-52 max-w-full w-auto rounded-xl object-contain bg-white"
-                          />
-                        </div>
-                      )}
+                      {/* Dán / Tải ảnh minh họa trực tiếp vào câu hỏi sau khi tạo xong từ LaTeX */}
+                      <QuestionImagePasteZone
+                        questionNumber={question.questionNumber || index + 1}
+                        imageUrl={question.pdfAttachmentUrl || question.imageAttachment}
+                        hasFigurePlaceholder={questionHasFigureHint(question.prompt, question.explanation)}
+                        onChangeImage={(nextUrl) => handleUpdateAiQuestionImage(question.id, nextUrl)}
+                      />
 
                       {/* Khối đáp án cắt cả khối */}
                       {question.optionsAttachmentUrl && (
@@ -3284,11 +3376,12 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                   </button>
                   <button
                     type="button"
+                    disabled={isPublishingAiExam}
                     onClick={handleDirectPublishAiExam}
-                    className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs transition-colors"
+                    className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs transition-colors"
                   >
-                    <CheckCircle2 size={15} />
-                    <span>Lưu Vào Kho Đề Ngay</span>
+                    {isPublishingAiExam ? <Loader2 size={15} className="animate-spin" /> : <CheckCircle2 size={15} />}
+                    <span>{isPublishingAiExam ? 'Đang Lưu & Đồng Bộ Ảnh...' : 'Lưu Vào Kho Đề Ngay'}</span>
                   </button>
                 </div>
               </div>
@@ -5410,28 +5503,30 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                           )}
 
                           {/* Images for Cropped / Attached Questions */}
-                          {(q.pdfAttachmentUrl || q.imageAttachment || q.optionsAttachmentUrl) && (
-                            <div className="flex flex-wrap gap-2.5">
-                              {(q.pdfAttachmentUrl || q.imageAttachment) && (
-                                <div className="p-1.5 bg-slate-50 rounded-xl border border-slate-200 inline-block max-w-full">
-                                  <ExamImage
-                                    src={q.pdfAttachmentUrl || q.imageAttachment}
-                                    alt={`Ảnh câu ${idx + 1}`}
-                                    className="max-h-44 max-w-full w-auto rounded-lg object-contain bg-white"
-                                  />
-                                </div>
-                              )}
-                              {q.optionsAttachmentUrl && (
-                                <div className="p-1.5 bg-teal-50 rounded-xl border border-teal-200 inline-block max-w-full">
-                                  <ExamImage
-                                    src={q.optionsAttachmentUrl}
-                                    alt={`Đáp án ảnh câu ${idx + 1}`}
-                                    className="max-h-40 max-w-full w-auto rounded-lg object-contain bg-white"
-                                  />
-                                </div>
-                              )}
-                            </div>
-                          )}
+                          <div className="space-y-2">
+                            <QuestionImagePasteZone
+                              compact
+                              questionNumber={idx + 1}
+                              imageUrl={q.pdfAttachmentUrl || q.imageAttachment}
+                              hasFigurePlaceholder={questionHasFigureHint(q.prompt, q.explanation)}
+                              onChangeImage={(nextUrl) =>
+                                updateQuestionAt(idx, (prev) => ({
+                                  ...prev,
+                                  imageAttachment: nextUrl || undefined,
+                                  pdfAttachmentUrl: nextUrl || undefined,
+                                }))
+                              }
+                            />
+                            {q.optionsAttachmentUrl && (
+                              <div className="p-1.5 bg-teal-50 rounded-xl border border-teal-200 inline-block max-w-full">
+                                <ExamImage
+                                  src={q.optionsAttachmentUrl}
+                                  alt={`Đáp án ảnh câu ${idx + 1}`}
+                                  className="max-h-40 max-w-full w-auto rounded-lg object-contain bg-white"
+                                />
+                              </div>
+                            )}
+                          </div>
 
                           {/* PART 1: 1-CLICK CORRECT ANSWER SELECTOR */}
                           {q.part === 'part_1_mcq' && (
