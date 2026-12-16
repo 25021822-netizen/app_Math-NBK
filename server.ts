@@ -53,90 +53,253 @@ const ai = new GoogleGenAI({
   },
 });
 
+function stripOptionalQuotes(val: string): string {
+  return (val || '').trim().replace(/^["']|["']$/g, '').trim();
+}
+
+function normalizeLikiSecret(raw: string): string {
+  let cleaned = stripOptionalQuotes(raw);
+  if (/^LIKI\s*=/i.test(cleaned)) {
+    cleaned = stripOptionalQuotes(cleaned.replace(/^LIKI\s*=/i, ''));
+  }
+  if (/^Bearer\s+/i.test(cleaned)) {
+    cleaned = cleaned.replace(/^Bearer\s+/i, '').trim();
+  }
+  return cleaned;
+}
+
 function isPlaceholderGeminiKey(key: string): boolean {
-  const trimmed = (key || '').trim();
+  const trimmed = stripOptionalQuotes(key);
   if (!trimmed) return true;
   const upper = trimmed.toUpperCase();
   return (
+    upper === 'LIKI' ||
     upper === 'MY_GEMINI_API_KEY' ||
     upper === 'YOUR_GEMINI_API_KEY' ||
     upper === 'YOUR_API_KEY' ||
+    upper.startsWith('YOUR_') ||
+    upper.startsWith('MY_') ||
     upper.includes('PLACEHOLDER')
   );
 }
 
-function getActiveGeminiClient(): GoogleGenAI | null {
-  const currentKey = (process.env.GEMINI_API_KEY || apiKey || '').trim();
+function resolveLikiApiKey(): string {
+  return normalizeLikiSecret(process.env.LIKI || '');
+}
+
+function resolveGeminiApiKey(preferLiki = false): string {
+  if (preferLiki) {
+    return resolveLikiApiKey();
+  }
+  return stripOptionalQuotes(process.env.GEMINI_API_KEY || apiKey || '');
+}
+
+function createGeminiClientForKey(key: string): GoogleGenAI {
+  return new GoogleGenAI({
+    apiKey: key,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+}
+
+function getActiveGeminiClient(preferLiki = false): GoogleGenAI | null {
+  const currentKey = resolveGeminiApiKey(preferLiki);
   if (isPlaceholderGeminiKey(currentKey)) return null;
   if (currentKey !== apiKey) {
-    return new GoogleGenAI({
-      apiKey: currentKey,
-      httpOptions: {
-        headers: {
-          'User-Agent': 'aistudio-build',
-        },
-      },
-    });
+    return createGeminiClientForKey(currentKey);
   }
   return ai;
 }
 
-function classifyGeminiError(err: any): { status: number; code: string; message: string } {
-  const rawMsg = String(err?.message || err || '');
-  const upper = rawMsg.toUpperCase();
-  const status = Number(err?.status || err?.code || 0);
-  const currentKey = (process.env.GEMINI_API_KEY || apiKey || '').trim();
+function extractGeminiErrorDetails(err: any): {
+  status: number;
+  detailMessage: string;
+  detailStatus: string;
+  reasons: string[];
+} {
+  let status = Number(err?.status || err?.statusCode || err?.code || 0);
+  let detailMessage = '';
+  let detailStatus = '';
+  const reasons: string[] = [];
 
-  if (isPlaceholderGeminiKey(currentKey) || upper.includes('MISSING_API_KEY')) {
+  const inspectErrorObject = (obj: any) => {
+    if (!obj || typeof obj !== 'object') return;
+    if (Array.isArray(obj)) {
+      if (obj.length > 0) inspectErrorObject(obj[0]);
+      return;
+    }
+    const inner = obj.error && typeof obj.error === 'object' ? obj.error : obj;
+    if (!status && (inner.code || obj.code)) {
+      const numericCode = Number(inner.code || obj.code);
+      if (Number.isFinite(numericCode) && numericCode >= 400 && numericCode < 600) {
+        status = numericCode;
+      }
+    }
+    if (!detailMessage && typeof inner.message === 'string' && inner.message.trim()) {
+      detailMessage = inner.message.trim();
+    }
+    if (!detailStatus && typeof inner.status === 'string' && inner.status.trim()) {
+      detailStatus = inner.status.trim();
+    }
+    if (!detailStatus && typeof inner.code === 'string' && inner.code.trim()) {
+      detailStatus = inner.code.trim();
+    }
+    if (Array.isArray(inner.details)) {
+      for (const d of inner.details) {
+        if (typeof d?.reason === 'string' && d.reason.trim()) {
+          reasons.push(d.reason.trim());
+        }
+        if (!detailMessage && typeof d?.message === 'string' && d.message.trim()) {
+          detailMessage = d.message.trim();
+        }
+      }
+    }
+  };
+
+  inspectErrorObject(err?.error);
+  inspectErrorObject(err?.data$);
+
+  if (typeof err?.body === 'string' && err.body.trim()) {
+    const rawBody = err.body.trim();
+    try {
+      const parsed = JSON.parse(rawBody);
+      inspectErrorObject(parsed);
+    } catch {
+      if (!detailMessage) detailMessage = rawBody.slice(0, 300);
+    }
+  }
+
+  if (!detailMessage && typeof err?.message === 'string') {
+    const msg = err.message.trim();
+    if (!msg.includes('"httpMeta":{"response":{}')) {
+      detailMessage = msg;
+    }
+  }
+
+  return { status, detailMessage, detailStatus, reasons };
+}
+
+function redactSecrets(text: string): string {
+  return String(text || '').replace(
+    /\b(?:sk-[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{8,}|gsk_[A-Za-z0-9_-]{8,}|xai-[A-Za-z0-9_-]{8,})\b/g,
+    '[REDACTED_KEY]'
+  );
+}
+
+function isValidHttpUrl(value: string): boolean {
+  if (!/^https?:\/\/\S+$/i.test(value)) return false;
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function looksLikeApiKeyToken(value: string): boolean {
+  const cleaned = normalizeLikiSecret(value);
+  return /^(?:sk-|AIza|gsk_|xai-)/i.test(cleaned);
+}
+
+function classifyGeminiError(
+  err: any,
+  preferLiki = false
+): { status: number; code: string; message: string; detail: string } {
+  const { status, detailMessage, detailStatus, reasons } = extractGeminiErrorDetails(err);
+  const rawFallback = String(err?.message || err || '');
+  const searchable = [detailMessage, detailStatus, reasons.join(' '), rawFallback].join(' ').toUpperCase();
+  const currentKey = resolveGeminiApiKey(preferLiki);
+  const readableDetail = detailMessage || rawFallback;
+
+  if (isPlaceholderGeminiKey(currentKey) || searchable.includes('MISSING_API_KEY')) {
     return {
       status: 503,
       code: 'MISSING_API_KEY',
-      message:
-        'Hệ thống chưa được gắn khóa Gemini API (GEMINI_API_KEY). Vui lòng thiết lập khóa trong bảng Settings > Secrets của ứng dụng.',
+      detail: readableDetail,
+      message: preferLiki
+        ? 'Trợ lý AI LIKI chưa được gắn khóa API LIKI. Vui lòng thiết lập secret LIKI trong bảng Settings > Secrets của ứng dụng.'
+        : 'Hệ thống chưa được gắn khóa Gemini API (GEMINI_API_KEY). Vui lòng thiết lập khóa trong bảng Settings > Secrets của ứng dụng.',
+    };
+  }
+  if (
+    searchable.includes('API_KEY_INVALID') ||
+    searchable.includes('API KEY NOT VALID') ||
+    searchable.includes('INVALID API KEY') ||
+    searchable.includes('INCORRECT API KEY') ||
+    searchable.includes('INVALID_API_KEY') ||
+    searchable.includes('AUTHENTICATION_ERROR') ||
+    searchable.includes('API_KEY_HTTP_REFERRER_BLOCKED') ||
+    searchable.includes('API_KEY_SERVICE_BLOCKED')
+  ) {
+    return {
+      status: status >= 400 && status < 500 ? status : 400,
+      code: 'API_KEY_INVALID',
+      detail: readableDetail,
+      message: preferLiki
+        ? 'Khóa API LIKI hiện tại không hợp lệ hoặc sai nhà cung cấp. Vui lòng kiểm tra lại giá trị secret LIKI trong bảng Settings > Secrets.'
+        : 'Khóa Gemini API hiện tại không hợp lệ. Vui lòng kiểm tra lại giá trị khóa trong bảng Settings > Secrets.',
     };
   }
   if (
     status === 401 ||
     status === 403 ||
-    upper.includes('API_KEY_INVALID') ||
-    upper.includes('API KEY NOT VALID') ||
-    upper.includes('INVALID API KEY') ||
-    upper.includes('PERMISSION_DENIED') ||
-    upper.includes('ACCESS_DENIED')
+    searchable.includes('PERMISSION_DENIED') ||
+    searchable.includes('ACCESS_DENIED') ||
+    searchable.includes('PROJECT-UNAVAILABLE') ||
+    searchable.includes('FREE TIER IS NOT AVAILABLE')
   ) {
     return {
-      status: status === 401 ? 401 : status === 403 ? 403 : 400,
-      code: 'API_KEY_INVALID',
-      message:
-        'Khóa Gemini API hiện tại không hợp lệ hoặc thiếu quyền truy cập. Vui lòng kiểm tra lại khóa trong bảng Settings > Secrets.',
+      status: status === 401 ? 401 : 403,
+      code: 'PERMISSION_DENIED',
+      detail: readableDetail,
+      message: preferLiki
+        ? 'Khóa API LIKI chưa được cấp quyền hoặc tài khoản API LIKI chưa khả dụng cho mô hình đang gọi. Vui lòng kiểm tra lại secret LIKI trong bảng Settings > Secrets.'
+        : 'Khóa API hiện tại chưa được cấp quyền hoặc dự án chưa kích hoạt gói sử dụng Gemini API. Vui lòng kiểm tra khóa trong bảng Settings > Secrets.',
     };
   }
-  if (status === 429 || upper.includes('RESOURCE_EXHAUSTED') || upper.includes('QUOTA')) {
+  if (status === 402 || searchable.includes('INSUFFICIENT CREDITS') || searchable.includes('PAYMENT REQUIRED')) {
+    return {
+      status: 402,
+      code: 'QUOTA_EXCEEDED',
+      detail: redactSecrets(readableDetail),
+      message: preferLiki
+        ? 'Tài khoản OpenRouter / API LIKI hiện không đủ tín dụng cho mô hình trả phí hoặc đã hết hạn mức miễn phí. Vui lòng kiểm tra số dư trên OpenRouter hoặc thử lại sau.'
+        : 'Tài khoản API hiện không đủ tín dụng. Vui lòng kiểm tra hạn mức thanh toán.',
+    };
+  }
+  if (status === 429 || searchable.includes('RESOURCE_EXHAUSTED') || searchable.includes('QUOTA')) {
     return {
       status: 429,
       code: 'QUOTA_EXCEEDED',
+      detail: redactSecrets(readableDetail),
       message:
-        'Đã tạm vượt hạn mức gọi Gemini API. Vui lòng thử lại sau ít phút hoặc nâng cấp khóa API trong Settings > Secrets.',
+        'Đã tạm vượt hạn mức gọi AI API. Vui lòng thử lại sau ít phút hoặc kiểm tra hạn mức khóa trong Settings > Secrets.',
     };
   }
-  if (status === 404 || upper.includes('NOT_FOUND')) {
+  if (status === 404 || searchable.includes('NOT_FOUND')) {
     return {
       status: 404,
       code: 'MODEL_NOT_FOUND',
+      detail: redactSecrets(readableDetail),
       message: 'Mô hình AI được yêu cầu tạm thời không khả dụng. Vui lòng thử lại sau.',
     };
   }
-  if (status === 400 || upper.includes('INVALID_ARGUMENT')) {
+  if (status === 400 || searchable.includes('INVALID_ARGUMENT')) {
     return {
       status: 400,
       code: 'INVALID_REQUEST',
-      message: `Dữ liệu gửi lên AI chưa hợp lệ (${rawMsg.slice(0, 180)}).`,
+      detail: redactSecrets(readableDetail),
+      message: `Dữ liệu gửi lên AI chưa hợp lệ (${redactSecrets(readableDetail).slice(0, 220)}).`,
     };
   }
   return {
     status: status >= 400 && status < 600 ? status : 500,
     code: 'AI_ERROR',
-    message: `Lỗi kết nối AI: ${rawMsg || 'Không thể xử lý yêu cầu lúc này. Vui lòng thử lại.'}`,
+    detail: redactSecrets(readableDetail),
+    message: `Lỗi kết nối AI: ${redactSecrets(readableDetail) || 'Không thể xử lý yêu cầu lúc này. Vui lòng thử lại.'}`,
   };
 }
 
@@ -1710,6 +1873,502 @@ ${combinedText ? `\nVĂN BẢN ĐẦU VÀO:\n${combinedText.slice(0, 60000)}` : 
 });
 
 // =========================================================================
+// 1D. TRỢ LÝ AI LIKI (SỬ DỤNG KHÓA API LIKI / GEMINI_API_KEY + INTERACTIONS API)
+// =========================================================================
+const likiRateLimitMap = new Map<string, number[]>();
+const LIKI_RATE_WINDOW_MS = 60_000;
+const LIKI_RATE_MAX_REQ = 25;
+const ALLOWED_LIKI_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp']);
+
+app.post('/api/liki/chat', async (req, res) => {
+  try {
+    await withTimeout(bootHydrationPromise, 2000, undefined);
+
+    // Xác thực người dùng đang đăng nhập (Token Bearer hoặc tài khoản active trên hệ thống)
+    const authHeader = String(req.headers.authorization || '').trim();
+    const bearerMatch = authHeader.match(/^Bearer\s+(.+)$/i);
+    const authPayload = verifyServerAuthToken(bearerMatch ? bearerMatch[1].trim() : '');
+    const bodyUserId = typeof req.body?.userId === 'string' ? req.body.userId.trim().toLowerCase() : '';
+    const authenticatedUser = authPayload
+      ? serverDb.users.find((u: any) => String(u?.id || '').trim().toLowerCase() === authPayload.uid.toLowerCase())
+      : bodyUserId
+      ? serverDb.users.find((u: any) => String(u?.id || '').trim().toLowerCase() === bodyUserId)
+      : null;
+
+    if (
+      !authenticatedUser ||
+      authenticatedUser.status === 'pending_approval' ||
+      authenticatedUser.status === 'rejected'
+    ) {
+      return res.status(401).json({
+        success: false,
+        code: 'UNAUTHORIZED',
+        error: 'Vui lòng đăng nhập bằng tài khoản hợp lệ để sử dụng Trợ lý AI LIKI.',
+      });
+    }
+
+    const rateKey = String(authenticatedUser.id || req.ip || 'anon').toLowerCase();
+    const nowMs = Date.now();
+    const recentTimestamps = (likiRateLimitMap.get(rateKey) || []).filter(
+      (ts) => nowMs - ts < LIKI_RATE_WINDOW_MS
+    );
+    if (recentTimestamps.length >= LIKI_RATE_MAX_REQ) {
+      return res.status(429).json({
+        success: false,
+        code: 'RATE_LIMITED',
+        error: 'Bạn đang gửi quá nhiều câu hỏi liên tiếp. Vui lòng đợi vài giây rồi thử lại!',
+      });
+    }
+    recentTimestamps.push(nowMs);
+    likiRateLimitMap.set(rateKey, recentTimestamps);
+
+    const rawBaseEnv = stripOptionalQuotes(
+      process.env.LIKI_BASE_URL || process.env.LIKI_API_URL || ''
+    );
+    let likiKey = resolveLikiApiKey();
+    if (isPlaceholderGeminiKey(likiKey) && rawBaseEnv && !isValidHttpUrl(rawBaseEnv) && looksLikeApiKeyToken(rawBaseEnv)) {
+      likiKey = normalizeLikiSecret(rawBaseEnv);
+    }
+    if (isPlaceholderGeminiKey(likiKey)) {
+      return res.status(503).json({
+        success: false,
+        code: 'MISSING_API_KEY',
+        error:
+          'Trợ lý AI LIKI chưa được gắn khóa API LIKI. Vui lòng thiết lập biến secret LIKI trong bảng Settings > Secrets (không dùng GEMINI_API_KEY).',
+      });
+    }
+
+    const rawMessages = Array.isArray(req.body?.messages) ? req.body.messages : [];
+    if (rawMessages.length === 0) {
+      return res.status(400).json({
+        success: false,
+        code: 'EMPTY_MESSAGES',
+        error: 'Vui lòng nhập nội dung câu hỏi cho Trợ lý AI LIKI.',
+      });
+    }
+
+    const subjectMode = typeof req.body?.subject === 'string' ? req.body.subject.trim() : 'auto';
+    const userRole = String(authenticatedUser.role || 'student');
+    const userName = String(authenticatedUser.name || 'Bạn').slice(0, 60);
+
+    const subjectFocusMap: Record<string, string> = {
+      auto: 'Tất cả 3 môn Toán Học, Vật Lý và Hóa Học THPT (GDPT 2018).',
+      math: 'Chuyên sâu Toán Học THPT (Đại số, Giải tích, Hình học không gian Oxyz, Xác suất thống kê).',
+      physics: 'Chuyên sâu Vật Lý THPT (Dao động, Sóng cơ/ánh sáng, Điện xoay chiều RLC, Vật lý hạt nhân, Nhiệt học).',
+      chemistry: 'Chuyên sâu Hóa Học THPT (Hóa đại cương, Vô cơ, Hữu cơ, Cân bằng phản ứng & Chuẩn độ).',
+      latex: 'Hỗ trợ giáo viên soạn câu hỏi đề thi THPT định dạng chuẩn BGD 2025 và mã LaTeX sạch ($...$, \\begin{ex}...\\end{ex}).',
+    };
+    const subjectFocus = subjectFocusMap[subjectMode] || subjectFocusMap.auto;
+
+    const systemInstruction = `Bạn là Trợ lý AI LIKI — trợ giảng thông minh tích hợp chính thức trong nền tảng học tập & luyện thi Toán Học LIKI (THPT Lớp 10, 11, 12 theo chương trình GDPT 2018 Việt Nam).
+Người đang trò chuyện: ${userName} (Vai trò: ${userRole === 'teacher' ? 'Giáo viên' : userRole === 'admin' ? 'Quản trị viên' : 'Học sinh'}).
+Trọng tâm hỗ trợ hiện tại: ${subjectFocus}
+
+NGUYÊN TẮC TRẢ LỜI:
+1. Trả lời bằng tiếng Việt rõ ràng, chính xác, thân thiện, có sư phạm; giải bài tập theo từng bước mạch lạc (Phương pháp -> Lời giải chi tiết -> Đáp số cuối cùng).
+2. MỌI công thức Toán, Vật Lý, ký hiệu Hóa Học BẮT BUỘC phải viết bằng cú pháp LaTeX chuẩn đặt trong cặp dấu $...$ (công thức cùng dòng) hoặc $$...$$ (công thức riêng dòng), ví dụ: $\\int_0^1 x^2 \\mathrm{d}x = \\frac{1}{3}$, $\\vec{u} = (1; -2; 3)$, $H_2SO_4 + 2NaOH \\to Na_2SO_4 + 2H_2O$. Không đặt công thức trong block code \`\`\` trừ khi người dùng yêu cầu mã nguồn LaTeX.
+3. Nếu người dùng gửi ảnh đề bài, hãy đọc kỹ đề bài/hình vẽ trong ảnh và giải từng bước chính xác; nếu ảnh mờ hoặc thiếu dữ kiện thì nói rõ chỗ chưa rõ để người dùng bổ sung.
+4. Giữ câu trả lời súc tích, dễ theo dõi trên khung trò chuyện; không bịa đặt số liệu hoặc kết quả không chắc chắn.`;
+
+    const sanitizedTurns = rawMessages
+      .slice(-16)
+      .map((m: any) => {
+        const role: 'user' | 'assistant' = m?.role === 'assistant' ? 'assistant' : 'user';
+        const text = typeof m?.text === 'string' ? m.text.trim().slice(0, 6000) : '';
+        const rawImg = m?.image;
+        let imageBlock: { type: 'image'; mime_type: string; data: string } | null = null;
+        if (
+          role === 'user' &&
+          rawImg &&
+          typeof rawImg.data === 'string' &&
+          typeof rawImg.mimeType === 'string' &&
+          ALLOWED_LIKI_IMAGE_MIMES.has(rawImg.mimeType)
+        ) {
+          const cleanB64 = rawImg.data
+            .replace(/^data:[^;]+;base64,/, '')
+            .replace(/\s+/g, '')
+            .trim();
+          if (
+            cleanB64.length > 0 &&
+            cleanB64.length <= 7_000_000 &&
+            /^[A-Za-z0-9+/]+={0,2}$/.test(cleanB64)
+          ) {
+            imageBlock = {
+              type: 'image',
+              mime_type: rawImg.mimeType,
+              data: cleanB64,
+            };
+          }
+        }
+        return { role, text, imageBlock };
+      })
+      .filter((t: { role: 'user' | 'assistant'; text: string; imageBlock: any }) => t.text || t.imageBlock);
+
+    // Chuẩn hóa thứ tự hội thoại: luôn bắt đầu bằng user, xen kẽ user/assistant, và kết thúc bằng user
+    const normalizedTurns: Array<{ role: 'user' | 'assistant'; content: any[] }> = [];
+    for (const turn of sanitizedTurns) {
+      const content: any[] = [];
+      if (turn.imageBlock) content.push(turn.imageBlock);
+      if (turn.text) content.push({ type: 'text', text: turn.text });
+      if (content.length === 0) continue;
+
+      if (normalizedTurns.length === 0 && turn.role === 'assistant') {
+        continue;
+      }
+      const prev = normalizedTurns[normalizedTurns.length - 1];
+      if (prev && prev.role === turn.role) {
+        prev.content.push(...content);
+      } else {
+        normalizedTurns.push({ role: turn.role, content });
+      }
+    }
+
+    if (normalizedTurns.length === 0 || normalizedTurns[normalizedTurns.length - 1].role !== 'user') {
+      return res.status(400).json({
+        success: false,
+        code: 'INVALID_TURN',
+        error: 'Lượt cuối cùng phải là câu hỏi của bạn.',
+      });
+    }
+
+    const customLikiBaseUrl = isValidHttpUrl(rawBaseEnv) ? rawBaseEnv : '';
+    const rawCustomModel = stripOptionalQuotes(process.env.LIKI_MODEL || '');
+    const customLikiModel =
+      rawCustomModel && !isValidHttpUrl(rawCustomModel) && !looksLikeApiKeyToken(rawCustomModel)
+        ? rawCustomModel
+        : '';
+    const hasAnyImage = normalizedTurns.some((t) =>
+      t.content.some((c: any) => c?.type === 'image')
+    );
+
+    type LikiProviderKind =
+      | 'gemini'
+      | 'openai_compat'
+      | 'anthropic';
+
+    let providerKind: LikiProviderKind = 'gemini';
+    let endpointUrl = '';
+    let modelName = customLikiModel || 'gemini-4-hydrogen';
+
+    if (customLikiBaseUrl) {
+      providerKind = 'openai_compat';
+      const trimmedBase = customLikiBaseUrl.replace(/\/+$/, '');
+      endpointUrl = trimmedBase.endsWith('/chat/completions')
+        ? trimmedBase
+        : `${trimmedBase}/chat/completions`;
+      modelName = customLikiModel || (likiKey.startsWith('sk-or-') ? 'google/gemini-2.5-flash' : 'gpt-4o-mini');
+    } else if (likiKey.startsWith('sk-ant-')) {
+      providerKind = 'anthropic';
+      endpointUrl = 'https://api.anthropic.com/v1/messages';
+      modelName = customLikiModel || 'claude-sonnet-4-20250514';
+    } else if (likiKey.startsWith('sk-or-')) {
+      providerKind = 'openai_compat';
+      endpointUrl = 'https://openrouter.ai/api/v1/chat/completions';
+      modelName = customLikiModel || 'google/gemini-2.5-flash';
+    } else if (likiKey.startsWith('gsk_')) {
+      providerKind = 'openai_compat';
+      endpointUrl = 'https://api.groq.com/openai/v1/chat/completions';
+      modelName =
+        customLikiModel ||
+        (hasAnyImage
+          ? 'meta-llama/llama-4-scout-17b-16e-instruct'
+          : 'llama-3.3-70b-versatile');
+    } else if (likiKey.startsWith('xai-')) {
+      providerKind = 'openai_compat';
+      endpointUrl = 'https://api.x.ai/v1/chat/completions';
+      modelName = customLikiModel || 'grok-3-mini';
+    } else if (likiKey.startsWith('sk-')) {
+      providerKind = 'openai_compat';
+      endpointUrl = 'https://api.openai.com/v1/chat/completions';
+      modelName = customLikiModel || 'gpt-4o-mini';
+    }
+
+    const startSseHeaders = () => {
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('Connection', 'keep-alive');
+      res.setHeader('X-Accel-Buffering', 'no');
+      if (typeof (res as any).flushHeaders === 'function') {
+        (res as any).flushHeaders();
+      }
+    };
+
+    let clientClosed = false;
+    req.on('close', () => {
+      clientClosed = true;
+    });
+
+    if (providerKind === 'gemini') {
+      const likiClient = createGeminiClientForKey(likiKey);
+      let interactionInput: any;
+      if (normalizedTurns.length === 1) {
+        const onlyContent = normalizedTurns[0].content;
+        if (onlyContent.length === 1 && onlyContent[0].type === 'text') {
+          interactionInput = onlyContent[0].text;
+        } else {
+          interactionInput = onlyContent;
+        }
+      } else {
+        interactionInput = normalizedTurns.map((turn) => ({
+          type: turn.role === 'assistant' ? 'model_output' : 'user_input',
+          content: turn.content,
+        }));
+      }
+
+      const stream = await likiClient.interactions.create({
+        model: modelName as any,
+        input: interactionInput,
+        system_instruction: systemInstruction,
+        stream: true,
+        store: false,
+      });
+
+      startSseHeaders();
+
+      for await (const event of stream as AsyncIterable<any>) {
+        if (clientClosed) break;
+        if (event?.event_type === 'step.delta' && event?.delta?.type === 'text' && event.delta.text) {
+          res.write(`data: ${JSON.stringify({ type: 'delta', text: event.delta.text })}\n\n`);
+        } else if (event?.event_type === 'error') {
+          const streamErr = classifyGeminiError(event.error || event, true);
+          res.write(`data: ${JSON.stringify({ type: 'error', message: streamErr.message })}\n\n`);
+          res.end();
+          return;
+        }
+      }
+
+      if (!clientClosed) {
+        res.write(`data: ${JSON.stringify({ type: 'done' })}\n\n`);
+        res.end();
+      }
+      return;
+    }
+
+    if (providerKind === 'anthropic') {
+      const anthropicMessages = normalizedTurns.map((turn) => ({
+        role: turn.role,
+        content: turn.content.map((block: any) =>
+          block.type === 'image'
+            ? {
+                type: 'image',
+                source: {
+                  type: 'base64',
+                  media_type: block.mime_type,
+                  data: block.data,
+                },
+              }
+            : { type: 'text', text: block.text }
+        ),
+      }));
+
+      const upstreamRes = await fetch(endpointUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': likiKey,
+          'anthropic-version': '2023-06-01',
+        },
+        body: JSON.stringify({
+          model: modelName,
+          max_tokens: 4096,
+          system: systemInstruction,
+          messages: anthropicMessages,
+          stream: true,
+        }),
+      });
+
+      if (!upstreamRes.ok) {
+        const errBodyText = await upstreamRes.text().catch(() => '');
+        const errObj: any = new Error(errBodyText || `HTTP ${upstreamRes.status}`);
+        errObj.status = upstreamRes.status;
+        errObj.body = errBodyText;
+        throw errObj;
+      }
+
+      startSseHeaders();
+      const reader = upstreamRes.body?.getReader();
+      if (!reader) {
+        throw new Error('Không đọc được luồng phản hồi từ API LIKI.');
+      }
+
+      const decoder = new TextDecoder('utf-8');
+      let sseBuffer = '';
+      while (true) {
+        if (clientClosed) break;
+        const { done, value } = await reader.read();
+        if (done) break;
+        sseBuffer += decoder.decode(value, { stream: true });
+        const events = sseBuffer.split(/\r?\n\r?\n/);
+        sseBuffer = events.pop() || '';
+        for (const rawEvent of events) {
+          for (const line of rawEvent.split(/\r?\n/)) {
+            const trimmed = line.trim();
+            if (!trimmed.startsWith('data:')) continue;
+            const jsonText = trimmed.slice(5).trim();
+            if (!jsonText || jsonText === '[DONE]') continue;
+            try {
+              const parsed = JSON.parse(jsonText);
+              const deltaText =
+                parsed?.type === 'content_block_delta' && parsed?.delta?.type === 'text_delta'
+                  ? parsed.delta.text
+                  : '';
+              if (deltaText) {
+                res.write(`data: ${JSON.stringify({ type: 'delta', text: deltaText })}\n\n`);
+              }
+            } catch {
+              // ignore partial SSE line
+            }
+          }
+        }
+      }
+
+      if (!clientClosed) {
+        res.write(`data: ${JSON.stringify({ type: 'done' })}\n\n`);
+        res.end();
+      }
+      return;
+    }
+
+    // OpenAI-compatible Chat Completions (OpenAI, OpenRouter, Groq, xAI, hoặc LIKI_BASE_URL)
+    const openAiMessages: any[] = [
+      { role: 'system', content: systemInstruction },
+      ...normalizedTurns.map((turn) => {
+        const hasImages = turn.content.some((b: any) => b.type === 'image');
+        if (!hasImages) {
+          return {
+            role: turn.role,
+            content: turn.content.map((b: any) => b.text).join('\n'),
+          };
+        }
+        return {
+          role: turn.role,
+          content: turn.content.map((b: any) =>
+            b.type === 'image'
+              ? {
+                  type: 'image_url',
+                  image_url: { url: `data:${b.mime_type};base64,${b.data}` },
+                }
+              : { type: 'text', text: b.text }
+          ),
+        };
+      }),
+    ];
+
+    const upstreamHeaders: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${likiKey}`,
+    };
+    if (endpointUrl.includes('openrouter.ai')) {
+      upstreamHeaders['HTTP-Referer'] =
+        stripOptionalQuotes(process.env.APP_URL || '') || 'https://toanhocliki.app';
+      upstreamHeaders['X-Title'] = 'Toan Hoc LIKI';
+    }
+
+    const callOpenAiCompat = (targetModel: string) =>
+      fetch(endpointUrl, {
+        method: 'POST',
+        headers: upstreamHeaders,
+        body: JSON.stringify({
+          model: targetModel,
+          messages: openAiMessages,
+          stream: true,
+        }),
+      });
+
+    let upstreamRes = await callOpenAiCompat(modelName);
+    if (
+      !upstreamRes.ok &&
+      endpointUrl.includes('openrouter.ai') &&
+      !customLikiModel &&
+      modelName !== 'openrouter/free' &&
+      (upstreamRes.status === 402 || upstreamRes.status === 404 || upstreamRes.status === 403)
+    ) {
+      await upstreamRes.text().catch(() => '');
+      upstreamRes = await callOpenAiCompat('openrouter/free');
+    }
+
+    if (!upstreamRes.ok) {
+      const errBodyText = await upstreamRes.text().catch(() => '');
+      const errObj: any = new Error(errBodyText || `HTTP ${upstreamRes.status}`);
+      errObj.status = upstreamRes.status;
+      errObj.body = errBodyText;
+      throw errObj;
+    }
+
+    startSseHeaders();
+    const reader = upstreamRes.body?.getReader();
+    if (!reader) {
+      throw new Error('Không đọc được luồng phản hồi từ API LIKI.');
+    }
+
+    const decoder = new TextDecoder('utf-8');
+    let sseBuffer = '';
+    while (true) {
+      if (clientClosed) break;
+      const { done, value } = await reader.read();
+      if (done) break;
+      sseBuffer += decoder.decode(value, { stream: true });
+      const lines = sseBuffer.split(/\r?\n/);
+      sseBuffer = lines.pop() || '';
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith('data:')) continue;
+        const jsonText = trimmed.slice(5).trim();
+        if (!jsonText || jsonText === '[DONE]') continue;
+        try {
+          const parsed = JSON.parse(jsonText);
+          if (parsed?.error) {
+            const streamErr = classifyGeminiError(
+              { status: parsed.error?.code || 500, error: parsed.error },
+              true
+            );
+            res.write(`data: ${JSON.stringify({ type: 'error', message: streamErr.message })}\n\n`);
+            res.end();
+            return;
+          }
+          const rawDelta = parsed?.choices?.[0]?.delta?.content;
+          const deltaText =
+            typeof rawDelta === 'string'
+              ? rawDelta
+              : Array.isArray(rawDelta)
+              ? rawDelta
+                  .filter((p: any) => p?.type === 'text' && typeof p?.text === 'string')
+                  .map((p: any) => p.text)
+                  .join('')
+              : '';
+          if (deltaText.length > 0) {
+            res.write(`data: ${JSON.stringify({ type: 'delta', text: deltaText })}\n\n`);
+          }
+        } catch {
+          // ignore partial SSE JSON
+        }
+      }
+    }
+
+    if (!clientClosed) {
+      res.write(`data: ${JSON.stringify({ type: 'done' })}\n\n`);
+      res.end();
+    }
+  } catch (error: any) {
+    const errInfo = classifyGeminiError(error, true);
+    console.warn('[LIKI AI] Error:', errInfo.code, redactSecrets(errInfo.detail));
+    if (!res.headersSent) {
+      return res.status(errInfo.status).json({
+        success: false,
+        code: errInfo.code,
+        error: errInfo.message,
+      });
+    }
+    try {
+      res.write(`data: ${JSON.stringify({ type: 'error', message: errInfo.message })}\n\n`);
+      res.end();
+    } catch {
+      // ignore socket write after close
+    }
+  }
+});
+
+// =========================================================================
 // HỆ THỐNG CƠ SỞ DỮ LIỆU ĐỒNG BỘ REAL-TIME GIỮA CÁC THIẾT BỊ (CROSS-MACHINE SYNC)
 // =========================================================================
 interface ServerDatabase {
@@ -1733,6 +2392,7 @@ interface ServerDatabase {
   deletedBroadcastIds?: string[];
   userNotifications?: Record<string, any[]>;
   deletedUserNotificationIds?: Record<string, string[]>;
+  passwordResetRequests?: any[];
   adminSettings?: {
     autoApproval?: {
       enabled: boolean;
@@ -1792,6 +2452,129 @@ function sanitizeUserForClient(user: any): any {
   return {
     ...safeUser,
     hasPassword: Boolean(passwordHash || _pw),
+  };
+}
+
+const SESSION_SIGNING_SECRET =
+  (process.env.SESSION_SECRET || '').trim() || crypto.randomBytes(32).toString('hex');
+const AUTH_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
+const PASSWORD_RESET_OTP_TTL_MS = 15 * 60 * 1000;
+const MAX_OTP_ATTEMPTS = 5;
+
+function issueServerAuthToken(user: any): string {
+  const now = Date.now();
+  const payload = {
+    uid: String(user?.id || '').trim(),
+    role: String(user?.role || 'student').trim(),
+    iat: now,
+    exp: now + AUTH_TOKEN_TTL_MS,
+  };
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', SESSION_SIGNING_SECRET)
+    .update(encoded)
+    .digest('base64url');
+  return `${encoded}.${sig}`;
+}
+
+function verifyServerAuthToken(token: string): { uid: string; role: string } | null {
+  if (!token || typeof token !== 'string') return null;
+  const parts = token.trim().split('.');
+  if (parts.length !== 2) return null;
+  const [encoded, sig] = parts;
+  if (!encoded || !sig) return null;
+  const expectedSig = crypto
+    .createHmac('sha256', SESSION_SIGNING_SECRET)
+    .update(encoded)
+    .digest('base64url');
+  if (!timingSafeTextEqual(sig, expectedSig)) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
+    if (!parsed || typeof parsed.uid !== 'string' || typeof parsed.role !== 'string') return null;
+    if (!Number.isFinite(parsed.exp) || Date.now() > parsed.exp) return null;
+    return { uid: parsed.uid, role: parsed.role };
+  } catch {
+    return null;
+  }
+}
+
+function requireAdminAuth(
+  req: express.Request,
+  res: express.Response,
+  next: express.NextFunction
+) {
+  const authHeader = String(req.headers.authorization || '').trim();
+  const match = authHeader.match(/^Bearer\s+(.+)$/i);
+  const token = match ? match[1].trim() : '';
+  const claims = verifyServerAuthToken(token);
+  if (!claims || claims.role !== 'admin') {
+    return res.status(401).json({
+      success: false,
+      reason: 'ADMIN_AUTH_REQUIRED',
+      error:
+        'Phiên quản trị không hợp lệ hoặc đã hết hạn. Vui lòng đăng nhập lại tài khoản Quản trị viên!',
+    });
+  }
+  const adminUser = (serverDb.users || []).find(
+    (u: any) =>
+      String(u?.id || '').trim().toLowerCase() === claims.uid.toLowerCase() &&
+      u?.role === 'admin' &&
+      u?.status !== 'rejected'
+  );
+  if (!adminUser) {
+    return res.status(403).json({
+      success: false,
+      reason: 'ADMIN_FORBIDDEN',
+      error: 'Bạn không có quyền Quản trị viên để thực hiện thao tác này!',
+    });
+  }
+  (req as any).authUser = adminUser;
+  next();
+}
+
+function maskEmailForPublic(email: string): string {
+  const trimmed = (email || '').trim();
+  const atIdx = trimmed.indexOf('@');
+  if (atIdx <= 0) return trimmed ? `${trimmed[0]}***` : '';
+  const local = trimmed.slice(0, atIdx);
+  const domain = trimmed.slice(atIdx + 1);
+  const visible = local.length <= 2 ? local[0] : local.slice(0, 2);
+  return `${visible}***@${domain}`;
+}
+
+function sanitizePasswordResetForPublic(r: any) {
+  if (!r || typeof r !== 'object') return null;
+  const now = Date.now();
+  let status = r.status || 'pending';
+  if (
+    status === 'otp_issued' &&
+    r.otpExpiresAt &&
+    new Date(r.otpExpiresAt).getTime() <= now
+  ) {
+    status = 'pending';
+  }
+  return {
+    id: r.id,
+    requestCode: r.requestCode,
+    userId: r.userId,
+    userName: r.userName,
+    maskedEmail: maskEmailForPublic(r.userEmail || ''),
+    userRole: r.userRole,
+    status,
+    requestedAt: r.requestedAt,
+    otpIssuedAt: status === 'otp_issued' ? r.otpIssuedAt : undefined,
+    otpExpiresAt: status === 'otp_issued' ? r.otpExpiresAt : undefined,
+    completedAt: r.completedAt,
+    rejectedReason: r.rejectedReason,
+  };
+}
+
+function sanitizePasswordResetForAdmin(r: any) {
+  if (!r || typeof r !== 'object') return null;
+  const { otpHash: _dropHash, ...safe } = r;
+  return {
+    ...safe,
+    maskedEmail: maskEmailForPublic(r.userEmail || ''),
   };
 }
 
@@ -1887,6 +2670,7 @@ function getCleanInitialDb(): ServerDatabase {
     deletedBroadcastIds: [],
     userNotifications: {},
     deletedUserNotificationIds: {},
+    passwordResetRequests: [],
     adminSettings: {
       autoApproval: {
         enabled: true,
@@ -1968,6 +2752,9 @@ function loadDatabase(): ServerDatabase {
       !Array.isArray(parsed.deletedUserNotificationIds)
         ? parsed.deletedUserNotificationIds
         : {};
+    parsed.passwordResetRequests = Array.isArray(parsed.passwordResetRequests)
+      ? parsed.passwordResetRequests
+      : [];
     // Cấu hình duyệt tự động mặc định nếu chưa có
     if (!parsed.adminSettings || !parsed.adminSettings.autoApproval) {
       parsed.adminSettings = {
@@ -2231,6 +3018,7 @@ async function hydrateDatabaseFromFirestoreOnBoot() {
       deletedClassesMetaRes,
       deletedLessonsMetaRes,
       adminConfigMetaRes,
+      passwordResetMetaRes,
       usersRes,
       classroomsRes,
       examsRes,
@@ -2246,6 +3034,7 @@ async function hydrateDatabaseFromFirestoreOnBoot() {
       getDoc(doc(fsDb, 'meta', 'deleted_classrooms')),
       getDoc(doc(fsDb, 'meta', 'deleted_lessons')),
       getDoc(doc(fsDb, 'system_settings', 'admin_config')),
+      getDoc(doc(fsDb, 'system_settings', 'password_reset_requests')),
       getDocs(collection(fsDb, 'users')),
       getDocs(collection(fsDb, 'classrooms')),
       getDocs(collection(fsDb, 'exams')),
@@ -2667,6 +3456,39 @@ async function hydrateDatabaseFromFirestoreOnBoot() {
       serverDb.liveQuizzes = Array.from(lqMap.values()).slice(0, 40);
     }
 
+    // 11. Hydrate Password Reset Requests (từ system_settings/password_reset_requests)
+    if (passwordResetMetaRes.status === 'fulfilled' && passwordResetMetaRes.value.exists()) {
+      const remoteItems = passwordResetMetaRes.value.data()?.items;
+      if (Array.isArray(remoteItems)) {
+        const reqMap = new Map<string, any>();
+        (serverDb.passwordResetRequests || []).forEach((r: any) => {
+          if (r && r.id) reqMap.set(r.id, r);
+        });
+        remoteItems.forEach((r: any) => {
+          if (!r || !r.id) return;
+          const existing = reqMap.get(r.id);
+          if (!existing) {
+            reqMap.set(r.id, r);
+            changed = true;
+          } else {
+            const existingTs = new Date(
+              existing.completedAt || existing.otpIssuedAt || existing.requestedAt || 0
+            ).getTime();
+            const remoteTs = new Date(
+              r.completedAt || r.otpIssuedAt || r.requestedAt || 0
+            ).getTime();
+            if (remoteTs > existingTs) {
+              reqMap.set(r.id, r);
+              changed = true;
+            }
+          }
+        });
+        serverDb.passwordResetRequests = Array.from(reqMap.values())
+          .sort((a: any, b: any) => new Date(b.requestedAt || 0).getTime() - new Date(a.requestedAt || 0).getTime())
+          .slice(0, 100);
+      }
+    }
+
     if (changed) {
       serverDb.version = (serverDb.version || 1) + 1;
       saveDatabase(serverDb);
@@ -2763,14 +3585,15 @@ app.post('/api/db/cleanup', (req, res) => {
   });
 });
 
-// 1. Lấy toàn bộ trạng thái cơ sở dữ liệu đồng bộ (ẩn hoàn toàn mật khẩu/hash)
+// 1. Lấy toàn bộ trạng thái cơ sở dữ liệu đồng bộ (ẩn hoàn toàn mật khẩu/hash và yêu cầu OTP)
 app.get('/api/db/state', async (_req, res) => {
   await withTimeout(bootHydrationPromise, 2500, undefined);
+  const { passwordResetRequests: _omitResetReqs, ...safeServerDb } = serverDb;
   res.json({
     success: true,
     version: serverDb.version,
     data: {
-      ...serverDb,
+      ...safeServerDb,
       users: (serverDb.users || []).map(sanitizeUserForClient),
     },
   });
@@ -2926,9 +3749,11 @@ app.post('/api/auth/login', async (req, res) => {
       }
     }
 
+    const authToken = issueServerAuthToken(targetUser);
     return res.json({
       success: true,
       user: sanitizeUserForClient(targetUser),
+      authToken,
     });
   } catch (err: any) {
     console.error('Lỗi xử lý đăng nhập /api/auth/login:', err);
@@ -2937,6 +3762,546 @@ app.post('/api/auth/login', async (req, res) => {
       error: 'Có lỗi máy chủ khi xác thực đăng nhập. Vui lòng thử lại!',
     });
   }
+});
+
+async function syncPasswordResetRequestsToFirestore(items: any[] = []) {
+  const fsDb = getServerFirestore();
+  if (!fsDb) return;
+  try {
+    const cleaned = (items || []).slice(0, 100).map((item) => {
+      const copy: Record<string, any> = {};
+      Object.entries(item || {}).forEach(([k, v]) => {
+        if (v !== undefined) copy[k] = v;
+      });
+      return copy;
+    });
+    await setDoc(
+      doc(fsDb, 'system_settings', 'password_reset_requests'),
+      {
+        items: cleaned,
+        updatedAt: new Date().toISOString(),
+      },
+      { merge: true }
+    );
+  } catch (err) {
+    console.warn('Cảnh báo không thể đồng bộ password_reset_requests lên Firestore:', err);
+  }
+}
+
+async function pushAdminPasswordResetNotification(reqItem: any) {
+  const adminUid = '25021822';
+  const notifId = `notif_pwr_${reqItem.id}`;
+  const notif = {
+    id: notifId,
+    userId: adminUid,
+    title: `Yêu cầu khôi phục mật khẩu (${reqItem.requestCode})`,
+    message: `${reqItem.userName} (${reqItem.userRole === 'teacher' ? 'Giáo viên' : 'Học sinh'} · ID: ${reqItem.userId}) yêu cầu đặt lại mật khẩu.${reqItem.verificationNote ? ` Ghi chú: ${reqItem.verificationNote}` : ''}`,
+    type: 'system',
+    timestamp: new Date().toISOString(),
+    isRead: false,
+    targetTab: 'admin_dashboard',
+    actionLabel: 'Mở Quản Trị',
+  };
+  if (!serverDb.userNotifications || typeof serverDb.userNotifications !== 'object') {
+    serverDb.userNotifications = {};
+  }
+  const current = Array.isArray(serverDb.userNotifications[adminUid])
+    ? serverDb.userNotifications[adminUid]
+    : [];
+  serverDb.userNotifications[adminUid] = [
+    notif,
+    ...current.filter((n: any) => n && n.id !== notifId),
+  ].slice(0, 60);
+  saveDatabase(serverDb);
+
+  const fsDb = getServerFirestore();
+  if (fsDb) {
+    try {
+      await setDoc(doc(fsDb, 'user_notifications', notifId), notif, { merge: true });
+    } catch {}
+  }
+}
+
+async function resolveUserForPasswordReset(rawIdentifier: string) {
+  const trimmed = String(rawIdentifier || '').trim();
+  const iden = trimmed.toLowerCase();
+  if (!iden) return null;
+
+  let targetUser = (serverDb.users || []).find(
+    (u: any) =>
+      (u?.email || '').trim().toLowerCase() === iden ||
+      (u?.id || '').trim().toLowerCase() === iden
+  );
+
+  if (!targetUser) {
+    const fsUser = await findFirestoreUserByIdentifier(trimmed);
+    if (fsUser) {
+      targetUser = fsUser;
+    }
+  }
+
+  if (!targetUser && (iden === '25021822' || iden === 'daon36124@gmail.com')) {
+    targetUser = buildDefaultAdminRecord();
+  }
+
+  return targetUser || null;
+}
+
+async function applyUserNewPassword(userId: string, newPlainPassword: string) {
+  const passwordHash = hashPasswordScrypt(newPlainPassword);
+  const nowIso = new Date().toISOString();
+  const idx = (serverDb.users || []).findIndex(
+    (u: any) => String(u?.id || '').trim().toLowerCase() === String(userId || '').trim().toLowerCase()
+  );
+
+  let updatedUser: any = null;
+  if (idx >= 0) {
+    const copy = {
+      ...serverDb.users[idx],
+      passwordHash,
+      hasPassword: true,
+      passwordChangedAt: nowIso,
+    };
+    delete copy.password;
+    serverDb.users[idx] = copy;
+    updatedUser = copy;
+  } else {
+    const fsUser = await findFirestoreUserByIdentifier(userId);
+    if (fsUser) {
+      const copy = {
+        ...fsUser,
+        passwordHash,
+        hasPassword: true,
+        passwordChangedAt: nowIso,
+      };
+      delete copy.password;
+      serverDb.users.push(copy);
+      updatedUser = copy;
+    }
+  }
+
+  if (updatedUser) {
+    serverDb.version = (serverDb.version || 1) + 1;
+    saveDatabase(serverDb);
+    const fsDb = getServerFirestore();
+    if (fsDb) {
+      try {
+        await setDoc(
+          doc(fsDb, 'users', updatedUser.id),
+          {
+            passwordHash,
+            hasPassword: true,
+            passwordChangedAt: nowIso,
+            password: deleteField(),
+          },
+          { merge: true }
+        );
+      } catch (err) {
+        console.warn('Cảnh báo không thể cập nhật mật khẩu mới lên Firestore:', err);
+      }
+    }
+  }
+
+  return updatedUser;
+}
+
+// 1c. Gửi yêu cầu khôi phục mật khẩu (Học sinh / Giáo viên)
+app.post('/api/auth/forgot-password/request', async (req, res) => {
+  try {
+    const { identifier, verificationNote } = req.body || {};
+    const rawIden = typeof identifier === 'string' ? identifier.trim() : '';
+    const note = typeof verificationNote === 'string' ? verificationNote.trim().slice(0, 200) : '';
+
+    if (!rawIden) {
+      return res.status(400).json({
+        success: false,
+        error: 'Vui lòng nhập Email hoặc Mã ID tài khoản cần khôi phục!',
+      });
+    }
+
+    await withTimeout(bootHydrationPromise, 2000, undefined);
+
+    const targetUser = await resolveUserForPasswordReset(rawIden);
+    if (!targetUser) {
+      return res.status(404).json({
+        success: false,
+        reason: 'USER_NOT_FOUND',
+        error: 'Không tìm thấy tài khoản nào khớp với Email hoặc Mã ID này!',
+      });
+    }
+
+    if (targetUser.role === 'admin') {
+      return res.status(403).json({
+        success: false,
+        reason: 'ADMIN_PROTECTED',
+        error:
+          'Tài khoản Quản trị viên được bảo vệ trực tiếp trên máy chủ. Vui lòng cập nhật biến môi trường ADMIN_INITIAL_PASSWORD trong phần Settings > Secrets và khởi động lại ứng dụng.',
+      });
+    }
+
+    if (targetUser.status === 'pending_approval') {
+      return res.status(403).json({
+        success: false,
+        reason: 'PENDING_APPROVAL',
+        error: 'Tài khoản này đang chờ Admin phê duyệt kích hoạt, chưa thể đặt lại mật khẩu.',
+      });
+    }
+
+    if (targetUser.status === 'rejected') {
+      return res.status(403).json({
+        success: false,
+        reason: 'REJECTED',
+        error: 'Tài khoản này đã bị từ chối phê duyệt. Vui lòng liên hệ Ban Quản Trị.',
+      });
+    }
+
+    if (!Array.isArray(serverDb.passwordResetRequests)) {
+      serverDb.passwordResetRequests = [];
+    }
+
+    const uidLower = String(targetUser.id || '').trim().toLowerCase();
+    const nowIso = new Date().toISOString();
+    const nowMs = Date.now();
+
+    // Nếu người dùng đã có yêu cầu đang chờ / đang có OTP còn hạn trong 30 giây gần đây thì tái sử dụng
+    const existingActive = serverDb.passwordResetRequests.find(
+      (r: any) =>
+        r &&
+        String(r.userId || '').trim().toLowerCase() === uidLower &&
+        (r.status === 'pending' ||
+          (r.status === 'otp_issued' && r.otpExpiresAt && new Date(r.otpExpiresAt).getTime() > nowMs))
+    );
+
+    if (existingActive) {
+      if (note && note !== existingActive.verificationNote) {
+        existingActive.verificationNote = note;
+        saveDatabase(serverDb);
+        syncPasswordResetRequestsToFirestore(serverDb.passwordResetRequests).catch(() => {});
+      }
+      return res.json({
+        success: true,
+        reused: true,
+        request: sanitizePasswordResetForPublic(existingActive),
+      });
+    }
+
+    const requestCode = `KP${crypto.randomInt(1000, 10000)}`;
+    const newReq = {
+      id: `pwr_${nowMs}_${crypto.randomBytes(3).toString('hex')}`,
+      requestCode,
+      userId: targetUser.id,
+      userName: targetUser.name || targetUser.id,
+      userEmail: targetUser.email || '',
+      userRole: targetUser.role === 'teacher' ? 'teacher' : 'student',
+      userGrade: targetUser.grade || 12,
+      verificationNote: note,
+      status: 'pending',
+      requestedAt: nowIso,
+      attempts: 0,
+    };
+
+    serverDb.passwordResetRequests = [newReq, ...serverDb.passwordResetRequests].slice(0, 100);
+    serverDb.version = (serverDb.version || 1) + 1;
+    saveDatabase(serverDb);
+
+    await Promise.allSettled([
+      syncPasswordResetRequestsToFirestore(serverDb.passwordResetRequests),
+      pushAdminPasswordResetNotification(newReq),
+    ]);
+
+    return res.json({
+      success: true,
+      request: sanitizePasswordResetForPublic(newReq),
+    });
+  } catch (err) {
+    console.error('Lỗi /api/auth/forgot-password/request:', err);
+    return res.status(500).json({
+      success: false,
+      error: 'Không thể tạo yêu cầu khôi phục mật khẩu lúc này. Vui lòng thử lại!',
+    });
+  }
+});
+
+// 1d. Kiểm tra trạng thái yêu cầu khôi phục mật khẩu hiện tại của người dùng
+app.get('/api/auth/forgot-password/status', async (req, res) => {
+  try {
+    const rawIden = String(req.query?.identifier || '').trim();
+    if (!rawIden) {
+      return res.status(400).json({ success: false, error: 'Thiếu Email hoặc Mã ID!' });
+    }
+
+    await withTimeout(bootHydrationPromise, 2000, undefined);
+
+    const targetUser = await resolveUserForPasswordReset(rawIden);
+    if (!targetUser || targetUser.role === 'admin') {
+      return res.status(404).json({ success: false, error: 'Không tìm thấy yêu cầu phù hợp!' });
+    }
+
+    const uidLower = String(targetUser.id || '').trim().toLowerCase();
+    const list = Array.isArray(serverDb.passwordResetRequests) ? serverDb.passwordResetRequests : [];
+    const latest = list.find(
+      (r: any) => r && String(r.userId || '').trim().toLowerCase() === uidLower
+    );
+
+    if (!latest) {
+      return res.status(404).json({ success: false, error: 'Chưa có yêu cầu khôi phục nào!' });
+    }
+
+    return res.json({
+      success: true,
+      request: sanitizePasswordResetForPublic(latest),
+    });
+  } catch {
+    return res.status(500).json({ success: false, error: 'Lỗi kiểm tra trạng thái khôi phục!' });
+  }
+});
+
+// 1e. Xác nhận mã OTP 6 chữ số do Admin cấp và đặt lại mật khẩu mới
+app.post('/api/auth/forgot-password/confirm', async (req, res) => {
+  try {
+    const { identifier, otp, newPassword } = req.body || {};
+    const rawIden = typeof identifier === 'string' ? identifier.trim() : '';
+    const cleanOtp = typeof otp === 'string' ? otp.trim().replace(/\s+/g, '') : '';
+    const cleanPass = typeof newPassword === 'string' ? newPassword.trim() : '';
+
+    if (!rawIden) {
+      return res.status(400).json({ success: false, error: 'Vui lòng nhập Email hoặc Mã ID tài khoản!' });
+    }
+    if (!/^\d{6}$/.test(cleanOtp)) {
+      return res.status(400).json({ success: false, error: 'Mã xác nhận OTP phải gồm đúng 6 chữ số!' });
+    }
+    if (cleanPass.length < 8 || cleanPass.length > 128) {
+      return res.status(400).json({
+        success: false,
+        error: 'Mật khẩu mới phải có từ 8 đến 128 ký tự!',
+      });
+    }
+
+    await withTimeout(bootHydrationPromise, 2000, undefined);
+
+    const targetUser = await resolveUserForPasswordReset(rawIden);
+    if (!targetUser) {
+      return res.status(404).json({ success: false, error: 'Không tìm thấy tài khoản trên hệ thống!' });
+    }
+    if (targetUser.role === 'admin') {
+      return res.status(403).json({
+        success: false,
+        error: 'Không thể đặt lại mật khẩu Quản trị viên qua luồng công khai.',
+      });
+    }
+
+    const uidLower = String(targetUser.id || '').trim().toLowerCase();
+    const list = Array.isArray(serverDb.passwordResetRequests) ? serverDb.passwordResetRequests : [];
+    const reqIndex = list.findIndex(
+      (r: any) =>
+        r &&
+        String(r.userId || '').trim().toLowerCase() === uidLower &&
+        r.status === 'otp_issued'
+    );
+
+    if (reqIndex < 0) {
+      return res.status(400).json({
+        success: false,
+        error:
+          'Tài khoản này chưa có mã xác nhận (OTP) đang hoạt động. Vui lòng gửi yêu cầu hoặc liên hệ Admin cấp mã!',
+      });
+    }
+
+    const resetReq = list[reqIndex];
+    if (!resetReq.otpExpiresAt || new Date(resetReq.otpExpiresAt).getTime() <= Date.now()) {
+      resetReq.status = 'pending';
+      delete resetReq.otpHash;
+      saveDatabase(serverDb);
+      syncPasswordResetRequestsToFirestore(serverDb.passwordResetRequests).catch(() => {});
+      return res.status(400).json({
+        success: false,
+        error: 'Mã xác nhận OTP đã hết hạn (15 phút). Vui lòng nhờ Admin cấp lại mã mới!',
+      });
+    }
+
+    const currentAttempts = Number(resetReq.attempts || 0);
+    if (currentAttempts >= MAX_OTP_ATTEMPTS) {
+      resetReq.status = 'locked';
+      delete resetReq.otpHash;
+      saveDatabase(serverDb);
+      syncPasswordResetRequestsToFirestore(serverDb.passwordResetRequests).catch(() => {});
+      return res.status(429).json({
+        success: false,
+        error: 'Bạn đã nhập sai mã OTP quá 5 lần. Vui lòng gửi yêu cầu mới để được cấp mã khác!',
+      });
+    }
+
+    const isOtpMatch = verifyPasswordScrypt(cleanOtp, resetReq.otpHash);
+    if (!isOtpMatch) {
+      const nextAttempts = currentAttempts + 1;
+      resetReq.attempts = nextAttempts;
+      if (nextAttempts >= MAX_OTP_ATTEMPTS) {
+        resetReq.status = 'locked';
+        delete resetReq.otpHash;
+      }
+      saveDatabase(serverDb);
+      syncPasswordResetRequestsToFirestore(serverDb.passwordResetRequests).catch(() => {});
+      const remain = Math.max(0, MAX_OTP_ATTEMPTS - nextAttempts);
+      return res.status(401).json({
+        success: false,
+        error:
+          remain > 0
+            ? `Mã xác nhận OTP chưa chính xác! Bạn còn ${remain} lần thử.`
+            : 'Bạn đã nhập sai mã OTP 5 lần. Mã hiện tại đã bị khóa, vui lòng gửi yêu cầu mới!',
+      });
+    }
+
+    const updatedUser = await applyUserNewPassword(targetUser.id, cleanPass);
+    if (!updatedUser) {
+      return res.status(500).json({
+        success: false,
+        error: 'Không thể cập nhật mật khẩu cho tài khoản lúc này. Vui lòng thử lại!',
+      });
+    }
+
+    resetReq.status = 'completed';
+    resetReq.completedAt = new Date().toISOString();
+    delete resetReq.otpHash;
+    saveDatabase(serverDb);
+    syncPasswordResetRequestsToFirestore(serverDb.passwordResetRequests).catch(() => {});
+
+    return res.json({
+      success: true,
+      identifier: updatedUser.email || updatedUser.id,
+      userName: updatedUser.name,
+    });
+  } catch (err) {
+    console.error('Lỗi /api/auth/forgot-password/confirm:', err);
+    return res.status(500).json({
+      success: false,
+      error: 'Có lỗi máy chủ khi đặt lại mật khẩu. Vui lòng thử lại!',
+    });
+  }
+});
+
+// 1f. Admin lấy danh sách yêu cầu khôi phục mật khẩu
+app.get('/api/auth/forgot-password/admin/list', requireAdminAuth, async (_req, res) => {
+  await withTimeout(bootHydrationPromise, 2000, undefined);
+  const items = (serverDb.passwordResetRequests || [])
+    .map(sanitizePasswordResetForAdmin)
+    .filter(Boolean);
+  res.json({ success: true, requests: items });
+});
+
+// 1g. Admin cấp mã xác nhận OTP 6 chữ số (hiệu lực 15 phút)
+app.post('/api/auth/forgot-password/admin/issue-otp', requireAdminAuth, async (req, res) => {
+  const { requestId } = req.body || {};
+  const rid = typeof requestId === 'string' ? requestId.trim() : '';
+  if (!rid) {
+    return res.status(400).json({ success: false, error: 'Thiếu requestId!' });
+  }
+  const list = Array.isArray(serverDb.passwordResetRequests) ? serverDb.passwordResetRequests : [];
+  const target = list.find((r: any) => r && r.id === rid);
+  if (!target) {
+    return res.status(404).json({ success: false, error: 'Không tìm thấy yêu cầu khôi phục!' });
+  }
+
+  const otp = String(crypto.randomInt(100000, 1000000));
+  const nowMs = Date.now();
+  target.otpHash = hashPasswordScrypt(otp);
+  target.otpIssuedAt = new Date(nowMs).toISOString();
+  target.otpExpiresAt = new Date(nowMs + PASSWORD_RESET_OTP_TTL_MS).toISOString();
+  target.status = 'otp_issued';
+  target.attempts = 0;
+  delete target.rejectedReason;
+
+  serverDb.version = (serverDb.version || 1) + 1;
+  saveDatabase(serverDb);
+  syncPasswordResetRequestsToFirestore(serverDb.passwordResetRequests).catch(() => {});
+
+  return res.json({
+    success: true,
+    otp,
+    request: sanitizePasswordResetForAdmin(target),
+  });
+});
+
+// 1h. Admin đặt lại mật khẩu mới trực tiếp cho yêu cầu khôi phục
+app.post('/api/auth/forgot-password/admin/reset-password', requireAdminAuth, async (req, res) => {
+  const { requestId, newPassword } = req.body || {};
+  const rid = typeof requestId === 'string' ? requestId.trim() : '';
+  const cleanPass = typeof newPassword === 'string' ? newPassword.trim() : '';
+  if (!rid) {
+    return res.status(400).json({ success: false, error: 'Thiếu requestId!' });
+  }
+  if (cleanPass.length < 8 || cleanPass.length > 128) {
+    return res.status(400).json({
+      success: false,
+      error: 'Mật khẩu mới phải có từ 8 đến 128 ký tự!',
+    });
+  }
+
+  const list = Array.isArray(serverDb.passwordResetRequests) ? serverDb.passwordResetRequests : [];
+  const target = list.find((r: any) => r && r.id === rid);
+  if (!target) {
+    return res.status(404).json({ success: false, error: 'Không tìm thấy yêu cầu khôi phục!' });
+  }
+
+  const updatedUser = await applyUserNewPassword(target.userId, cleanPass);
+  if (!updatedUser) {
+    return res.status(404).json({ success: false, error: 'Không tìm thấy tài khoản tương ứng!' });
+  }
+
+  target.status = 'completed_by_admin';
+  target.completedAt = new Date().toISOString();
+  delete target.otpHash;
+  delete target.rejectedReason;
+  saveDatabase(serverDb);
+  syncPasswordResetRequestsToFirestore(serverDb.passwordResetRequests).catch(() => {});
+
+  return res.json({
+    success: true,
+    request: sanitizePasswordResetForAdmin(target),
+  });
+});
+
+// 1i. Admin từ chối yêu cầu khôi phục mật khẩu
+app.post('/api/auth/forgot-password/admin/reject', requireAdminAuth, (req, res) => {
+  const { requestId, reason } = req.body || {};
+  const rid = typeof requestId === 'string' ? requestId.trim() : '';
+  const cleanReason =
+    typeof reason === 'string' && reason.trim()
+      ? reason.trim().slice(0, 200)
+      : 'Thông tin xác minh chưa khớp với chủ tài khoản.';
+  if (!rid) {
+    return res.status(400).json({ success: false, error: 'Thiếu requestId!' });
+  }
+
+  const list = Array.isArray(serverDb.passwordResetRequests) ? serverDb.passwordResetRequests : [];
+  const target = list.find((r: any) => r && r.id === rid);
+  if (!target) {
+    return res.status(404).json({ success: false, error: 'Không tìm thấy yêu cầu khôi phục!' });
+  }
+
+  target.status = 'rejected';
+  target.rejectedReason = cleanReason;
+  target.completedAt = new Date().toISOString();
+  delete target.otpHash;
+  saveDatabase(serverDb);
+  syncPasswordResetRequestsToFirestore(serverDb.passwordResetRequests).catch(() => {});
+
+  return res.json({
+    success: true,
+    request: sanitizePasswordResetForAdmin(target),
+  });
+});
+
+// 1j. Admin xóa bản ghi yêu cầu khôi phục mật khẩu đã xử lý
+app.delete('/api/auth/forgot-password/admin/:requestId', requireAdminAuth, (req, res) => {
+  const rid = String(req.params?.requestId || '').trim();
+  const list = Array.isArray(serverDb.passwordResetRequests) ? serverDb.passwordResetRequests : [];
+  const next = list.filter((r: any) => r && r.id !== rid);
+  if (next.length !== list.length) {
+    serverDb.passwordResetRequests = next;
+    saveDatabase(serverDb);
+    syncPasswordResetRequestsToFirestore(serverDb.passwordResetRequests).catch(() => {});
+  }
+  return res.json({ success: true });
 });
 
 // 2. Đăng ký tài khoản mới (gửi yêu cầu đến Admin, hỗ trợ trường ID tự đặt)

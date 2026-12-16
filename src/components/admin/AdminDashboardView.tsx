@@ -6,8 +6,17 @@ import {
   TeachingSubject,
   TEACHING_SUBJECTS,
   DatabaseHealthReport,
+  PasswordResetRequest,
 } from '../../types/math';
-import { dbFetchHealthStats, dbRunAdminCleanup } from '../../services/dbSyncService';
+import {
+  dbFetchHealthStats,
+  dbRunAdminCleanup,
+  dbAdminFetchPasswordResetRequests,
+  dbAdminIssuePasswordResetOtp,
+  dbAdminResetPasswordForRequest,
+  dbAdminRejectPasswordResetRequest,
+  dbAdminDeletePasswordResetRequest,
+} from '../../services/dbSyncService';
 import {
   Users,
   ShieldAlert,
@@ -23,6 +32,9 @@ import {
   Eye,
   EyeOff,
   Key,
+  KeyRound,
+  Copy,
+  Check,
   RefreshCw,
   Trash2,
   ToggleLeft,
@@ -70,17 +82,62 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   onDeleteCheatLog,
   onClearCheatLogs,
 }) => {
-  const [activeTab, setActiveTab] = useState<'users' | 'pending_requests' | 'cheat_logs' | 'db_health'>('users');
+  const [activeTab, setActiveTab] = useState<
+    'users' | 'pending_requests' | 'password_resets' | 'cheat_logs' | 'db_health'
+  >('users');
   const [approvalMessage, setApprovalMessage] = useState<string | null>(null);
   const [isBulkApproving, setIsBulkApproving] = useState(false);
   const [confirmClearAllLogs, setConfirmClearAllLogs] = useState(false);
   const [isClearingLogs, setIsClearingLogs] = useState(false);
+
+  // Password reset requests queue state (Admin)
+  const [passwordResetRequests, setPasswordResetRequests] = useState<PasswordResetRequest[]>([]);
+  const [isLoadingResetRequests, setIsLoadingResetRequests] = useState(false);
+  const [resetRequestsError, setResetRequestsError] = useState<string | null>(null);
+  const [issuedOtpMap, setIssuedOtpMap] = useState<Record<string, string>>({});
+  const [copiedResetId, setCopiedResetId] = useState<string | null>(null);
+  const [busyResetReqId, setBusyResetReqId] = useState<string | null>(null);
+  const [directResetTarget, setDirectResetTarget] = useState<PasswordResetRequest | null>(null);
+  const [directResetNewPass, setDirectResetNewPass] = useState<string>('');
+  const [showDirectResetPass, setShowDirectResetPass] = useState<boolean>(false);
+  const [directResetError, setDirectResetError] = useState<string | null>(null);
+  const [rejectResetTarget, setRejectResetTarget] = useState<PasswordResetRequest | null>(null);
+  const [rejectResetReason, setRejectResetReason] = useState<string>('');
 
   // DB Health & Maintenance state
   const [dbHealth, setDbHealth] = useState<DatabaseHealthReport | null>(null);
   const [isLoadingHealth, setIsLoadingHealth] = useState(false);
   const [runningCleanupAction, setRunningCleanupAction] = useState<string | null>(null);
   const [cleanupNotice, setCleanupNotice] = useState<string | null>(null);
+
+  const loadPasswordResetRequests = useCallback(async (silent = false) => {
+    if (!silent) setIsLoadingResetRequests(true);
+    try {
+      const res = await dbAdminFetchPasswordResetRequests();
+      if (res.success) {
+        setPasswordResetRequests(res.requests);
+        setResetRequestsError(null);
+      } else if (res.error) {
+        setResetRequestsError(res.error);
+      }
+    } finally {
+      if (!silent) setIsLoadingResetRequests(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadPasswordResetRequests(false);
+    const timer = setInterval(() => {
+      void loadPasswordResetRequests(true);
+    }, 10000);
+    return () => clearInterval(timer);
+  }, [loadPasswordResetRequests]);
+
+  useEffect(() => {
+    if (activeTab === 'password_resets') {
+      void loadPasswordResetRequests(false);
+    }
+  }, [activeTab, loadPasswordResetRequests]);
 
   const loadDbHealth = useCallback(async () => {
     setIsLoadingHealth(true);
@@ -278,6 +335,128 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     setEditPasswordSuccess(null);
   };
 
+  const pendingPasswordResetCount = useMemo(
+    () =>
+      passwordResetRequests.filter(
+        (r) => r.status === 'pending' || r.status === 'otp_issued'
+      ).length,
+    [passwordResetRequests]
+  );
+
+  const handleIssueOtpForRequest = async (reqItem: PasswordResetRequest) => {
+    setBusyResetReqId(reqItem.id);
+    setResetRequestsError(null);
+    try {
+      const res = await dbAdminIssuePasswordResetOtp(reqItem.id);
+      if (!res.success || !res.otp) {
+        setResetRequestsError(res.error || 'Không thể cấp mã OTP!');
+        return;
+      }
+      setIssuedOtpMap((prev) => ({ ...prev, [reqItem.id]: res.otp! }));
+      if (res.request) {
+        setPasswordResetRequests((prev) =>
+          prev.map((item) => (item.id === reqItem.id ? res.request! : item))
+        );
+      }
+      setApprovalMessage(
+        `Đã cấp mã OTP 6 số cho "${reqItem.userName}" (Mã: ${res.otp} · hiệu lực 15 phút).`
+      );
+      setTimeout(() => setApprovalMessage(null), 5000);
+    } finally {
+      setBusyResetReqId(null);
+    }
+  };
+
+  const handleCopyOtpCode = async (reqId: string, code: string) => {
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopiedResetId(reqId);
+      setTimeout(() => {
+        setCopiedResetId((cur) => (cur === reqId ? null : cur));
+      }, 2000);
+    } catch {}
+  };
+
+  const handleOpenDirectResetModal = (reqItem: PasswordResetRequest) => {
+    setDirectResetTarget(reqItem);
+    setDirectResetNewPass(generateRandomPassword());
+    setShowDirectResetPass(true);
+    setDirectResetError(null);
+  };
+
+  const handleSubmitDirectReset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!directResetTarget) return;
+    setDirectResetError(null);
+    const trimmed = directResetNewPass.trim();
+    if (trimmed.length < 8) {
+      setDirectResetError('Mật khẩu mới phải có tối thiểu 8 ký tự!');
+      return;
+    }
+    setBusyResetReqId(directResetTarget.id);
+    try {
+      const res = await dbAdminResetPasswordForRequest(directResetTarget.id, trimmed);
+      if (!res.success) {
+        setDirectResetError(res.error || 'Không thể đặt lại mật khẩu!');
+        return;
+      }
+      if (res.request) {
+        setPasswordResetRequests((prev) =>
+          prev.map((item) => (item.id === directResetTarget.id ? res.request! : item))
+        );
+      }
+      setIssuedOtpMap((prev) => {
+        const next = { ...prev };
+        delete next[directResetTarget.id];
+        return next;
+      });
+      setApprovalMessage(
+        `Đã đặt lại mật khẩu mới cho "${directResetTarget.userName}" (${directResetTarget.userId}) thành công!`
+      );
+      setDirectResetTarget(null);
+      setTimeout(() => setApprovalMessage(null), 4500);
+    } finally {
+      setBusyResetReqId(null);
+    }
+  };
+
+  const handleConfirmRejectReset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!rejectResetTarget) return;
+    setBusyResetReqId(rejectResetTarget.id);
+    try {
+      const res = await dbAdminRejectPasswordResetRequest(
+        rejectResetTarget.id,
+        rejectResetReason.trim()
+      );
+      if (!res.success) {
+        setResetRequestsError(res.error || 'Không thể từ chối yêu cầu!');
+        return;
+      }
+      if (res.request) {
+        setPasswordResetRequests((prev) =>
+          prev.map((item) => (item.id === rejectResetTarget.id ? res.request! : item))
+        );
+      }
+      setRejectResetTarget(null);
+      setRejectResetReason('');
+    } finally {
+      setBusyResetReqId(null);
+    }
+  };
+
+  const handleDeleteResetRequest = async (reqId: string) => {
+    setBusyResetReqId(reqId);
+    try {
+      const ok = await dbAdminDeletePasswordResetRequest(reqId);
+      if (ok) {
+        setPasswordResetRequests((prev) => prev.filter((r) => r.id !== reqId));
+      }
+    } finally {
+      setBusyResetReqId(null);
+    }
+  };
+
   const handleSaveEditPassword = (e: React.FormEvent) => {
     e.preventDefault();
     setEditPasswordError(null);
@@ -473,6 +652,21 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
             </button>
             <button
               type="button"
+              onClick={() => setActiveTab('password_resets')}
+              className={`px-3.5 py-2 rounded-xl transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+                activeTab === 'password_resets' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <KeyRound size={14} className={pendingPasswordResetCount > 0 ? 'text-indigo-600' : ''} />
+              <span>Khôi Phục MK</span>
+              {pendingPasswordResetCount > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full bg-indigo-600 text-white font-mono tabular-nums text-[10px] font-bold">
+                  {pendingPasswordResetCount}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
               onClick={() => setActiveTab('cheat_logs')}
               className={`px-3.5 py-2 rounded-xl transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
                 activeTab === 'cheat_logs' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
@@ -567,6 +761,32 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                   <span>Xem Chi Tiết</span>
                 </button>
               </div>
+            </div>
+          )}
+
+          {pendingPasswordResetCount > 0 && (
+            <div className="p-4 rounded-2xl bg-indigo-50 border border-indigo-200 text-indigo-950 text-xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 animate-in fade-in shadow-xs">
+              <div className="flex items-center gap-3">
+                <div className="w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center font-bold font-mono tabular-nums text-sm shrink-0">
+                  {pendingPasswordResetCount}
+                </div>
+                <div>
+                  <h5 className="font-extrabold text-xs text-indigo-950">
+                    Có {pendingPasswordResetCount} yêu cầu khôi phục mật khẩu đang chờ xử lý
+                  </h5>
+                  <p className="text-[11px] text-indigo-800 mt-0.5">
+                    Giáo viên hoặc học sinh vừa quên mật khẩu và cần Admin cấp mã OTP 6 chữ số hoặc đặt lại mật khẩu mới.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveTab('password_resets')}
+                className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs transition-colors shrink-0 shadow-xs flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              >
+                <KeyRound size={14} />
+                <span>Xử Lý Khôi Phục MK</span>
+              </button>
             </div>
           )}
 
@@ -1021,6 +1241,232 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                   </div>
                 </div>
               ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB: YÊU CẦU KHÔI PHỤC MẬT KHẨU */}
+      {activeTab === 'password_resets' && (
+        <div className="space-y-5">
+          <div className="p-5 rounded-3xl bg-white border border-slate-200 shadow-xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+            <div>
+              <span className="text-xs font-bold uppercase tracking-wider text-indigo-600 flex items-center gap-1.5">
+                <KeyRound size={15} />
+                <span>Hàng Đợi Khôi Phục Mật Khẩu ({passwordResetRequests.length})</span>
+              </span>
+              <h3 className="text-xl font-black text-slate-900 mt-1">
+                Cấp Mã OTP Hoặc Đặt Lại Mật Khẩu Người Dùng
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Admin có thể cấp mã OTP 6 chữ số (hiệu lực 15 phút) để người dùng tự đặt mật khẩu mới hoặc đặt lại trực tiếp tại đây.
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => void loadPasswordResetRequests(false)}
+              disabled={isLoadingResetRequests}
+              className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0"
+            >
+              <RefreshCw size={14} className={isLoadingResetRequests ? 'animate-spin' : ''} />
+              <span>Làm Mới</span>
+            </button>
+          </div>
+
+          {resetRequestsError && (
+            <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold flex items-center gap-2">
+              <AlertTriangle size={16} className="text-rose-600 shrink-0" />
+              <span>{resetRequestsError}</span>
+            </div>
+          )}
+
+          {passwordResetRequests.length === 0 ? (
+            <div className="p-12 text-center rounded-3xl bg-white border border-slate-200 shadow-xs space-y-3">
+              <div className="w-14 h-14 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center mx-auto">
+                <KeyRound size={28} />
+              </div>
+              <h4 className="font-extrabold text-base text-slate-900">
+                Chưa Có Yêu Cầu Khôi Phục Mật Khẩu Nào
+              </h4>
+              <p className="text-xs text-slate-500 max-w-md mx-auto">
+                Khi học sinh hoặc giáo viên gửi yêu cầu ở mục Quên mật khẩu tại trang Đăng nhập, yêu cầu sẽ hiển thị tại đây.
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {passwordResetRequests.map((reqItem) => {
+                const issuedOtp = issuedOtpMap[reqItem.id];
+                const isBusy = busyResetReqId === reqItem.id;
+                const isResolved =
+                  reqItem.status === 'completed' ||
+                  reqItem.status === 'completed_by_admin' ||
+                  reqItem.status === 'rejected';
+
+                return (
+                  <div
+                    key={reqItem.id}
+                    className={`bg-white p-5 rounded-3xl border shadow-xs space-y-3.5 ${
+                      reqItem.status === 'pending'
+                        ? 'border-amber-200'
+                        : reqItem.status === 'otp_issued'
+                        ? 'border-indigo-200'
+                        : 'border-slate-200'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <h4 className="font-extrabold text-sm text-slate-900">{reqItem.userName}</h4>
+                          <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 font-mono text-[10px] font-bold">
+                            {reqItem.requestCode}
+                          </span>
+                        </div>
+                        <p className="text-[11px] font-mono text-slate-500 mt-0.5">
+                          ID: {reqItem.userId} · {reqItem.userEmail || reqItem.maskedEmail}
+                        </p>
+                      </div>
+
+                      <span
+                        className={`px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider shrink-0 ${
+                          reqItem.status === 'pending'
+                            ? 'bg-amber-100 text-amber-800'
+                            : reqItem.status === 'otp_issued'
+                            ? 'bg-indigo-100 text-indigo-800'
+                            : reqItem.status === 'completed' || reqItem.status === 'completed_by_admin'
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : 'bg-rose-100 text-rose-800'
+                        }`}
+                      >
+                        {reqItem.status === 'pending'
+                          ? 'Chờ xử lý'
+                          : reqItem.status === 'otp_issued'
+                          ? 'Đã cấp OTP'
+                          : reqItem.status === 'completed'
+                          ? 'Đã đổi MK (OTP)'
+                          : reqItem.status === 'completed_by_admin'
+                          ? 'Admin đã đặt MK'
+                          : reqItem.status === 'locked'
+                          ? 'Khóa OTP'
+                          : 'Đã từ chối'}
+                      </span>
+                    </div>
+
+                    <div className="p-3 rounded-2xl bg-slate-50 border border-slate-100 text-[11px] space-y-1">
+                      <div className="flex items-center justify-between">
+                        <span className="text-slate-500">Vai trò:</span>
+                        <span className="font-bold text-slate-800">
+                          {reqItem.userRole === 'teacher'
+                            ? 'Giáo viên'
+                            : `Học sinh Lớp ${reqItem.userGrade || 12}`}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between">
+                        <span className="text-slate-500">Gửi lúc:</span>
+                        <span className="font-mono text-slate-700">
+                          {new Date(reqItem.requestedAt).toLocaleString('vi-VN', {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                            day: '2-digit',
+                            month: '2-digit',
+                            year: 'numeric',
+                          })}
+                        </span>
+                      </div>
+                      {reqItem.otpExpiresAt && reqItem.status === 'otp_issued' && (
+                        <div className="flex items-center justify-between">
+                          <span className="text-slate-500">OTP hết hạn:</span>
+                          <span className="font-mono font-bold text-indigo-700">
+                            {new Date(reqItem.otpExpiresAt).toLocaleTimeString('vi-VN', {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
+                          </span>
+                        </div>
+                      )}
+                      {reqItem.verificationNote && (
+                        <div className="pt-1 border-t border-slate-200/70 text-slate-700">
+                          <span className="font-bold text-slate-500">Ghi chú: </span>
+                          {reqItem.verificationNote}
+                        </div>
+                      )}
+                      {reqItem.rejectedReason && reqItem.status === 'rejected' && (
+                        <div className="pt-1 border-t border-rose-200 text-rose-700">
+                          <span className="font-bold">Lý do từ chối: </span>
+                          {reqItem.rejectedReason}
+                        </div>
+                      )}
+                    </div>
+
+                    {issuedOtp && reqItem.status === 'otp_issued' && (
+                      <div className="p-3 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center justify-between gap-3">
+                        <div>
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 block">
+                            Mã OTP 6 số (gửi cho người dùng)
+                          </span>
+                          <span className="text-xl font-mono font-black tracking-[0.25em] text-emerald-900">
+                            {issuedOtp}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyOtpCode(reqItem.id, issuedOtp)}
+                          className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer shrink-0"
+                        >
+                          {copiedResetId === reqItem.id ? <Check size={14} /> : <Copy size={14} />}
+                          <span>{copiedResetId === reqItem.id ? 'Đã chép' : 'Sao chép'}</span>
+                        </button>
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      {!isResolved ? (
+                        <>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleIssueOtpForRequest(reqItem)}
+                            className="flex-1 py-2 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                          >
+                            <KeyRound size={13} />
+                            <span>{reqItem.status === 'otp_issued' ? 'Cấp Lại OTP' : 'Cấp Mã OTP'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handleOpenDirectResetModal(reqItem)}
+                            className="flex-1 py-2 px-3 rounded-xl bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                          >
+                            <Key size={13} />
+                            <span>Đặt Mật Khẩu Mới</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => {
+                              setRejectResetTarget(reqItem);
+                              setRejectResetReason('');
+                            }}
+                            className="py-2 px-3 rounded-xl bg-slate-100 hover:bg-rose-50 hover:text-rose-700 text-slate-600 font-bold text-xs cursor-pointer"
+                          >
+                            Từ chối
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleDeleteResetRequest(reqItem.id)}
+                          className="ml-auto py-1.5 px-3 rounded-xl bg-slate-100 hover:bg-rose-50 hover:text-rose-700 text-slate-600 font-bold text-xs flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Trash2 size={13} />
+                          <span>Xóa khỏi hàng đợi</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>
@@ -1740,6 +2186,148 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                 <span>Xác Nhận Xóa</span>
               </button>
             </div>
+          </div>
+        </div>
+      )}
+      {/* ========================================================================= */}
+      {/* MODAL: ADMIN ĐẶT LẠI MẬT KHẨU TRỰC TIẾP CHO YÊU CẦU KHÔI PHỤC */}
+      {/* ========================================================================= */}
+      {directResetTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+          <div className="bg-white rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl border border-slate-200 animate-in fade-in zoom-in-95 duration-150">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-2xl bg-purple-50 text-purple-600 flex items-center justify-center">
+                  <Key size={20} />
+                </div>
+                <div>
+                  <h3 className="font-extrabold text-sm text-slate-900">
+                    Đặt Lại Mật Khẩu Trực Tiếp
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    {directResetTarget.userName} ({directResetTarget.userId}) · {directResetTarget.requestCode}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDirectResetTarget(null)}
+                className="text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {directResetError && (
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold flex items-center gap-2">
+                <AlertTriangle size={15} />
+                <span>{directResetError}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleSubmitDirectReset} className="space-y-4 text-xs">
+              <div className="space-y-1">
+                <div className="flex items-center justify-between">
+                  <label className="font-bold text-slate-700">Mật khẩu mới * (≥ 8 ký tự)</label>
+                  <button
+                    type="button"
+                    onClick={() => setDirectResetNewPass(generateRandomPassword())}
+                    className="text-[11px] text-blue-600 hover:underline font-semibold flex items-center gap-1 cursor-pointer"
+                  >
+                    <RefreshCw size={11} />
+                    <span>Tạo ngẫu nhiên</span>
+                  </button>
+                </div>
+                <div className="relative">
+                  <input
+                    type={showDirectResetPass ? 'text' : 'password'}
+                    value={directResetNewPass}
+                    onChange={(e) => setDirectResetNewPass(e.target.value)}
+                    placeholder="Nhập mật khẩu mới..."
+                    className="w-full h-10 px-3 pr-10 rounded-xl border border-slate-300 font-mono text-xs font-bold text-slate-900 focus:border-purple-600 focus:outline-none"
+                    required
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowDirectResetPass((v) => !v)}
+                    className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-600 p-0.5 cursor-pointer"
+                  >
+                    {showDirectResetPass ? <EyeOff size={15} /> : <Eye size={15} />}
+                  </button>
+                </div>
+                <p className="text-[10px] text-slate-500">
+                  Hãy sao chép hoặc gửi mật khẩu này cho người dùng để đăng nhập ngay sau khi lưu.
+                </p>
+              </div>
+
+              <div className="flex gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setDirectResetTarget(null)}
+                  className="flex-1 py-2.5 rounded-xl border border-slate-300 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  Hủy
+                </button>
+                <button
+                  type="submit"
+                  disabled={busyResetReqId === directResetTarget.id}
+                  className="flex-1 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white font-bold text-xs shadow-xs cursor-pointer"
+                >
+                  Lưu &amp; Hoàn Tất
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* MODAL: ADMIN TỪ CHỐI YÊU CẦU KHÔI PHỤC MẬT KHẨU */}
+      {/* ========================================================================= */}
+      {rejectResetTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+          <div className="bg-white rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl border border-rose-100 animate-in fade-in zoom-in-95 duration-150">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+              <h3 className="font-extrabold text-sm text-slate-900">
+                Từ Chối Yêu Cầu Khôi Phục ({rejectResetTarget.requestCode})
+              </h3>
+              <button
+                type="button"
+                onClick={() => setRejectResetTarget(null)}
+                className="text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <form onSubmit={handleConfirmRejectReset} className="space-y-4 text-xs">
+              <div className="space-y-1">
+                <label className="font-bold text-slate-700 block">Lý do từ chối (tùy chọn)</label>
+                <input
+                  type="text"
+                  maxLength={200}
+                  value={rejectResetReason}
+                  onChange={(e) => setRejectResetReason(e.target.value)}
+                  placeholder="VD: Không xác nhận được đúng chủ tài khoản..."
+                  className="w-full h-10 px-3 rounded-xl border border-slate-300 text-xs text-slate-900 focus:border-rose-500 focus:outline-none"
+                />
+              </div>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setRejectResetTarget(null)}
+                  className="flex-1 py-2.5 rounded-xl border border-slate-300 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  Hủy
+                </button>
+                <button
+                  type="submit"
+                  disabled={busyResetReqId === rejectResetTarget.id}
+                  className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white font-bold text-xs cursor-pointer"
+                >
+                  Xác Nhận Từ Chối
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

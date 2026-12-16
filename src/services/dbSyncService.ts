@@ -31,6 +31,7 @@ import {
   QuestionBankItem,
   LiveQuizSession,
   DatabaseHealthReport,
+  PasswordResetRequest,
   resolveBroadcastCategory,
   sortAdminBroadcasts,
   compareExamsByTitle,
@@ -659,6 +660,20 @@ async function lookupFirestoreUserDirect(identifier: string, fallbackId?: string
   });
 }
 
+// Token phiên xác thực giữ hoàn toàn trong bộ nhớ JS (tuyệt đối không lưu localStorage/sessionStorage)
+let inMemoryServerAuthToken: string | null = null;
+
+export function clearServerAuthToken(): void {
+  inMemoryServerAuthToken = null;
+}
+
+export function buildServerAuthHeaders(extra?: Record<string, string>): Record<string, string> {
+  return {
+    ...(extra || {}),
+    ...(inMemoryServerAuthToken ? { Authorization: `Bearer ${inMemoryServerAuthToken}` } : {}),
+  };
+}
+
 /**
  * Xác thực đăng nhập an toàn qua Server (/api/auth/login với scrypt)
  */
@@ -712,6 +727,9 @@ export async function dbLoginWithCredentials(
       isNonJsonResponse = !isJson;
 
       if (res.ok && data?.success && data?.user) {
+        if (typeof data.authToken === 'string' && data.authToken.trim()) {
+          inMemoryServerAuthToken = data.authToken.trim();
+        }
         return { success: true, user: data.user as UserProfile };
       }
 
@@ -837,6 +855,224 @@ export async function dbLoginWithCredentials(
     success: false,
     error: 'Không thể kết nối máy chủ xác thực. Vui lòng kiểm tra mạng hoặc tải lại trang (F5) rồi thử lại!',
   };
+}
+
+/**
+ * Gửi yêu cầu khôi phục mật khẩu (Học sinh / Giáo viên)
+ */
+export async function dbRequestPasswordReset(
+  identifier: string,
+  verificationNote?: string
+): Promise<{
+  success: boolean;
+  request?: PasswordResetRequest;
+  reused?: boolean;
+  reason?: string;
+  error?: string;
+}> {
+  try {
+    const res = await fetch('/api/auth/forgot-password/request', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ identifier, verificationNote }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.success) {
+      return {
+        success: false,
+        reason: data?.reason,
+        error: data?.error || 'Không thể gửi yêu cầu khôi phục mật khẩu!',
+      };
+    }
+    return {
+      success: true,
+      request: data.request as PasswordResetRequest,
+      reused: Boolean(data.reused),
+    };
+  } catch {
+    return {
+      success: false,
+      error: 'Không thể kết nối tới máy chủ. Vui lòng kiểm tra mạng và thử lại!',
+    };
+  }
+}
+
+/**
+ * Kiểm tra trạng thái yêu cầu khôi phục mật khẩu hiện tại
+ */
+export async function dbFetchPasswordResetStatus(
+  identifier: string
+): Promise<{ success: boolean; request?: PasswordResetRequest; error?: string }> {
+  try {
+    const res = await fetch(
+      `/api/auth/forgot-password/status?identifier=${encodeURIComponent(identifier.trim())}`,
+      { headers: { 'Cache-Control': 'no-cache' } }
+    );
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.success) {
+      return { success: false, error: data?.error };
+    }
+    return { success: true, request: data.request as PasswordResetRequest };
+  } catch {
+    return { success: false, error: 'Lỗi kiểm tra trạng thái khôi phục mật khẩu.' };
+  }
+}
+
+/**
+ * Xác nhận mã OTP 6 chữ số từ Admin và đặt lại mật khẩu mới
+ */
+export async function dbConfirmPasswordReset(
+  identifier: string,
+  otp: string,
+  newPassword: string
+): Promise<{ success: boolean; identifier?: string; userName?: string; error?: string }> {
+  try {
+    const res = await fetch('/api/auth/forgot-password/confirm', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ identifier, otp, newPassword }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.success) {
+      return {
+        success: false,
+        error: data?.error || 'Không thể xác nhận đặt lại mật khẩu!',
+      };
+    }
+    return {
+      success: true,
+      identifier: data.identifier,
+      userName: data.userName,
+    };
+  } catch {
+    return {
+      success: false,
+      error: 'Không thể kết nối tới máy chủ. Vui lòng kiểm tra mạng và thử lại!',
+    };
+  }
+}
+
+/**
+ * Admin: Lấy danh sách yêu cầu khôi phục mật khẩu
+ */
+export async function dbAdminFetchPasswordResetRequests(): Promise<{
+  success: boolean;
+  requests: PasswordResetRequest[];
+  error?: string;
+}> {
+  try {
+    const res = await fetch('/api/auth/forgot-password/admin/list', {
+      headers: buildServerAuthHeaders({ 'Cache-Control': 'no-cache' }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.success) {
+      return {
+        success: false,
+        requests: [],
+        error: data?.error || 'Không thể tải danh sách yêu cầu khôi phục mật khẩu.',
+      };
+    }
+    return {
+      success: true,
+      requests: Array.isArray(data.requests) ? (data.requests as PasswordResetRequest[]) : [],
+    };
+  } catch {
+    return { success: false, requests: [], error: 'Lỗi kết nối máy chủ.' };
+  }
+}
+
+/**
+ * Admin: Cấp mã xác nhận OTP 6 chữ số (hiệu lực 15 phút)
+ */
+export async function dbAdminIssuePasswordResetOtp(requestId: string): Promise<{
+  success: boolean;
+  otp?: string;
+  request?: PasswordResetRequest;
+  error?: string;
+}> {
+  try {
+    const res = await fetch('/api/auth/forgot-password/admin/issue-otp', {
+      method: 'POST',
+      headers: buildServerAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ requestId }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.success) {
+      return { success: false, error: data?.error || 'Không thể cấp mã xác nhận OTP!' };
+    }
+    return {
+      success: true,
+      otp: data.otp,
+      request: data.request as PasswordResetRequest,
+    };
+  } catch {
+    return { success: false, error: 'Lỗi kết nối máy chủ.' };
+  }
+}
+
+/**
+ * Admin: Đặt lại mật khẩu mới trực tiếp cho người dùng yêu cầu khôi phục
+ */
+export async function dbAdminResetPasswordForRequest(
+  requestId: string,
+  newPassword: string
+): Promise<{ success: boolean; request?: PasswordResetRequest; error?: string }> {
+  try {
+    const res = await fetch('/api/auth/forgot-password/admin/reset-password', {
+      method: 'POST',
+      headers: buildServerAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ requestId, newPassword }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.success) {
+      return { success: false, error: data?.error || 'Không thể đặt lại mật khẩu mới!' };
+    }
+    return { success: true, request: data.request as PasswordResetRequest };
+  } catch {
+    return { success: false, error: 'Lỗi kết nối máy chủ.' };
+  }
+}
+
+/**
+ * Admin: Từ chối yêu cầu khôi phục mật khẩu
+ */
+export async function dbAdminRejectPasswordResetRequest(
+  requestId: string,
+  reason?: string
+): Promise<{ success: boolean; request?: PasswordResetRequest; error?: string }> {
+  try {
+    const res = await fetch('/api/auth/forgot-password/admin/reject', {
+      method: 'POST',
+      headers: buildServerAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ requestId, reason }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.success) {
+      return { success: false, error: data?.error || 'Không thể từ chối yêu cầu!' };
+    }
+    return { success: true, request: data.request as PasswordResetRequest };
+  } catch {
+    return { success: false, error: 'Lỗi kết nối máy chủ.' };
+  }
+}
+
+/**
+ * Admin: Xóa yêu cầu khôi phục mật khẩu đã xử lý
+ */
+export async function dbAdminDeletePasswordResetRequest(requestId: string): Promise<boolean> {
+  try {
+    const res = await fetch(
+      `/api/auth/forgot-password/admin/${encodeURIComponent(requestId)}`,
+      {
+        method: 'DELETE',
+        headers: buildServerAuthHeaders(),
+      }
+    );
+    const data = await res.json().catch(() => ({}));
+    return Boolean(res.ok && data?.success);
+  } catch {
+    return false;
+  }
 }
 
 /**

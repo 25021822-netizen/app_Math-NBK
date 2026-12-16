@@ -67,6 +67,33 @@ export interface AutoApprovalSettings {
   notifyAdminOnAutoApproval?: boolean;
 }
 
+export type PasswordResetRequestStatus =
+  | 'pending'
+  | 'otp_issued'
+  | 'completed'
+  | 'completed_by_admin'
+  | 'rejected'
+  | 'locked';
+
+export interface PasswordResetRequest {
+  id: string;
+  requestCode: string;
+  userId: string;
+  userName: string;
+  userEmail: string;
+  maskedEmail?: string;
+  userRole: 'student' | 'teacher';
+  userGrade?: number;
+  verificationNote?: string;
+  status: PasswordResetRequestStatus;
+  requestedAt: string;
+  otpIssuedAt?: string;
+  otpExpiresAt?: string;
+  completedAt?: string;
+  rejectedReason?: string;
+  attempts?: number;
+}
+
 export type MathTopic = 
   | 'algebra' 
   | 'geometry_plane' 

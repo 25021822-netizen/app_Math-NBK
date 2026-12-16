@@ -23,7 +23,6 @@ import {
   FileCheck,
   ShieldAlert,
   GraduationCap,
-  Menu,
   X,
   BarChart3,
   FileText,
@@ -35,6 +34,8 @@ import {
   Megaphone,
   NotebookPen,
   Trophy,
+  LayoutGrid,
+  Bot,
 } from 'lucide-react';
 import { UserGuideModal } from './common/UserGuideModal';
 
@@ -56,6 +57,7 @@ interface NavbarProps {
   unreadClassroomMessagesCount?: number;
   adminBroadcastsCount?: number;
   userSubject?: string;
+  onOpenLikiAssistant?: () => void;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
@@ -76,10 +78,11 @@ export const Navbar: React.FC<NavbarProps> = ({
   unreadClassroomMessagesCount = 0,
   adminBroadcastsCount = 0,
   userSubject,
+  onOpenLikiAssistant,
 }) => {
   const teacherSubject = resolveTeacherSubject(userRole, userSubject);
   const [showNotifDropdown, setShowNotifDropdown] = useState<boolean>(false);
-  const [showMobileMenu, setShowMobileMenu] = useState<boolean>(false);
+  const [showToolDrawer, setShowToolDrawer] = useState<boolean>(false);
   const [showGuideModal, setShowGuideModal] = useState<boolean>(false);
   const [notificationsEnabled, setNotificationsEnabledState] = useState<boolean>(() => isNotificationsEnabled(userId));
   const [soundEnabled, setSoundEnabledState] = useState<boolean>(() => isNotificationSoundEnabled(userId));
@@ -88,6 +91,17 @@ export const Navbar: React.FC<NavbarProps> = ({
     setNotificationsEnabledState(isNotificationsEnabled(userId));
     setSoundEnabledState(isNotificationSoundEnabled(userId));
   }, [userId]);
+
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowToolDrawer(false);
+        setShowNotifDropdown(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, []);
 
   useEffect(() => {
     const handleToggle = (e: Event) => {
@@ -137,10 +151,27 @@ export const Navbar: React.FC<NavbarProps> = ({
 
   const unreadCount = notifications.filter((n) => !n.isRead).length;
 
-  const handleMobileTabSelect = (tab: string) => {
+  const handleDrawerTabSelect = (tab: string) => {
     onSelectTab(tab);
-    setShowMobileMenu(false);
+    setShowToolDrawer(false);
   };
+
+  const activeTabLabelMap: Record<string, string> = {
+    classroom: userRole === 'teacher' ? 'Quản Lý Nhóm Lớp' : 'Nhóm Lớp',
+    student_history: 'Bài Đã Làm',
+    geometry: 'Vẽ Hình 2D/3D',
+    physics_sim: 'Vật Lý',
+    chemistry_lab: 'Hóa Học',
+    notes: 'Bảng Vẽ & Ghi Chú',
+    profile: 'Hồ Sơ Cá Nhân',
+    teacher_gradebook: 'Tổng Hợp Điểm Thi',
+    ranking: 'Bảng Xếp Hạng',
+    exam_repository: 'Kho Đề Thi',
+    teacher_portal: 'Tạo Đề Thi & Tải PDF',
+    admin_dashboard: 'Trung Tâm Quản Trị',
+    admin_broadcasts: 'Thông Báo Chung',
+  };
+  const activeTabLabel = activeTabLabelMap[currentTab] || 'Không Gian Làm Việc';
 
   return (
     <>
@@ -149,15 +180,15 @@ export const Navbar: React.FC<NavbarProps> = ({
       {/* ========================================================= */}
       <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-slate-200">
         <div className="max-w-7xl mx-auto px-3 sm:px-6 min-h-16 py-1.5 flex items-center justify-between gap-2 sm:gap-4">
-          {/* Zone 1: Brand Wordmark */}
-          <div className="flex items-center gap-2.5 shrink-0">
+          {/* Zone 1: Brand Wordmark + Active Section Label */}
+          <div className="flex items-center gap-3 sm:gap-4 shrink-0 min-w-0">
             <button
               type="button"
               onClick={() => {
-                if (userRole === 'admin') handleMobileTabSelect('admin_dashboard');
-                else handleMobileTabSelect('classroom');
+                if (userRole === 'admin') handleDrawerTabSelect('admin_dashboard');
+                else handleDrawerTabSelect('classroom');
               }}
-              className="flex items-center gap-2 sm:gap-2.5 group text-left cursor-pointer"
+              className="flex items-center gap-2 sm:gap-2.5 group text-left cursor-pointer shrink-0"
             >
               <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-gradient-to-tr from-blue-700 to-indigo-600 flex items-center justify-center text-white shadow-xs group-hover:scale-105 transition-transform">
                 <BookOpen size={20} className="stroke-[2.5]" />
@@ -171,281 +202,41 @@ export const Navbar: React.FC<NavbarProps> = ({
                 </span>
               </div>
             </button>
+
+            <div className="hidden md:flex items-center gap-2 pl-4 border-l border-slate-200 min-w-0">
+              <span className="text-[11px] font-semibold text-slate-400 whitespace-nowrap">Đang mở:</span>
+              <span className="text-xs font-extrabold text-slate-800 truncate max-w-[200px]">
+                {activeTabLabel}
+              </span>
+            </div>
           </div>
 
-          {/* Zone 2: Desktop Navigation Links (Single-line items, wraps cleanly on narrow laptops so no tab is clipped) */}
-          <nav className="hidden md:flex flex-1 min-w-0 flex-wrap items-center justify-center gap-x-2.5 lg:gap-x-3.5 gap-y-1 text-xs lg:text-[13px] font-medium text-slate-600">
-            {userRole === 'student' && (
-              <>
-                <button
-                  onClick={() => onSelectTab('classroom')}
-                  className={`whitespace-nowrap transition-colors py-1 ${
-                    currentTab === 'classroom'
-                      ? 'text-blue-600 font-bold border-b-2 border-blue-600'
-                      : 'hover:text-slate-900'
-                  }`}
-                >
-                  <span className="relative inline-flex items-center gap-1.5">
-                    <span>Nhóm Lớp</span>
-                    {unreadClassroomMessagesCount > 0 && (
-                      <span className="inline-flex items-center justify-center px-1.5 py-0.5 text-[10px] font-black leading-none text-white bg-rose-500 rounded-full shadow-xs tabular-nums">
-                        {unreadClassroomMessagesCount > 99 ? '99+' : unreadClassroomMessagesCount}
-                      </span>
-                    )}
-                  </span>
-                </button>
-                <button
-                  onClick={() => onSelectTab('student_history')}
-                  className={`whitespace-nowrap transition-colors py-1 ${
-                    currentTab === 'student_history'
-                      ? 'text-blue-600 font-bold border-b-2 border-blue-600'
-                      : 'hover:text-slate-900'
-                  }`}
-                >
-                  Bài Đã Làm
-                </button>
-                <button
-                  onClick={() => onSelectTab('geometry')}
-                  className={`whitespace-nowrap transition-colors py-1 flex items-center gap-1 ${
-                    currentTab === 'geometry'
-                      ? 'text-blue-600 font-bold border-b-2 border-blue-600'
-                      : 'hover:text-slate-900'
-                  }`}
-                >
-                  <Compass size={14} />
-                  <span>Vẽ Hình 2D/3D</span>
-                </button>
-                <button
-                  onClick={() => onSelectTab('physics_sim')}
-                  className={`whitespace-nowrap transition-colors py-1 flex items-center gap-1 ${
-                    currentTab === 'physics_sim'
-                      ? 'text-sky-600 font-bold border-b-2 border-sky-600'
-                      : 'hover:text-slate-900'
-                  }`}
-                >
-                  <Atom size={14} className="text-sky-600" />
-                  <span>Vật Lý</span>
-                </button>
-                <button
-                  onClick={() => onSelectTab('chemistry_lab')}
-                  className={`whitespace-nowrap transition-colors py-1 flex items-center gap-1 ${
-                    currentTab === 'chemistry_lab'
-                      ? 'text-emerald-600 font-bold border-b-2 border-emerald-600'
-                      : 'hover:text-slate-900'
-                  }`}
-                >
-                  <FlaskConical size={14} className="text-emerald-600" />
-                  <span>Hóa Học</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onSelectTab('notes')}
-                  className={`whitespace-nowrap shrink-0 transition-colors py-1 flex items-center gap-1 cursor-pointer ${
-                    currentTab === 'notes'
-                      ? 'text-blue-600 font-bold border-b-2 border-blue-600'
-                      : 'hover:text-slate-900'
-                  }`}
-                >
-                  <NotebookPen size={14} className="text-blue-600" />
-                  <span>Ghi Chú</span>
-                </button>
-                <button
-                  onClick={() => onSelectTab('profile')}
-                  className={`whitespace-nowrap transition-colors py-1 flex items-center gap-1 ${
-                    currentTab === 'profile'
-                      ? 'text-blue-600 font-bold border-b-2 border-blue-600'
-                      : 'hover:text-slate-900'
-                  }`}
-                >
-                  <User size={14} />
-                  <span>Hồ Sơ</span>
-                </button>
-              </>
-            )}
-
-            {userRole === 'teacher' && (
-              <>
-                <button
-                  onClick={() => onSelectTab('classroom')}
-                  className={`whitespace-nowrap transition-colors py-1 ${
-                    currentTab === 'classroom'
-                      ? 'text-blue-600 font-bold border-b-2 border-blue-600'
-                      : 'hover:text-slate-900'
-                  }`}
-                >
-                  <span className="relative inline-flex items-center gap-1.5">
-                    <span>Quản Lý Nhóm Lớp</span>
-                    {unreadClassroomMessagesCount > 0 && (
-                      <span className="inline-flex items-center justify-center px-1.5 py-0.5 text-[10px] font-black leading-none text-white bg-rose-500 rounded-full shadow-xs tabular-nums">
-                        {unreadClassroomMessagesCount > 99 ? '99+' : unreadClassroomMessagesCount}
-                      </span>
-                    )}
-                  </span>
-                </button>
-                <button
-                  onClick={() => onSelectTab('teacher_gradebook')}
-                  className={`whitespace-nowrap transition-colors py-1 ${
-                    currentTab === 'teacher_gradebook'
-                      ? 'text-blue-600 font-bold border-b-2 border-blue-600'
-                      : 'hover:text-slate-900'
-                  }`}
-                >
-                  Tổng Hợp Điểm Thi
-                </button>
-                <button
-                  onClick={() => onSelectTab('ranking')}
-                  className={`whitespace-nowrap transition-colors py-1 flex items-center gap-1 cursor-pointer ${
-                    currentTab === 'ranking'
-                      ? 'text-amber-600 font-bold border-b-2 border-amber-500'
-                      : 'hover:text-slate-900'
-                  }`}
-                >
-                  <Trophy size={14} className="text-amber-500" />
-                  <span>Xếp Hạng</span>
-                </button>
-                <button
-                  onClick={() => onSelectTab('exam_repository')}
-                  className={`whitespace-nowrap transition-colors py-1 flex items-center gap-1.5 ${
-                    currentTab === 'exam_repository'
-                      ? 'text-blue-600 font-bold border-b-2 border-blue-600'
-                      : 'hover:text-slate-900'
-                  }`}
-                >
-                  <Layers size={14} className="text-amber-500" />
-                  <span>Kho Đề Thi</span>
-                </button>
-                <button
-                  onClick={() => onSelectTab('teacher_portal')}
-                  className={`whitespace-nowrap transition-colors py-1 ${
-                    currentTab === 'teacher_portal'
-                      ? 'text-blue-600 font-bold border-b-2 border-blue-600'
-                      : 'hover:text-slate-900'
-                  }`}
-                >
-                  Tạo Đề Thi & Tải PDF
-                </button>
-                {canAccessSubjectTab('geometry', userRole, userSubject) && (
-                  <button
-                    onClick={() => onSelectTab('geometry')}
-                    className={`whitespace-nowrap transition-colors py-1 flex items-center gap-1 ${
-                      currentTab === 'geometry'
-                        ? 'text-blue-600 font-bold border-b-2 border-blue-600'
-                        : 'hover:text-slate-900'
-                    }`}
-                  >
-                    <Compass size={14} />
-                    <span>Vẽ Hình 2D/3D</span>
-                  </button>
-                )}
-                {canAccessSubjectTab('physics_sim', userRole, userSubject) && (
-                  <button
-                    onClick={() => onSelectTab('physics_sim')}
-                    className={`whitespace-nowrap transition-colors py-1 flex items-center gap-1 ${
-                      currentTab === 'physics_sim'
-                        ? 'text-sky-600 font-bold border-b-2 border-sky-600'
-                        : 'hover:text-slate-900'
-                    }`}
-                  >
-                    <Atom size={14} className="text-sky-600" />
-                    <span>Vật Lý</span>
-                  </button>
-                )}
-                {canAccessSubjectTab('chemistry_lab', userRole, userSubject) && (
-                  <button
-                    onClick={() => onSelectTab('chemistry_lab')}
-                    className={`whitespace-nowrap transition-colors py-1 flex items-center gap-1 ${
-                      currentTab === 'chemistry_lab'
-                        ? 'text-emerald-600 font-bold border-b-2 border-emerald-600'
-                        : 'hover:text-slate-900'
-                    }`}
-                  >
-                    <FlaskConical size={14} className="text-emerald-600" />
-                    <span>Hóa Học</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => onSelectTab('notes')}
-                  className={`whitespace-nowrap shrink-0 transition-colors py-1 flex items-center gap-1 cursor-pointer ${
-                    currentTab === 'notes'
-                      ? 'text-blue-600 font-bold border-b-2 border-blue-600'
-                      : 'hover:text-slate-900'
-                  }`}
-                >
-                  <NotebookPen size={14} className="text-blue-600" />
-                  <span>Ghi Chú</span>
-                </button>
-                <button
-                  onClick={() => onSelectTab('profile')}
-                  className={`whitespace-nowrap transition-colors py-1 flex items-center gap-1 ${
-                    currentTab === 'profile'
-                      ? 'text-blue-600 font-bold border-b-2 border-blue-600'
-                      : 'hover:text-slate-900'
-                  }`}
-                >
-                  <User size={14} />
-                  <span>Hồ Sơ</span>
-                </button>
-              </>
-            )}
-
-            {userRole === 'admin' && (
-              <>
-                <button
-                  onClick={() => onSelectTab('admin_dashboard')}
-                  className={`whitespace-nowrap transition-colors py-1 cursor-pointer ${
-                    currentTab === 'admin_dashboard'
-                      ? 'text-blue-600 font-bold border-b-2 border-blue-600'
-                      : 'hover:text-slate-900'
-                  }`}
-                >
-                  Trung Tâm Quản Trị Hệ Thống
-                </button>
-                <button
-                  onClick={() => onSelectTab('admin_broadcasts')}
-                  className={`whitespace-nowrap transition-colors py-1 flex items-center gap-1.5 cursor-pointer ${
-                    currentTab === 'admin_broadcasts'
-                      ? 'text-blue-600 font-bold border-b-2 border-blue-600'
-                      : 'hover:text-slate-900'
-                  }`}
-                >
-                  <Megaphone size={14} className={currentTab === 'admin_broadcasts' ? 'text-blue-600' : 'text-slate-500'} />
-                  <span>Thông Báo Chung</span>
-                  {adminBroadcastsCount > 0 && (
-                    <span className="font-mono tabular-nums text-[11px] font-bold text-blue-600">
-                      ({adminBroadcastsCount})
-                    </span>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onSelectTab('notes')}
-                  className={`whitespace-nowrap shrink-0 transition-colors py-1 flex items-center gap-1 cursor-pointer ${
-                    currentTab === 'notes'
-                      ? 'text-blue-600 font-bold border-b-2 border-blue-600'
-                      : 'hover:text-slate-900'
-                  }`}
-                >
-                  <NotebookPen size={14} className="text-blue-600" />
-                  <span>Ghi Chú</span>
-                </button>
-                <button
-                  onClick={() => onSelectTab('profile')}
-                  className={`whitespace-nowrap transition-colors py-1 flex items-center gap-1 cursor-pointer ${
-                    currentTab === 'profile'
-                      ? 'text-blue-600 font-bold border-b-2 border-blue-600'
-                      : 'hover:text-slate-900'
-                  }`}
-                >
-                  <User size={14} />
-                  <span>Hồ Sơ</span>
-                </button>
-              </>
-            )}
-          </nav>
-
-          {/* Zone 3: Controls, Icons & Mobile Menu Button */}
-          <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
+          {/* Zone 3: Controls, Hidden Tool Combo Trigger & Utilities */}
+          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+            {/* Hidden Tool Combo Trigger (Universal across Desktop & Mobile) */}
+            <button
+              type="button"
+              onClick={() => {
+                setShowNotifDropdown(false);
+                setShowToolDrawer((prev) => !prev);
+              }}
+              aria-expanded={showToolDrawer}
+              aria-label="Mở tổ hợp công cụ ẩn"
+              title="Mở tổ hợp công cụ & phân hệ"
+              className={`relative px-2.5 sm:px-3.5 py-2 rounded-xl border text-xs font-extrabold flex items-center gap-2 transition-all whitespace-nowrap cursor-pointer ${
+                showToolDrawer
+                  ? 'bg-blue-600 text-white border-blue-600 shadow-md shadow-blue-500/20'
+                  : 'bg-slate-900 hover:bg-slate-800 text-white border-slate-900 shadow-xs'
+              }`}
+            >
+              {showToolDrawer ? <X size={16} /> : <LayoutGrid size={16} className="text-cyan-300" />}
+              <span>Công Cụ</span>
+              {unreadClassroomMessagesCount > 0 && (
+                <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 text-[10px] font-mono font-bold leading-none text-white bg-rose-500 rounded-full tabular-nums">
+                  {unreadClassroomMessagesCount > 99 ? '99+' : unreadClassroomMessagesCount}
+                </span>
+              )}
+            </button>
             {/* User Guide Button */}
             <button
               type="button"
@@ -742,33 +533,52 @@ export const Navbar: React.FC<NavbarProps> = ({
               </span>
             </div>
 
-            {/* ========================================================= */}
-            {/* MOBILE HAMBURGER BUTTON (HIỂN THỊ RÕ RÀNG TRÊN ĐIỆN THOẠI) */}
-            {/* ========================================================= */}
-            <button
-              type="button"
-              onClick={() => setShowMobileMenu(!showMobileMenu)}
-              className={`md:hidden p-2 rounded-xl transition-all border flex items-center justify-center cursor-pointer ${
-                showMobileMenu
-                  ? 'bg-blue-600 text-white border-blue-600 shadow-md'
-                  : 'bg-slate-50 text-slate-800 hover:bg-slate-100 border-slate-300'
-              }`}
-              aria-label="Mở thực đơn chức năng điện thoại"
-            >
-              {showMobileMenu ? <X size={20} /> : <Menu size={20} />}
-            </button>
+            {/* Right utilities end */}
           </div>
         </div>
+      </header>
 
-        {/* ========================================================= */}
-        {/* MOBILE MENU DRAWER OVERLAY (MENU ĐẦY ĐỦ CHO ĐIỆN THOẠI)    */}
-        {/* ========================================================= */}
-        {showMobileMenu && (
-          <div className="md:hidden border-t border-slate-200 bg-white/98 backdrop-blur-xl animate-in slide-in-from-top-3 duration-200 shadow-2xl max-h-[calc(100dvh-4rem)] overflow-y-auto">
-            <div className="max-w-lg mx-auto px-4 py-5 space-y-4">
-              {/* User Identity Card on Mobile */}
+      {/* ========================================================= */}
+      {/* COLLAPSIBLE HIDDEN TOOL COMBO DRAWER (DESKTOP & MOBILE)    */}
+      {/* ========================================================= */}
+      {showToolDrawer && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex justify-end animate-in fade-in duration-150"
+          onClick={() => setShowToolDrawer(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Tổ hợp công cụ học tập"
+        >
+          <aside
+            className="w-full max-w-md h-full bg-white shadow-2xl border-l border-slate-200 flex flex-col animate-in slide-in-from-right duration-200"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Drawer Header */}
+            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/70 shrink-0">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-xl bg-slate-900 text-cyan-300 flex items-center justify-center shadow-xs">
+                  <LayoutGrid size={16} />
+                </div>
+                <div>
+                  <h3 className="text-sm font-black text-slate-900 leading-tight">Tổ Hợp Công Cụ</h3>
+                  <p className="text-[11px] text-slate-500 font-medium">Chọn nhanh phân hệ học tập &amp; thực hành</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowToolDrawer(false)}
+                aria-label="Đóng tổ hợp công cụ"
+                className="p-2 rounded-xl bg-white hover:bg-slate-100 text-slate-500 hover:text-slate-900 border border-slate-200 transition-colors cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {/* Scrollable Body */}
+            <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
+              {/* User Identity Card */}
               <div className="p-3.5 rounded-2xl bg-gradient-to-r from-blue-50 to-indigo-50 border border-blue-100 flex items-center justify-between gap-3">
-                <div className="flex items-center gap-3">
+                <div className="flex items-center gap-3 min-w-0">
                   <div className="w-11 h-11 rounded-xl overflow-hidden bg-white border border-blue-200 shrink-0 shadow-xs">
                     {userAvatar ? (
                       <img src={userAvatar} alt={userName} className="w-full h-full object-cover" />
@@ -776,11 +586,11 @@ export const Navbar: React.FC<NavbarProps> = ({
                       <User size={22} className="text-blue-600 m-auto mt-2.5" />
                     )}
                   </div>
-                  <div className="flex flex-col">
-                    <span className="font-extrabold text-sm text-slate-900 leading-tight">
+                  <div className="flex flex-col min-w-0">
+                    <span className="font-extrabold text-sm text-slate-900 leading-tight truncate">
                       {userName}
                     </span>
-                    <span className="text-[11px] text-blue-700 font-semibold mt-0.5">
+                    <span className="text-[11px] text-blue-700 font-semibold mt-0.5 truncate">
                       {userRole === 'student'
                         ? 'Học Sinh THPT'
                         : userRole === 'teacher'
@@ -791,27 +601,26 @@ export const Navbar: React.FC<NavbarProps> = ({
                 </div>
 
                 {userRole === 'student' && (
-                  <div className="flex flex-col items-end gap-1">
-                    <span className="text-[10px] text-slate-500 font-mono tabular-nums font-bold">
+                  <div className="flex flex-col items-end gap-1 shrink-0">
+                    <span className="text-[10px] text-slate-600 font-mono tabular-nums font-bold bg-white/80 px-2 py-0.5 rounded-lg border border-blue-100">
                       {xp} XP
                     </span>
                   </div>
                 )}
               </div>
 
-
               {/* Title Section */}
               <div className="text-[11px] font-black uppercase tracking-wider text-slate-400 px-1">
                 Tất Cả Chức Năng Hệ Thống
               </div>
 
-              {/* Navigation Links for Mobile */}
-              <div className="grid grid-cols-1 gap-1.5">
+              {/* Navigation Links inside Hidden Combo Drawer */}
+              <div className="grid grid-cols-1 gap-2">
                 {userRole === 'student' && (
                   <>
                     <button
-                      onClick={() => handleMobileTabSelect('classroom')}
-                      className={`w-full p-3 rounded-2xl flex items-center justify-between text-left transition-all ${
+                      onClick={() => handleDrawerTabSelect('classroom')}
+                      className={`w-full p-3 rounded-2xl flex items-center justify-between text-left transition-all cursor-pointer ${
                         currentTab === 'classroom'
                           ? 'bg-blue-600 text-white font-bold shadow-md shadow-blue-500/20'
                           : 'bg-slate-50 hover:bg-slate-100 text-slate-800 border border-slate-200'
@@ -846,7 +655,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                     </button>
 
                     <button
-                      onClick={() => handleMobileTabSelect('student_history')}
+                      onClick={() => handleDrawerTabSelect('student_history')}
                       className={`w-full p-3 rounded-2xl flex items-center justify-between text-left transition-all ${
                         currentTab === 'student_history'
                           ? 'bg-blue-600 text-white font-bold shadow-md shadow-blue-500/20'
@@ -870,7 +679,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                     </button>
 
                     <button
-                      onClick={() => handleMobileTabSelect('geometry')}
+                      onClick={() => handleDrawerTabSelect('geometry')}
                       className={`w-full p-3 rounded-2xl flex items-center justify-between text-left transition-all ${
                         currentTab === 'geometry'
                           ? 'bg-blue-600 text-white font-bold shadow-md shadow-blue-500/20'
@@ -894,7 +703,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                     </button>
 
                     <button
-                      onClick={() => handleMobileTabSelect('physics_sim')}
+                      onClick={() => handleDrawerTabSelect('physics_sim')}
                       className={`w-full p-3 rounded-2xl flex items-center justify-between text-left transition-all ${
                         currentTab === 'physics_sim'
                           ? 'bg-sky-600 text-white font-bold shadow-md shadow-sky-500/20'
@@ -918,7 +727,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                     </button>
 
                     <button
-                      onClick={() => handleMobileTabSelect('chemistry_lab')}
+                      onClick={() => handleDrawerTabSelect('chemistry_lab')}
                       className={`w-full p-3 rounded-2xl flex items-center justify-between text-left transition-all ${
                         currentTab === 'chemistry_lab'
                           ? 'bg-emerald-600 text-white font-bold shadow-md shadow-emerald-500/20'
@@ -942,7 +751,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                     </button>
 
                     <button
-                      onClick={() => handleMobileTabSelect('notes')}
+                      onClick={() => handleDrawerTabSelect('notes')}
                       className={`w-full p-3 rounded-2xl flex items-center justify-between text-left transition-all ${
                         currentTab === 'notes'
                           ? 'bg-blue-600 text-white font-bold shadow-md shadow-blue-500/20'
@@ -966,7 +775,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                     </button>
 
                     <button
-                      onClick={() => handleMobileTabSelect('profile')}
+                      onClick={() => handleDrawerTabSelect('profile')}
                       className={`w-full p-3 rounded-2xl flex items-center justify-between text-left transition-all ${
                         currentTab === 'profile'
                           ? 'bg-blue-600 text-white font-bold shadow-md shadow-blue-500/20'
@@ -994,7 +803,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                 {userRole === 'teacher' && (
                   <>
                     <button
-                      onClick={() => handleMobileTabSelect('classroom')}
+                      onClick={() => handleDrawerTabSelect('classroom')}
                       className={`w-full p-3 rounded-2xl flex items-center justify-between text-left transition-all ${
                         currentTab === 'classroom'
                           ? 'bg-blue-600 text-white font-bold shadow-md'
@@ -1014,7 +823,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                     </button>
 
                     <button
-                      onClick={() => handleMobileTabSelect('teacher_gradebook')}
+                      onClick={() => handleDrawerTabSelect('teacher_gradebook')}
                       className={`w-full p-3 rounded-2xl flex items-center justify-between text-left transition-all ${
                         currentTab === 'teacher_gradebook'
                           ? 'bg-blue-600 text-white font-bold shadow-md'
@@ -1034,7 +843,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                     </button>
 
                     <button
-                      onClick={() => handleMobileTabSelect('ranking')}
+                      onClick={() => handleDrawerTabSelect('ranking')}
                       className={`w-full p-3 rounded-2xl flex items-center justify-between text-left transition-all ${
                         currentTab === 'ranking'
                           ? 'bg-amber-500 text-white font-bold shadow-md'
@@ -1058,7 +867,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                     </button>
 
                     <button
-                      onClick={() => handleMobileTabSelect('exam_repository')}
+                      onClick={() => handleDrawerTabSelect('exam_repository')}
                       className={`w-full p-3 rounded-2xl flex items-center justify-between text-left transition-all ${
                         currentTab === 'exam_repository'
                           ? 'bg-blue-600 text-white font-bold shadow-md shadow-blue-500/20'
@@ -1078,7 +887,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                     </button>
 
                     <button
-                      onClick={() => handleMobileTabSelect('teacher_portal')}
+                      onClick={() => handleDrawerTabSelect('teacher_portal')}
                       className={`w-full p-3 rounded-2xl flex items-center justify-between text-left transition-all ${
                         currentTab === 'teacher_portal'
                           ? 'bg-blue-600 text-white font-bold shadow-md'
@@ -1099,7 +908,7 @@ export const Navbar: React.FC<NavbarProps> = ({
 
                     {canAccessSubjectTab('geometry', userRole, userSubject) && (
                       <button
-                        onClick={() => handleMobileTabSelect('geometry')}
+                        onClick={() => handleDrawerTabSelect('geometry')}
                         className={`w-full p-3 rounded-2xl flex items-center justify-between text-left transition-all ${
                           currentTab === 'geometry'
                             ? 'bg-blue-600 text-white font-bold shadow-md'
@@ -1121,7 +930,7 @@ export const Navbar: React.FC<NavbarProps> = ({
 
                     {canAccessSubjectTab('physics_sim', userRole, userSubject) && (
                       <button
-                        onClick={() => handleMobileTabSelect('physics_sim')}
+                        onClick={() => handleDrawerTabSelect('physics_sim')}
                         className={`w-full p-3 rounded-2xl flex items-center justify-between text-left transition-all ${
                           currentTab === 'physics_sim'
                             ? 'bg-sky-600 text-white font-bold shadow-md'
@@ -1143,7 +952,7 @@ export const Navbar: React.FC<NavbarProps> = ({
 
                     {canAccessSubjectTab('chemistry_lab', userRole, userSubject) && (
                       <button
-                        onClick={() => handleMobileTabSelect('chemistry_lab')}
+                        onClick={() => handleDrawerTabSelect('chemistry_lab')}
                         className={`w-full p-3 rounded-2xl flex items-center justify-between text-left transition-all ${
                           currentTab === 'chemistry_lab'
                             ? 'bg-emerald-600 text-white font-bold shadow-md'
@@ -1164,7 +973,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                     )}
 
                     <button
-                      onClick={() => handleMobileTabSelect('notes')}
+                      onClick={() => handleDrawerTabSelect('notes')}
                       className={`w-full p-3 rounded-2xl flex items-center justify-between text-left transition-all ${
                         currentTab === 'notes'
                           ? 'bg-blue-600 text-white font-bold shadow-md'
@@ -1188,7 +997,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                     </button>
 
                     <button
-                      onClick={() => handleMobileTabSelect('profile')}
+                      onClick={() => handleDrawerTabSelect('profile')}
                       className={`w-full p-3 rounded-2xl flex items-center justify-between text-left transition-all ${
                         currentTab === 'profile'
                           ? 'bg-blue-600 text-white font-bold shadow-md'
@@ -1212,7 +1021,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                 {userRole === 'admin' && (
                   <>
                     <button
-                      onClick={() => handleMobileTabSelect('admin_dashboard')}
+                      onClick={() => handleDrawerTabSelect('admin_dashboard')}
                       className={`w-full p-3 rounded-2xl flex items-center justify-between text-left transition-all ${
                         currentTab === 'admin_dashboard'
                           ? 'bg-blue-600 text-white font-bold shadow-md'
@@ -1236,7 +1045,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                     </button>
 
                     <button
-                      onClick={() => handleMobileTabSelect('admin_broadcasts')}
+                      onClick={() => handleDrawerTabSelect('admin_broadcasts')}
                       className={`w-full p-3 rounded-2xl flex items-center justify-between text-left transition-all ${
                         currentTab === 'admin_broadcasts'
                           ? 'bg-blue-600 text-white font-bold shadow-md'
@@ -1269,7 +1078,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                     </button>
 
                     <button
-                      onClick={() => handleMobileTabSelect('notes')}
+                      onClick={() => handleDrawerTabSelect('notes')}
                       className={`w-full p-3 rounded-2xl flex items-center justify-between text-left transition-all ${
                         currentTab === 'notes'
                           ? 'bg-blue-600 text-white font-bold shadow-md'
@@ -1293,7 +1102,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                     </button>
 
                     <button
-                      onClick={() => handleMobileTabSelect('profile')}
+                      onClick={() => handleDrawerTabSelect('profile')}
                       className={`w-full p-3 rounded-2xl flex items-center justify-between text-left transition-all ${
                         currentTab === 'profile'
                           ? 'bg-blue-600 text-white font-bold shadow-md'
@@ -1318,38 +1127,52 @@ export const Navbar: React.FC<NavbarProps> = ({
                   </>
                 )}
               </div>
+            </div>
 
-              {/* Guide & Logout Buttons in Mobile Menu */}
-              <div className="pt-2 border-t border-slate-100 space-y-2">
+            {/* Sticky Drawer Footer: LIKI AI, Guide & Logout */}
+            <div className="px-5 py-4 border-t border-slate-100 bg-slate-50/70 space-y-2 shrink-0">
+              {onOpenLikiAssistant && (
                 <button
                   type="button"
                   onClick={() => {
-                    setShowMobileMenu(false);
-                    setShowGuideModal(true);
+                    setShowToolDrawer(false);
+                    onOpenLikiAssistant();
                   }}
-                  className="w-full py-3 rounded-2xl bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 font-extrabold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                  className="w-full py-3 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white border border-slate-800 font-extrabold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-xs"
                 >
-                  <HelpCircle size={16} />
-                  <span>Giới Thiệu &amp; Hướng Dẫn Sử Dụng</span>
+                  <Bot size={16} className="text-cyan-300" />
+                  <span>Mở Trợ Lý LIKI</span>
                 </button>
+              )}
 
-                {onLogout && (
-                  <button
-                    onClick={() => {
-                      setShowMobileMenu(false);
-                      onLogout();
-                    }}
-                    className="w-full py-3 rounded-2xl bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 font-extrabold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
-                  >
-                    <LogOut size={16} />
-                    <span>Đăng Xuất Tài Khoản</span>
-                  </button>
-                )}
-              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowToolDrawer(false);
+                  setShowGuideModal(true);
+                }}
+                className="w-full py-3 rounded-2xl bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 font-extrabold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              >
+                <HelpCircle size={16} />
+                <span>Giới Thiệu &amp; Hướng Dẫn Sử Dụng</span>
+              </button>
+
+              {onLogout && (
+                <button
+                  onClick={() => {
+                    setShowToolDrawer(false);
+                    onLogout();
+                  }}
+                  className="w-full py-3 rounded-2xl bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 font-extrabold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                >
+                  <LogOut size={16} />
+                  <span>Đăng Xuất Tài Khoản</span>
+                </button>
+              )}
             </div>
-          </div>
-        )}
-      </header>
+          </aside>
+        </div>
+      )}
 
       <UserGuideModal
         isOpen={showGuideModal}

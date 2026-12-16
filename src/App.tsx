@@ -100,8 +100,10 @@ import {
   dbSaveUserNotification,
   dbMarkUserNotificationsRead,
   dbDeleteUserNotifications,
+  clearServerAuthToken,
 } from './services/dbSyncService';
 import { Navbar } from './components/Navbar';
+import { LikiAiAssistantWidget } from './components/common/LikiAiAssistantWidget';
 const ExamEngineView = lazy(() =>
   import('./components/student/ExamEngineView').then((m) => ({ default: m.ExamEngineView }))
 );
@@ -436,6 +438,7 @@ export default function App() {
     notificationsRef.current = notifications;
   }, [notifications]);
   const [floatingToasts, setFloatingToasts] = useState<PushNotificationItem[]>([]);
+  const [showLikiAssistant, setShowLikiAssistant] = useState<boolean>(false);
   const toastTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const [externalClassJump, setExternalClassJump] = useState<{
     classId: string;
@@ -1575,6 +1578,7 @@ export default function App() {
   // Xác nhận đăng xuất
   const handleConfirmLogout = () => {
     setShowLogoutConfirm(false);
+    setShowLikiAssistant(false);
     setIsAuthenticated(false);
     setSessionLoginAt(null);
     setSessionExpiredNotice(null);
@@ -1582,6 +1586,7 @@ export default function App() {
     setUserRole('student');
     setCurrentTab('classroom');
     clearStoredAuthSession();
+    clearServerAuthToken();
   };
 
   // Admin gửi thông báo tin nhắn đến tất cả mọi người, chỉ giáo viên hoặc chỉ học sinh (hiển thị trong Nhóm Lớp)
@@ -3188,6 +3193,7 @@ export default function App() {
           onRequestPushPermission={requestNotificationPermission}
           unreadClassroomMessagesCount={unreadClassroomMessagesCount}
           adminBroadcastsCount={adminBroadcasts.length}
+          onOpenLikiAssistant={() => setShowLikiAssistant(true)}
         />
       )}
 
@@ -3407,6 +3413,16 @@ export default function App() {
         </div>
       )}
 
+      {/* Trợ Lý AI LIKI (Tự động ẩn khi học sinh đang làm bài thi để đảm bảo công bằng) */}
+      {!isExamMode && (
+        <LikiAiAssistantWidget
+          isOpen={showLikiAssistant}
+          onOpenChange={setShowLikiAssistant}
+          userId={userProfile.id}
+          userName={userProfile.name}
+          userRole={userRole}
+        />
+      )}
     </div>
   );
 }
