@@ -102,6 +102,7 @@ import {
   dbDeleteUserNotifications,
   clearServerAuthToken,
 } from './services/dbSyncService';
+import { signOutFirebaseAuth } from './lib/firebase';
 import { Navbar } from './components/Navbar';
 import { LikiAiAssistantWidget } from './components/common/LikiAiAssistantWidget';
 const ExamEngineView = lazy(() =>
@@ -1587,6 +1588,7 @@ export default function App() {
     setCurrentTab('classroom');
     clearStoredAuthSession();
     clearServerAuthToken();
+    void signOutFirebaseAuth();
   };
 
   // Admin gửi thông báo tin nhắn đến tất cả mọi người, chỉ giáo viên hoặc chỉ học sinh (hiển thị trong Nhóm Lớp)

@@ -9,10 +9,15 @@ import {
 import {
   dbRegisterUser,
   dbLoginWithCredentials,
+  dbAuthenticateWithGoogle,
   dbRequestPasswordReset,
   dbFetchPasswordResetStatus,
   dbConfirmPasswordReset,
 } from '../../services/dbSyncService';
+import {
+  signInWithGooglePopup,
+  mapFirebaseGoogleAuthError,
+} from '../../lib/firebase';
 import { UserGuideModal } from '../common/UserGuideModal';
 import { AuthHeroVisualModel } from './AuthHeroVisualModel';
 import {
@@ -101,6 +106,23 @@ export const AuthLoginView: React.FC<AuthLoginViewProps> = ({
   const [forgotError, setForgotError] = useState<string | null>(null);
   const [forgotSuccessIdentifier, setForgotSuccessIdentifier] = useState<string>('');
   const [showGuideModal, setShowGuideModal] = useState<boolean>(false);
+
+  // Google Sign-Up / Sign-In state
+  const [isGoogleLoading, setIsGoogleLoading] = useState<boolean>(false);
+  const [googlePendingData, setGooglePendingData] = useState<{
+    idToken: string;
+    email: string;
+    name: string;
+    avatar: string;
+  } | null>(null);
+  const [googleRegRole, setGoogleRegRole] = useState<'student' | 'teacher'>('student');
+  const [googleRegCustomId, setGoogleRegCustomId] = useState<string>('');
+  const [googleRegName, setGoogleRegName] = useState<string>('');
+  const [googleRegGrade, setGoogleRegGrade] = useState<10 | 11 | 12>(12);
+  const [googleRegSubject, setGoogleRegSubject] = useState<TeachingSubject>('Toán Học');
+  const [googleRegSchool, setGoogleRegSchool] = useState<string>('Toán Học LIKI');
+  const [googleRegError, setGoogleRegError] = useState<string | null>(null);
+  const [isGoogleSubmitting, setIsGoogleSubmitting] = useState<boolean>(false);
 
   const resetForgotModalState = (prefillIden = '') => {
     setForgotStep('request');
@@ -370,6 +392,124 @@ export const AuthLoginView: React.FC<AuthLoginViewProps> = ({
     }
   };
 
+  const buildSuggestedGoogleId = (email: string, role: 'student' | 'teacher') => {
+    const prefix = role === 'teacher' ? 'gv' : 'hs';
+    const localSlug = (email.split('@')[0] || 'user')
+      .replace(/[^a-z0-9_.-]/gi, '')
+      .slice(0, 12)
+      .toLowerCase();
+    return `${prefix}_${localSlug || 'user'}_${Math.random().toString(36).slice(2, 6)}`;
+  };
+
+  const handleGoogleAuthClick = async (source: 'login' | 'register') => {
+    setLoginError(null);
+    setRegError(null);
+    setRegPendingNotice(null);
+    setIsGoogleLoading(true);
+    try {
+      const popupRes = await signInWithGooglePopup();
+      if (!popupRes.idToken || !popupRes.email) {
+        const msg = 'Không lấy được thông tin Email từ tài khoản Google. Vui lòng thử lại!';
+        if (source === 'login') setLoginError(msg);
+        else setRegError(msg);
+        return;
+      }
+
+      const authRes = await dbAuthenticateWithGoogle({
+        idToken: popupRes.idToken,
+        completeRegistration: false,
+      });
+
+      if (!authRes.success) {
+        const msg = authRes.error || 'Không thể xác thực tài khoản Google!';
+        if (source === 'login') setLoginError(msg);
+        else setRegError(msg);
+        return;
+      }
+
+      if (authRes.mode === 'login' && authRes.user) {
+        onLoginSuccess(authRes.user, rememberMe);
+        return;
+      }
+
+      if (authRes.mode === 'needs_profile' && authRes.googleProfile) {
+        const initialRole = source === 'register' ? regRole : 'student';
+        const emailVal = authRes.googleProfile.email || popupRes.email;
+        const nameVal = authRes.googleProfile.name || popupRes.name || emailVal.split('@')[0];
+        setGooglePendingData({
+          idToken: popupRes.idToken,
+          email: emailVal,
+          name: nameVal,
+          avatar: authRes.googleProfile.avatar || popupRes.avatar || '',
+        });
+        setGoogleRegRole(initialRole);
+        setGoogleRegCustomId(buildSuggestedGoogleId(emailVal, initialRole));
+        setGoogleRegName(nameVal);
+        setGoogleRegGrade(source === 'register' ? regGrade : 12);
+        setGoogleRegSubject(source === 'register' ? regSubject : 'Toán Học');
+        setGoogleRegSchool(source === 'register' && regSchool.trim() ? regSchool.trim() : 'Toán Học LIKI');
+        setGoogleRegError(null);
+      }
+    } catch (err: any) {
+      const friendlyMsg = mapFirebaseGoogleAuthError(err);
+      if (source === 'login') setLoginError(friendlyMsg);
+      else setRegError(friendlyMsg);
+    } finally {
+      setIsGoogleLoading(false);
+    }
+  };
+
+  const handleGoogleCompleteRegisterSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!googlePendingData) return;
+    setGoogleRegError(null);
+
+    const trimmedId = googleRegCustomId.trim().toLowerCase();
+    if (!trimmedId) {
+      setGoogleRegError('Vui lòng nhập Mã ID tài khoản!');
+      return;
+    }
+    if (/\s/.test(trimmedId) || !/^[a-z0-9_.-]{3,40}$/.test(trimmedId)) {
+      setGoogleRegError('Mã ID chỉ gồm 3–40 ký tự chữ thường, số, dấu (_), (.) hoặc (-), không chứa khoảng trắng!');
+      return;
+    }
+    if (allUsers.some((u) => (u.id || '').trim().toLowerCase() === trimmedId)) {
+      setGoogleRegError('Mã ID này đã tồn tại trên hệ thống! Vui lòng chọn ID khác.');
+      return;
+    }
+    if (!googleRegName.trim()) {
+      setGoogleRegError('Vui lòng nhập họ và tên của bạn!');
+      return;
+    }
+
+    setIsGoogleSubmitting(true);
+    try {
+      const res = await dbAuthenticateWithGoogle({
+        idToken: googlePendingData.idToken,
+        completeRegistration: true,
+        role: googleRegRole,
+        grade: googleRegGrade,
+        subject: googleRegRole === 'teacher' ? googleRegSubject : undefined,
+        schoolName: googleRegSchool.trim() || 'Toán Học LIKI',
+        name: googleRegName.trim(),
+        customId: trimmedId,
+      });
+
+      if (!res.success || !res.user) {
+        setGoogleRegError(res.error || 'Không thể hoàn tất đăng ký bằng Google!');
+        return;
+      }
+
+      onRegisterUser(res.user);
+      setGooglePendingData(null);
+      setPendingModalUser(res.user);
+    } catch {
+      setGoogleRegError('Không thể kết nối máy chủ lúc này. Vui lòng thử lại!');
+    } finally {
+      setIsGoogleSubmitting(false);
+    }
+  };
+
   return (
     <div className="min-h-screen bg-slate-900 bg-gradient-to-br from-slate-900 via-blue-950 to-indigo-950 text-slate-100 flex flex-col justify-between selection:bg-blue-600 selection:text-white relative overflow-hidden font-sans">
       {/* Decorative animated STEM visual backdrop (Geometry 3D, Waves & Atomic Orbits) */}
@@ -595,7 +735,7 @@ export const AuthLoginView: React.FC<AuthLoginViewProps> = ({
                   {/* Submit Button */}
                   <button
                     type="submit"
-                    disabled={isLoading}
+                    disabled={isLoading || isGoogleLoading}
                     className="w-full h-12 rounded-2xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white font-extrabold text-sm shadow-lg shadow-blue-500/25 flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-50"
                   >
                     {isLoading ? (
@@ -610,6 +750,45 @@ export const AuthLoginView: React.FC<AuthLoginViewProps> = ({
                       </>
                     )}
                   </button>
+
+                  <div className="relative flex items-center py-1">
+                    <div className="flex-grow border-t border-white/15" />
+                    <span className="mx-3 shrink-0 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                      Hoặc
+                    </span>
+                    <div className="flex-grow border-t border-white/15" />
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => handleGoogleAuthClick('login')}
+                    disabled={isLoading || isGoogleLoading}
+                    className="w-full h-11 rounded-2xl bg-white hover:bg-slate-100 text-slate-800 font-bold text-xs shadow-md flex items-center justify-center gap-2.5 transition-all cursor-pointer disabled:opacity-60"
+                  >
+                    {isGoogleLoading ? (
+                      <span className="w-4 h-4 border-2 border-slate-300 border-t-blue-600 rounded-full animate-spin" />
+                    ) : (
+                      <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                        <path
+                          fill="#4285F4"
+                          d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+                        />
+                        <path
+                          fill="#34A853"
+                          d="M12 24c3.3 0 6.08-1.09 8.1-2.96l-3.88-3.05c-1.1.74-2.51 1.18-4.22 1.18-3.24 0-5.99-2.19-6.97-5.13H1.04v3.14C3.05 21.18 7.21 24 12 24Z"
+                        />
+                        <path
+                          fill="#FBBC05"
+                          d="M5.03 14.04c-.25-.74-.39-1.53-.39-2.34s.14-1.6.39-2.34V6.22H1.04C.38 7.53 0 9.01 0 11.7s.38 4.17 1.04 5.48l3.99-3.14Z"
+                        />
+                        <path
+                          fill="#EA4335"
+                          d="M12 4.75c1.8 0 3.41.62 4.68 1.84l3.5-3.5C18.07 1.19 15.3 0 12 0 7.21 0 3.05 2.82 1.04 6.22l3.99 3.14c.98-2.94 3.73-5.13 6.97-5.13Z"
+                        />
+                      </svg>
+                    )}
+                    <span>{isGoogleLoading ? 'Đang kết nối Google...' : 'Đăng nhập bằng Google'}</span>
+                  </button>
                 </form>
               )}
 
@@ -619,8 +798,48 @@ export const AuthLoginView: React.FC<AuthLoginViewProps> = ({
                   <div>
                     <h3 className="text-xl font-black text-white">Đăng ký tài khoản mới</h3>
                     <p className="text-xs text-slate-400 mt-0.5">
-                      Yêu cầu tài khoản sẽ được gửi trực tiếp đến Ban Quản Trị để phê duyệt.
+                      Đăng ký nhanh bằng Google hoặc điền biểu mẫu gửi tới Ban Quản Trị.
                     </p>
+                  </div>
+
+                  {/* Nút Đăng ký nhanh bằng Google */}
+                  <button
+                    type="button"
+                    onClick={() => handleGoogleAuthClick('register')}
+                    disabled={isRegistering || isGoogleLoading}
+                    className="w-full h-11 rounded-2xl bg-white hover:bg-slate-100 text-slate-800 font-bold text-xs shadow-md flex items-center justify-center gap-2.5 transition-all cursor-pointer disabled:opacity-60"
+                  >
+                    {isGoogleLoading ? (
+                      <span className="w-4 h-4 border-2 border-slate-300 border-t-blue-600 rounded-full animate-spin" />
+                    ) : (
+                      <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                        <path
+                          fill="#4285F4"
+                          d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+                        />
+                        <path
+                          fill="#34A853"
+                          d="M12 24c3.3 0 6.08-1.09 8.1-2.96l-3.88-3.05c-1.1.74-2.51 1.18-4.22 1.18-3.24 0-5.99-2.19-6.97-5.13H1.04v3.14C3.05 21.18 7.21 24 12 24Z"
+                        />
+                        <path
+                          fill="#FBBC05"
+                          d="M5.03 14.04c-.25-.74-.39-1.53-.39-2.34s.14-1.6.39-2.34V6.22H1.04C.38 7.53 0 9.01 0 11.7s.38 4.17 1.04 5.48l3.99-3.14Z"
+                        />
+                        <path
+                          fill="#EA4335"
+                          d="M12 4.75c1.8 0 3.41.62 4.68 1.84l3.5-3.5C18.07 1.19 15.3 0 12 0 7.21 0 3.05 2.82 1.04 6.22l3.99 3.14c.98-2.94 3.73-5.13 6.97-5.13Z"
+                        />
+                      </svg>
+                    )}
+                    <span>{isGoogleLoading ? 'Đang kết nối Google...' : 'Đăng ký bằng Google'}</span>
+                  </button>
+
+                  <div className="relative flex items-center">
+                    <div className="flex-grow border-t border-white/15" />
+                    <span className="mx-3 shrink-0 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                      Hoặc điền biểu mẫu
+                    </span>
+                    <div className="flex-grow border-t border-white/15" />
                   </div>
 
                   {/* Lựa chọn vai trò: Học sinh hoặc Giáo viên */}
@@ -1219,6 +1438,234 @@ export const AuthLoginView: React.FC<AuthLoginViewProps> = ({
                 </button>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: HOÀN TẤT THÔNG TIN ĐĂNG KÝ BẰNG GOOGLE */}
+      {googlePendingData && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-md animate-in fade-in">
+          <div className="bg-slate-900 border border-cyan-500/40 max-w-md w-full rounded-3xl p-6 space-y-4 shadow-2xl relative text-slate-100 max-h-[92vh] overflow-y-auto animate-in zoom-in-95">
+            <button
+              type="button"
+              onClick={() => {
+                setGooglePendingData(null);
+                setGoogleRegError(null);
+              }}
+              aria-label="Đóng hộp thoại đăng ký Google"
+              className="absolute top-4 right-4 p-1.5 rounded-full text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer"
+            >
+              <X size={18} />
+            </button>
+
+            <div className="flex items-center gap-3 pr-6">
+              {googlePendingData.avatar ? (
+                <img
+                  src={googlePendingData.avatar}
+                  alt={googlePendingData.name}
+                  referrerPolicy="no-referrer"
+                  className="w-12 h-12 rounded-2xl object-cover border border-cyan-400/50 shrink-0"
+                />
+              ) : (
+                <div className="w-12 h-12 rounded-2xl bg-blue-500/20 border border-cyan-500/30 text-cyan-400 flex items-center justify-center shrink-0">
+                  <User size={22} />
+                </div>
+              )}
+              <div className="min-w-0">
+                <span className="inline-flex items-center gap-1 text-[10px] font-black uppercase tracking-wider text-emerald-400">
+                  <CheckCircle2 size={12} />
+                  <span>Đã xác thực Google</span>
+                </span>
+                <h3 className="text-lg font-black text-white leading-tight">Hoàn Tất Hồ Sơ Đăng Ký</h3>
+                <p className="text-xs text-cyan-300 font-mono truncate">{googlePendingData.email}</p>
+              </div>
+            </div>
+
+            {googleRegError && (
+              <div className="p-3 rounded-2xl bg-rose-500/20 border border-rose-500/40 text-rose-200 text-xs font-semibold flex items-start gap-2">
+                <AlertCircle size={15} className="shrink-0 text-rose-400 mt-0.5" />
+                <span>{googleRegError}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleGoogleCompleteRegisterSubmit} className="space-y-3.5">
+              {/* Vai trò đăng ký */}
+              <div className="space-y-1.5 p-3 rounded-2xl bg-white/5 border border-white/10">
+                <label className="text-[11px] font-bold text-slate-300 block">Vai trò đăng ký *</label>
+                <div className="grid grid-cols-2 gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setGoogleRegRole('student');
+                      if (googleRegCustomId.startsWith('gv_')) {
+                        setGoogleRegCustomId(`hs_${googleRegCustomId.slice(3)}`);
+                      }
+                    }}
+                    className={`h-10 rounded-xl border text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                      googleRegRole === 'student'
+                        ? 'bg-blue-600/30 border-cyan-400 text-cyan-200'
+                        : 'bg-black/30 border-white/10 text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    <BookOpen size={14} className={googleRegRole === 'student' ? 'text-cyan-400' : ''} />
+                    <span>Học Sinh</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setGoogleRegRole('teacher');
+                      if (googleRegCustomId.startsWith('hs_')) {
+                        setGoogleRegCustomId(`gv_${googleRegCustomId.slice(3)}`);
+                      }
+                    }}
+                    className={`h-10 rounded-xl border text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                      googleRegRole === 'teacher'
+                        ? 'bg-purple-600/30 border-purple-400 text-purple-200'
+                        : 'bg-black/30 border-white/10 text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    <GraduationCap size={14} className={googleRegRole === 'teacher' ? 'text-purple-400' : ''} />
+                    <span>Giáo Viên</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Mã ID tài khoản */}
+              <div className="space-y-1">
+                <div className="flex items-center justify-between">
+                  <label className="text-[11px] font-bold text-slate-300">Mã ID tài khoản *</label>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setGoogleRegCustomId(buildSuggestedGoogleId(googlePendingData.email, googleRegRole))
+                    }
+                    className="text-[10px] text-cyan-400 hover:underline font-semibold cursor-pointer"
+                  >
+                    Tạo mã khác
+                  </button>
+                </div>
+                <div className="relative">
+                  <Hash size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    value={googleRegCustomId}
+                    onChange={(e) => setGoogleRegCustomId(e.target.value)}
+                    placeholder="VD: hs_my2026"
+                    className="w-full h-10 pl-10 pr-3 rounded-xl bg-black/40 border border-white/20 text-white placeholder-slate-500 text-xs font-mono focus:border-cyan-400 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              {/* Họ và tên */}
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold text-slate-300">
+                  Họ và tên {googleRegRole === 'teacher' ? 'giáo viên' : 'học sinh'} *
+                </label>
+                <div className="relative">
+                  <User size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    value={googleRegName}
+                    onChange={(e) => setGoogleRegName(e.target.value)}
+                    placeholder="Nhập họ và tên hiển thị..."
+                    className="w-full h-10 pl-10 pr-3 rounded-xl bg-black/40 border border-white/20 text-white placeholder-slate-500 text-xs focus:border-cyan-400 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              {/* Khối lớp (Học sinh) hoặc Môn dạy (Giáo viên) */}
+              {googleRegRole === 'student' ? (
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                  <div className="sm:col-span-5 space-y-1">
+                    <label className="text-[11px] font-bold text-slate-300">Khối lớp</label>
+                    <select
+                      value={googleRegGrade}
+                      onChange={(e) => setGoogleRegGrade(Number(e.target.value) as 10 | 11 | 12)}
+                      className="w-full h-10 px-2.5 rounded-xl bg-slate-950 border border-white/20 text-white text-xs font-bold focus:border-cyan-400 focus:outline-none"
+                    >
+                      <option value={12}>Khối 12</option>
+                      <option value={11}>Khối 11</option>
+                      <option value={10}>Khối 10</option>
+                    </select>
+                  </div>
+                  <div className="sm:col-span-7 space-y-1">
+                    <label className="text-[11px] font-bold text-slate-300">Trường THPT</label>
+                    <div className="relative">
+                      <School size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                      <input
+                        type="text"
+                        value={googleRegSchool}
+                        onChange={(e) => setGoogleRegSchool(e.target.value)}
+                        placeholder="Tên trường THPT..."
+                        className="w-full h-10 pl-9 pr-3 rounded-xl bg-black/40 border border-white/20 text-white placeholder-slate-500 text-xs focus:border-cyan-400 focus:outline-none"
+                      />
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <div className="space-y-1.5 p-3 rounded-2xl bg-white/5 border border-white/10">
+                    <label className="text-[11px] font-bold text-slate-300 block">
+                      Môn giảng dạy * (Chọn 1 trong 3 môn)
+                    </label>
+                    <div className="grid grid-cols-3 gap-2 pt-0.5">
+                      {TEACHING_SUBJECTS.map((subj) => {
+                        const isSelected = googleRegSubject === subj;
+                        return (
+                          <button
+                            key={subj}
+                            type="button"
+                            onClick={() => setGoogleRegSubject(subj)}
+                            className={`h-9 rounded-xl border text-xs font-bold transition-all cursor-pointer ${
+                              isSelected
+                                ? subj === 'Toán Học'
+                                  ? 'bg-blue-600/35 border-cyan-400 text-cyan-200'
+                                  : subj === 'Vật Lý'
+                                  ? 'bg-sky-600/35 border-sky-400 text-sky-200'
+                                  : 'bg-emerald-600/35 border-emerald-400 text-emerald-200'
+                                : 'bg-black/30 border-white/10 text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            {subj}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-bold text-slate-300">Trường THPT</label>
+                    <div className="relative">
+                      <School size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                      <input
+                        type="text"
+                        value={googleRegSchool}
+                        onChange={(e) => setGoogleRegSchool(e.target.value)}
+                        placeholder="Tên trường THPT..."
+                        className="w-full h-10 pl-10 pr-3 rounded-xl bg-black/40 border border-white/20 text-white placeholder-slate-500 text-xs focus:border-cyan-400 focus:outline-none"
+                      />
+                    </div>
+                  </div>
+                </>
+              )}
+
+              <button
+                type="submit"
+                disabled={isGoogleSubmitting}
+                className="w-full h-11 rounded-2xl bg-gradient-to-r from-blue-600 via-indigo-600 to-cyan-600 hover:from-blue-500 hover:to-cyan-500 disabled:opacity-50 text-white font-extrabold text-xs shadow-lg shadow-blue-500/25 flex items-center justify-center gap-2 transition-all cursor-pointer"
+              >
+                {isGoogleSubmitting ? (
+                  <>
+                    <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                    <span>Đang tạo tài khoản...</span>
+                  </>
+                ) : (
+                  <>
+                    <ShieldCheck size={16} />
+                    <span>Hoàn Tất Đăng Ký Tài Khoản</span>
+                  </>
+                )}
+              </button>
+            </form>
           </div>
         </div>
       )}

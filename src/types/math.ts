@@ -57,6 +57,8 @@ export interface UserProfile {
   requestedAt?: string; // Thời gian gửi yêu cầu đăng ký
   rejectionReason?: string; // Lý do từ chối nếu có
   subject?: string; // Tổ chuyên môn hoặc bộ môn giảng dạy (Toán Học | Vật Lý | Hóa Học)
+  authProvider?: 'local' | 'google' | 'local+google'; // Phương thức xác thực tài khoản
+  googleUid?: string; // Firebase Auth UID liên kết Google
 }
 
 export interface AutoApprovalSettings {

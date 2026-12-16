@@ -738,6 +738,7 @@ export async function dbLoginWithCredentials(
 
       if (
         serverReason === 'WRONG_PASSWORD' ||
+        serverReason === 'GOOGLE_ONLY_ACCOUNT' ||
         serverReason === 'PENDING_APPROVAL' ||
         serverReason === 'REJECTED' ||
         res.status === 400
@@ -855,6 +856,81 @@ export async function dbLoginWithCredentials(
     success: false,
     error: 'Không thể kết nối máy chủ xác thực. Vui lòng kiểm tra mạng hoặc tải lại trang (F5) rồi thử lại!',
   };
+}
+
+export interface GoogleAuthServerResponse {
+  success: boolean;
+  mode?: 'login' | 'needs_profile' | 'registered_active' | 'registered_pending';
+  user?: UserProfile;
+  isAutoApproved?: boolean;
+  googleProfile?: {
+    uid: string;
+    email: string;
+    name: string;
+    avatar: string;
+  };
+  reason?: string;
+  error?: string;
+}
+
+/**
+ * Đăng nhập hoặc đăng ký tài khoản bằng Google Firebase ID Token (xác thực RS256 phía Server)
+ */
+export async function dbAuthenticateWithGoogle(params: {
+  idToken: string;
+  completeRegistration?: boolean;
+  role?: 'student' | 'teacher';
+  grade?: 10 | 11 | 12;
+  subject?: string;
+  schoolName?: string;
+  name?: string;
+  customId?: string;
+}): Promise<GoogleAuthServerResponse> {
+  try {
+    const res = await fetch('/api/auth/google', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.success) {
+      return {
+        success: false,
+        reason: data?.reason,
+        error: data?.error || 'Không thể xác thực tài khoản Google trên hệ thống!',
+      };
+    }
+
+    if (typeof data.authToken === 'string' && data.authToken.trim()) {
+      inMemoryServerAuthToken = data.authToken.trim();
+    }
+
+    if (
+      data.user &&
+      (data.mode === 'registered_active' || data.mode === 'registered_pending')
+    ) {
+      try {
+        await setDoc(doc(db, 'users', data.user.id), cleanForFirestore(data.user), {
+          merge: true,
+        });
+      } catch (fsErr) {
+        console.warn('Cảnh báo đồng bộ tài khoản Google lên Firestore:', fsErr);
+      }
+    }
+
+    return {
+      success: true,
+      mode: data.mode,
+      user: data.user as UserProfile | undefined,
+      isAutoApproved: Boolean(data.isAutoApproved),
+      googleProfile: data.googleProfile,
+    };
+  } catch {
+    return {
+      success: false,
+      error: 'Không thể kết nối tới máy chủ xác thực Google. Vui lòng kiểm tra mạng và thử lại!',
+    };
+  }
 }
 
 /**

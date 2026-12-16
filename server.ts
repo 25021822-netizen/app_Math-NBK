@@ -3720,6 +3720,14 @@ app.post('/api/auth/login', async (req, res) => {
     }
 
     if (!verified) {
+      if (targetUser.authProvider === 'google' && !hasVerifyMaterial) {
+        return res.status(400).json({
+          success: false,
+          reason: 'GOOGLE_ONLY_ACCOUNT',
+          error:
+            'Tài khoản này được đăng ký bằng Google và chưa đặt mật khẩu riêng. Vui lòng nhấn "Đăng nhập bằng Google" bên dưới!',
+        });
+      }
       return res.status(401).json({
         success: false,
         reason: hasVerifyMaterial ? 'WRONG_PASSWORD' : 'NO_CREDENTIALS',
@@ -3760,6 +3768,362 @@ app.post('/api/auth/login', async (req, res) => {
     return res.status(500).json({
       success: false,
       error: 'Có lỗi máy chủ khi xác thực đăng nhập. Vui lòng thử lại!',
+    });
+  }
+});
+
+// Bộ nhớ đệm chứng chỉ công khai X509 của Google để xác thực Firebase ID Token phía Server
+let cachedFirebaseCerts: Record<string, string> = {};
+let cachedFirebaseCertsExpiresAt = 0;
+
+async function fetchFirebasePublicCerts(forceRefresh = false): Promise<Record<string, string>> {
+  const now = Date.now();
+  if (!forceRefresh && Object.keys(cachedFirebaseCerts).length > 0 && now < cachedFirebaseCertsExpiresAt) {
+    return cachedFirebaseCerts;
+  }
+  const certRes = await fetch(
+    'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com'
+  );
+  if (!certRes.ok) {
+    throw new Error(`Không thể tải chứng chỉ xác thực Google (HTTP ${certRes.status})`);
+  }
+  const certs = (await certRes.json()) as Record<string, string>;
+  const cacheControl = String(certRes.headers.get('cache-control') || '');
+  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
+  const maxAgeSec = maxAgeMatch ? Math.max(60, Number(maxAgeMatch[1])) : 3600;
+  cachedFirebaseCerts = certs && typeof certs === 'object' ? certs : {};
+  cachedFirebaseCertsExpiresAt = now + maxAgeSec * 1000;
+  return cachedFirebaseCerts;
+}
+
+interface VerifiedFirebaseGoogleClaims {
+  uid: string;
+  email: string;
+  name: string;
+  picture: string;
+}
+
+async function verifyFirebaseGoogleIdToken(idToken: string): Promise<VerifiedFirebaseGoogleClaims | null> {
+  if (!idToken || typeof idToken !== 'string') return null;
+  const parts = idToken.trim().split('.');
+  if (parts.length !== 3) return null;
+  const [headerB64, payloadB64, signatureB64] = parts;
+  if (!headerB64 || !payloadB64 || !signatureB64) return null;
+
+  let header: any;
+  let payload: any;
+  try {
+    header = JSON.parse(Buffer.from(headerB64, 'base64url').toString('utf8'));
+    payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
+  } catch {
+    return null;
+  }
+
+  if (!header || header.alg !== 'RS256' || typeof header.kid !== 'string' || !header.kid.trim()) {
+    return null;
+  }
+
+  const firebaseCfg = resolveFirebaseAppletConfig();
+  const projectId = String(firebaseCfg?.projectId || '').trim();
+  if (!projectId) return null;
+
+  let certs = await fetchFirebasePublicCerts(false);
+  let certPem = certs[header.kid];
+  if (!certPem) {
+    certs = await fetchFirebasePublicCerts(true);
+    certPem = certs[header.kid];
+  }
+  if (!certPem || typeof certPem !== 'string') return null;
+
+  try {
+    const verifier = crypto.createVerify('RSA-SHA256');
+    verifier.update(`${headerB64}.${payloadB64}`);
+    verifier.end();
+    const isSigValid = verifier.verify(certPem, Buffer.from(signatureB64, 'base64url'));
+    if (!isSigValid) return null;
+  } catch {
+    return null;
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (!payload || typeof payload !== 'object') return null;
+  if (payload.aud !== projectId) return null;
+  if (payload.iss !== `https://securetoken.google.com/${projectId}`) return null;
+  if (typeof payload.sub !== 'string' || !payload.sub.trim() || payload.sub.length > 128) return null;
+  if (!Number.isFinite(payload.exp) || payload.exp <= nowSec) return null;
+  if (!Number.isFinite(payload.iat) || payload.iat > nowSec + 300) return null;
+  if (!Number.isFinite(payload.auth_time) || payload.auth_time > nowSec + 300) return null;
+
+  const email = typeof payload.email === 'string' ? payload.email.trim().toLowerCase() : '';
+  if (!email || !email.includes('@') || payload.email_verified !== true) return null;
+
+  return {
+    uid: payload.sub.trim(),
+    email,
+    name: typeof payload.name === 'string' ? payload.name.trim() : '',
+    picture: typeof payload.picture === 'string' ? payload.picture.trim() : '',
+  };
+}
+
+// 1b-google. Đăng nhập hoặc Đăng ký tài khoản bằng Google (xác thực Firebase ID Token phía Server)
+app.post('/api/auth/google', async (req, res) => {
+  try {
+    const {
+      idToken,
+      completeRegistration,
+      role,
+      grade,
+      subject,
+      schoolName,
+      name,
+      customId,
+    } = req.body || {};
+
+    if (typeof idToken !== 'string' || !idToken.trim()) {
+      return res.status(401).json({
+        success: false,
+        reason: 'INVALID_GOOGLE_TOKEN',
+        error: 'Thiếu mã xác thực Google (ID Token). Vui lòng thử lại!',
+      });
+    }
+
+    const decoded = await verifyFirebaseGoogleIdToken(idToken);
+    if (!decoded) {
+      return res.status(401).json({
+        success: false,
+        reason: 'INVALID_GOOGLE_TOKEN',
+        error: 'Phiên xác thực Google không hợp lệ, đã hết hạn hoặc email chưa được xác minh.',
+      });
+    }
+
+    await withTimeout(bootHydrationPromise, 2000, undefined);
+
+    let matchedIndex = (serverDb.users || []).findIndex(
+      (u: any) =>
+        (u?.email || '').trim().toLowerCase() === decoded.email ||
+        (u?.googleUid && String(u.googleUid).trim() === decoded.uid)
+    );
+    let targetUser = matchedIndex >= 0 ? serverDb.users[matchedIndex] : null;
+
+    if (!targetUser) {
+      const fsUser = await findFirestoreUserByIdentifier(decoded.email);
+      if (fsUser) {
+        targetUser = fsUser;
+      }
+    }
+
+    if (!targetUser && decoded.email === 'daon36124@gmail.com') {
+      targetUser = buildDefaultAdminRecord();
+    }
+
+    // Trường hợp 1: Đã có tài khoản khớp với email Google đã xác minh
+    if (targetUser) {
+      if (targetUser.status === 'pending_approval') {
+        return res.status(403).json({
+          success: false,
+          reason: 'PENDING_APPROVAL',
+          error:
+            'Tài khoản của bạn đang chờ Admin phê duyệt! Vui lòng liên hệ Ban Quản Trị hoặc đợi duyệt trước khi đăng nhập.',
+        });
+      }
+      if (targetUser.status === 'rejected') {
+        return res.status(403).json({
+          success: false,
+          reason: 'REJECTED',
+          error: `Tài khoản đã bị từ chối phê duyệt.${targetUser.rejectionReason ? ` Lý do: ${targetUser.rejectionReason}` : ''}`,
+        });
+      }
+
+      const hasLocalCreds = Boolean(
+        (typeof targetUser.passwordHash === 'string' && targetUser.passwordHash.startsWith('scrypt$')) ||
+          (typeof targetUser.password === 'string' && targetUser.password.length > 0) ||
+          targetUser.hasPassword
+      );
+      const nextAuthProvider = hasLocalCreds ? 'local+google' : 'google';
+      const needsLinkUpdate =
+        targetUser.googleUid !== decoded.uid ||
+        targetUser.authProvider !== nextAuthProvider ||
+        (!targetUser.avatar && decoded.picture);
+
+      if (needsLinkUpdate || matchedIndex < 0) {
+        const updatedRecord = {
+          ...targetUser,
+          googleUid: decoded.uid,
+          authProvider: nextAuthProvider,
+          ...(!targetUser.avatar && decoded.picture ? { avatar: decoded.picture } : {}),
+        };
+        if (matchedIndex >= 0) {
+          serverDb.users[matchedIndex] = updatedRecord;
+        } else {
+          serverDb.users.push(updatedRecord);
+        }
+        serverDb.version = (serverDb.version || 1) + 1;
+        saveDatabase(serverDb);
+        targetUser = updatedRecord;
+
+        const fsDb = getServerFirestore();
+        if (fsDb && targetUser.id) {
+          setDoc(
+            doc(fsDb, 'users', targetUser.id),
+            {
+              googleUid: decoded.uid,
+              authProvider: nextAuthProvider,
+              ...(!targetUser.avatar && decoded.picture ? { avatar: decoded.picture } : {}),
+            },
+            { merge: true }
+          ).catch(() => {});
+        }
+      }
+
+      const authToken = issueServerAuthToken(targetUser);
+      return res.json({
+        success: true,
+        mode: 'login',
+        user: sanitizeUserForClient(targetUser),
+        authToken,
+      });
+    }
+
+    // Trường hợp 2: Chưa có tài khoản trên hệ thống
+    if (completeRegistration !== true) {
+      return res.json({
+        success: true,
+        mode: 'needs_profile',
+        googleProfile: {
+          uid: decoded.uid,
+          email: decoded.email,
+          name: decoded.name || decoded.email.split('@')[0],
+          avatar: decoded.picture || '',
+        },
+      });
+    }
+
+    // Hoàn tất đăng ký tài khoản mới qua Google (TUYỆT ĐỐI KHÔNG CHO TẠO ADMIN)
+    const safeRole: 'student' | 'teacher' = role === 'teacher' ? 'teacher' : 'student';
+    const parsedGrade = Number(grade);
+    const safeGrade: 10 | 11 | 12 =
+      parsedGrade === 10 || parsedGrade === 11 || parsedGrade === 12 ? parsedGrade : 12;
+    const allowedSubjects = ['Toán Học', 'Vật Lý', 'Hóa Học'];
+    const safeSubject =
+      safeRole === 'teacher'
+        ? allowedSubjects.includes(String(subject || '').trim())
+          ? String(subject).trim()
+          : 'Toán Học'
+        : 'Toán - Lý - Hóa THPT';
+    const safeName = (
+      typeof name === 'string' && name.trim()
+        ? name.trim()
+        : decoded.name || decoded.email.split('@')[0]
+    ).slice(0, 100);
+    const safeSchool = (
+      typeof schoolName === 'string' && schoolName.trim() ? schoolName.trim() : 'Toán Học LIKI'
+    ).slice(0, 120);
+
+    let finalId = '';
+    const requestedId = typeof customId === 'string' ? customId.trim().toLowerCase() : '';
+    if (requestedId) {
+      if (/\s/.test(requestedId) || !/^[a-z0-9_.-]{3,40}$/.test(requestedId)) {
+        return res.status(400).json({
+          success: false,
+          error:
+            'Mã ID tài khoản chỉ được gồm 3–40 ký tự chữ thường, số, dấu gạch dưới (_), dấu chấm (.) hoặc gạch ngang (-)!',
+        });
+      }
+      const idTakenLocally = (serverDb.users || []).some(
+        (u: any) => String(u?.id || '').trim().toLowerCase() === requestedId
+      );
+      const idTakenFs = idTakenLocally ? null : await findFirestoreUserByIdentifier(requestedId);
+      if (idTakenLocally || idTakenFs) {
+        return res.status(400).json({
+          success: false,
+          error: 'Mã ID tài khoản này đã tồn tại trên hệ thống! Vui lòng chọn ID khác.',
+        });
+      }
+      finalId = requestedId;
+    } else {
+      const prefix = safeRole === 'teacher' ? 'gv' : 'hs';
+      const emailSlug = (decoded.email.split('@')[0] || 'user')
+        .replace(/[^a-z0-9_.-]/gi, '')
+        .slice(0, 14)
+        .toLowerCase();
+      for (let attempt = 0; attempt < 6; attempt++) {
+        const candidate = `${prefix}_${emailSlug || 'user'}_${crypto.randomBytes(2).toString('hex')}`;
+        const exists = (serverDb.users || []).some(
+          (u: any) => String(u?.id || '').trim().toLowerCase() === candidate
+        );
+        if (!exists) {
+          finalId = candidate;
+          break;
+        }
+      }
+      if (!finalId) {
+        finalId = `${prefix}_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
+      }
+    }
+
+    const autoApproval = serverDb.adminSettings?.autoApproval;
+    const isAutoApprove = Boolean(
+      autoApproval?.enabled &&
+        ((safeRole === 'student' && autoApproval.autoApproveStudents) ||
+          (safeRole === 'teacher' && autoApproval.autoApproveTeachers))
+    );
+    const initialStatus = isAutoApprove ? 'active' : 'pending_approval';
+    const initialTier = isAutoApprove ? autoApproval?.defaultTier || 'free' : 'free';
+    const nowIso = new Date().toISOString();
+
+    const newUser: any = {
+      id: finalId,
+      name: safeName,
+      email: decoded.email,
+      role: safeRole,
+      tier: initialTier,
+      xp: 100,
+      streakDays: 1,
+      lastActiveDate: nowIso.split('T')[0],
+      dailyScanCount: 0,
+      maxDailyScans: 9999,
+      grade: safeGrade,
+      avatar:
+        decoded.picture ||
+        `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(safeName)}`,
+      schoolName: safeSchool,
+      bio: `${safeRole === 'teacher' ? `Giáo viên bộ môn ${safeSubject} THPT` : `Học sinh lớp ${safeGrade} THPT`}, tài khoản đăng ký qua Google trên nền tảng Toán Học LIKI.`,
+      subject: safeSubject,
+      hasPassword: false,
+      authProvider: 'google',
+      googleUid: decoded.uid,
+      status: initialStatus,
+      requestedAt: nowIso,
+      autoApproved: isAutoApprove,
+      ...(isAutoApprove ? { approvedAt: nowIso } : {}),
+    };
+
+    serverDb.users.push(newUser);
+    serverDb.version = (serverDb.version || 1) + 1;
+    saveDatabase(serverDb);
+
+    const fsDb = getServerFirestore();
+    if (fsDb) {
+      try {
+        await setDoc(doc(fsDb, 'users', newUser.id), newUser, { merge: true });
+      } catch (fsErr) {
+        console.warn('Cảnh báo đồng bộ tài khoản Google mới lên Firestore:', fsErr);
+      }
+    }
+
+    const authToken = isAutoApprove ? issueServerAuthToken(newUser) : undefined;
+    return res.json({
+      success: true,
+      mode: isAutoApprove ? 'registered_active' : 'registered_pending',
+      user: sanitizeUserForClient(newUser),
+      isAutoApproved: isAutoApprove,
+      ...(authToken ? { authToken } : {}),
+    });
+  } catch (err: any) {
+    console.error('Lỗi xác thực Google /api/auth/google:', err);
+    return res.status(500).json({
+      success: false,
+      error: 'Có lỗi máy chủ khi xác thực tài khoản Google. Vui lòng thử lại!',
     });
   }
 });

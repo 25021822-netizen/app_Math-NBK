@@ -24,7 +24,10 @@
         "status": { "type": "string", "enum": ["active", "pending_approval", "rejected"] },
         "requestedAt": { "type": "string" },
         "rejectionReason": { "type": "string" },
-        "subject": { "type": "string" }
+        "subject": { "type": "string" },
+        "hasPassword": { "type": "boolean" },
+        "authProvider": { "type": "string", "enum": ["local", "google", "local+google"] },
+        "googleUid": { "type": "string" }
       },
       "required": ["id", "name", "email", "role"]
     },
