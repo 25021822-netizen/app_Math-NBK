@@ -27,6 +27,8 @@ import {
   Pencil,
   X,
   Lock,
+  Loader2,
+  Image as ImageIcon,
 } from 'lucide-react';
 import {
   solveProportionalShape,
@@ -36,6 +38,10 @@ import {
   EdgeDescriptor,
   Vec3,
 } from './geometryLengthSolver';
+import {
+  Ai3DGeometryPlan,
+  generate3DGeometryPlanWithLiki,
+} from '../../services/likiAiService';
 
 // ==========================================
 // TYPES
@@ -104,9 +110,14 @@ export interface Plane3D {
 interface Geometry3DStudioProps {
   onExportImage?: (dataUrl: string, title: string) => void;
   initialShape?: Shape3DType;
+  currentUserId?: string;
 }
 
-export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImage, initialShape }) => {
+export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({
+  onExportImage,
+  initialShape,
+  currentUserId,
+}) => {
   // Chọn hình khối không gian & dạng đáy cho hình chóp tứ giác
   const [selectedShape, setSelectedShape] = useState<Shape3DType>(initialShape || 'pyramid_quad');
   const [quadBaseType, setQuadBaseType] = useState<QuadBaseType>('parallelogram');
@@ -224,6 +235,20 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
   const [draggingPointName, setDraggingPointName] = useState<string | null>(null);
   const dragStartRef = useRef<{ clientX: number; clientY: number; origCoord: Point3D } | null>(null);
   const dragMovedRef = useRef<boolean>(false);
+
+  // Trợ lý AI LIKI Vẽ Hình 3D
+  const [aiGeoPrompt, setAiGeoPrompt] = useState<string>('');
+  const [aiGeoImageUrl, setAiGeoImageUrl] = useState<string>('');
+  const [isAiGeoLoading, setIsAiGeoLoading] = useState<boolean>(false);
+  const [aiGeoError, setAiGeoError] = useState<string | null>(null);
+  const [aiGeoSummary, setAiGeoSummary] = useState<string | null>(null);
+  const aiGeoFileInputRef = useRef<HTMLInputElement>(null);
+  const pendingAiVertsRef = useRef<{
+    shape: Shape3DType;
+    quadBase: QuadBaseType;
+    trap: TrapezoidVariant;
+    verts: Record<string, Point3D>;
+  } | null>(null);
 
   // ==========================================
   // KHỞI TẠO TỌA ĐỘ ĐỈNH CHUẨN KHI ĐỔI HÌNH
@@ -344,6 +369,17 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
 
   // Khởi tạo lần đầu và khi đổi hình / dạng đáy
   useEffect(() => {
+    const pending = pendingAiVertsRef.current;
+    if (
+      pending &&
+      pending.shape === selectedShape &&
+      pending.quadBase === quadBaseType &&
+      pending.trap === trapezoidVariant
+    ) {
+      pendingAiVertsRef.current = null;
+      setVertexCoords(pending.verts);
+      return;
+    }
     setVertexCoords(initDefaultVertices(selectedShape, heightParam, radiusParam, quadBaseType, trapezoidVariant));
   }, [selectedShape, quadBaseType, trapezoidVariant]);
 
@@ -1287,6 +1323,405 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
     lpRestrictSegment,
   ]);
 
+  // Chuẩn hóa ký hiệu tên đỉnh (VD: A' -> A1, O' -> O1)
+  const normalizeAiPointKey = (raw?: string): string => {
+    const t = String(raw || '').trim();
+    if (!t) return '';
+    if (t === "A'") return 'A1';
+    if (t === "B'") return 'B1';
+    if (t === "C'") return 'C1';
+    if (t === "D'") return 'D1';
+    if (t === "O'") return 'O1';
+    return t;
+  };
+
+  // Áp dụng kịch bản dựng hình 3D từ Trợ lý AI LIKI vào Studio
+  const applyAi3DGeometryPlan = (plan: Ai3DGeometryPlan) => {
+    const targetShape: Shape3DType = plan.shape || 'pyramid_quad';
+    const targetQuadBase: QuadBaseType =
+      targetShape === 'pyramid_quad' ? plan.quadBaseType || 'parallelogram' : quadBaseType;
+    const targetTrap: TrapezoidVariant =
+      targetShape === 'pyramid_quad' && targetQuadBase === 'trapezoid'
+        ? plan.trapezoidVariant || 'normal'
+        : trapezoidVariant;
+
+    let baseVerts = initDefaultVertices(targetShape, 140, 85, targetQuadBase, targetTrap);
+
+    // 1. Áp dụng độ dài cạnh / tỷ lệ từ AI bằng bộ giải tọa độ
+    const nextConstraints: Record<string, number> = {};
+    const nextDrafts: Record<string, string> = {};
+    const validDescs = getShapeEdgeDescriptors(targetShape);
+    const validKeySet = new Set(validDescs.map((d) => d.key));
+
+    (plan.edgeLengths || []).forEach((edge) => {
+      const p1 = normalizeAiPointKey(edge?.p1);
+      const p2 = normalizeAiPointKey(edge?.p2);
+      const val = Number(edge?.value);
+      if (!p1 || !p2 || p1 === p2 || !Number.isFinite(val) || val <= 0) return;
+      const k = makeEdgeKey(p1, p2);
+      if (validKeySet.has(k) || (baseVerts[p1] && baseVerts[p2])) {
+        nextConstraints[k] = Math.round(val * 1000) / 1000;
+        nextDrafts[k] = String(nextConstraints[k]);
+      }
+    });
+
+    let activeScale = 45;
+    let activeWarning: string | null = null;
+    if (Object.keys(nextConstraints).length > 0) {
+      const currentVecs: Record<string, Vec3> = {};
+      Object.entries(baseVerts).forEach(([k, pt]) => {
+        currentVecs[k] = { x: pt.x, y: pt.y, z: pt.z };
+      });
+      const solved = solveProportionalShape({
+        shape: targetShape,
+        quadBase: targetQuadBase,
+        trapVariant: targetTrap,
+        currentVerts: currentVecs,
+        constrainedLengths: nextConstraints,
+        currentScale: 45,
+        maxExtent: 155,
+        minExtent: 70,
+        minHeight: 12,
+      });
+      activeScale = solved.scale;
+      activeWarning = solved.warning;
+      const round2 = (n: number) => Math.round(n * 100) / 100;
+      Object.keys(baseVerts).forEach((k) => {
+        const sv = solved.verts[k];
+        if (sv) {
+          baseVerts[k] = {
+            ...baseVerts[k],
+            x: round2(sv.x),
+            y: round2(sv.y),
+            z: round2(sv.z),
+          };
+        }
+      });
+    }
+
+    // 2. Đặt chân đường cao của đỉnh S (VD: SA ⊥ đáy -> S nằm thẳng đứng trên A)
+    if (baseVerts.S && plan.apexAlignment && plan.apexAlignment !== 'center') {
+      const anchorKey = plan.apexAlignment.replace('over_', '');
+      let anchorCoord: { x: number; z: number } | null = null;
+      if (anchorKey === 'O' && !baseVerts.O && baseVerts.A && baseVerts.C) {
+        anchorCoord = {
+          x: (baseVerts.A.x + baseVerts.C.x) / 2,
+          z: (baseVerts.A.z + baseVerts.C.z) / 2,
+        };
+      } else if (baseVerts[anchorKey]) {
+        anchorCoord = { x: baseVerts[anchorKey].x, z: baseVerts[anchorKey].z };
+      }
+
+      if (anchorCoord) {
+        const sAnchorEdgeKey = makeEdgeKey('S', anchorKey);
+        const sAnchorVal = nextConstraints[sAnchorEdgeKey];
+        baseVerts.S = {
+          ...baseVerts.S,
+          x: Math.round(anchorCoord.x * 100) / 100,
+          z: Math.round(anchorCoord.z * 100) / 100,
+          y:
+            sAnchorVal && sAnchorVal > 0
+              ? Math.max(45, Math.round(sAnchorVal * activeScale * 100) / 100)
+              : Math.max(105, baseVerts.S.y || 140),
+        };
+      }
+    }
+
+    // Đồng bộ tham số slider heightParam / radiusParam
+    if (targetShape === 'cone' && baseVerts.O && baseVerts.B && baseVerts.S) {
+      setRadiusParam(Math.max(25, Math.round(dist3D(baseVerts.O, baseVerts.B))));
+      setHeightParam(Math.max(40, Math.round(baseVerts.S.y)));
+    } else if (targetShape === 'cylinder' && baseVerts.O && baseVerts.B && baseVerts.O1) {
+      setRadiusParam(Math.max(25, Math.round(dist3D(baseVerts.O, baseVerts.B))));
+      setHeightParam(Math.max(40, Math.round(baseVerts.O1.y / 0.8)));
+    } else if (baseVerts.S) {
+      setHeightParam(Math.max(40, Math.round(baseVerts.S.y)));
+    } else if (baseVerts.A1) {
+      const factor = targetShape === 'cube' ? 0.75 : 0.8;
+      setHeightParam(Math.max(40, Math.round(baseVerts.A1.y / factor)));
+    }
+
+    // Lưu vào pending ref để useEffect [selectedShape, quadBaseType, trapezoidVariant] không ghi đè
+    if (
+      targetShape !== selectedShape ||
+      targetQuadBase !== quadBaseType ||
+      targetTrap !== trapezoidVariant
+    ) {
+      pendingAiVertsRef.current = {
+        shape: targetShape,
+        quadBase: targetQuadBase,
+        trap: targetTrap,
+        verts: baseVerts,
+      };
+    }
+
+    setSelectedShape(targetShape);
+    setQuadBaseType(targetQuadBase);
+    setTrapezoidVariant(targetTrap);
+    setVertexCoords(baseVerts);
+    setConstrainedLengths(nextConstraints);
+    setLengthDrafts(nextDrafts);
+    setLengthUnitScale(activeScale);
+    setLengthWarning(activeWarning);
+
+    // 3. Dựng điểm phụ, đường phụ & mặt phẳng theo thứ tự
+    const workingMap: Record<string, Point3D> = { ...baseVerts };
+    const nextPoints: Point3D[] = [];
+    const nextLines: Line3D[] = [];
+    const nextPlanes: Plane3D[] = [];
+    const palette = ['#2563eb', '#059669', '#d97706', '#0891b2', '#e11d48'];
+    let ptCounter = 0;
+
+    const ensureCenterO = (key: string) => {
+      if (key === 'O' && !workingMap.O && workingMap.A && workingMap.B && workingMap.C && workingMap.D) {
+        const inter = computeSegmentIntersection3D(
+          workingMap.A,
+          workingMap.C,
+          workingMap.B,
+          workingMap.D,
+          true
+        );
+        const oPt: Point3D = {
+          name: 'O',
+          x: inter.ok && inter.point ? inter.point.x : roundCoord1((workingMap.A.x + workingMap.C.x) / 2),
+          y: inter.ok && inter.point ? inter.point.y : 0,
+          z: inter.ok && inter.point ? inter.point.z : roundCoord1((workingMap.A.z + workingMap.C.z) / 2),
+          label: 'O (Tâm đáy)',
+          color: '#0891b2',
+          isCustom: true,
+        };
+        workingMap.O = oPt;
+        nextPoints.push(oPt);
+      }
+    };
+
+    const ts = Date.now();
+    if (plan.showDiagonals && workingMap.A && workingMap.B && workingMap.C && workingMap.D) {
+      nextLines.push(
+        { id: `l_ai_ac_${ts}`, type: 'segment', p1: 'A', p2: 'C', style: 'dashed', color: '#64748b' },
+        { id: `l_ai_bd_${ts}`, type: 'segment', p1: 'B', p2: 'D', style: 'dashed', color: '#64748b' }
+      );
+    }
+    if (plan.showCenterPoint) {
+      ensureCenterO('O');
+    }
+
+    (plan.points || []).forEach((spec, idx) => {
+      const pName = normalizeAiPointKey(spec?.name);
+      if (!pName || workingMap[pName]) return;
+
+      let coord: { x: number; y: number; z: number } | null = null;
+      let labelDesc = pName;
+
+      if (spec.mode === 'midpoint' || spec.mode === 'ratio') {
+        const k1 = normalizeAiPointKey(spec.p1);
+        const k2 = normalizeAiPointKey(spec.p2);
+        ensureCenterO(k1);
+        ensureCenterO(k2);
+        const pt1 = workingMap[k1];
+        const pt2 = workingMap[k2];
+        if (pt1 && pt2) {
+          const ratioVal = spec.mode === 'midpoint' ? 0.5 : typeof spec.k === 'number' && Number.isFinite(spec.k) ? spec.k : 0.5;
+          coord = {
+            x: roundCoord1(pt1.x + ratioVal * (pt2.x - pt1.x)),
+            y: roundCoord1(pt1.y + ratioVal * (pt2.y - pt1.y)),
+            z: roundCoord1(pt1.z + ratioVal * (pt2.z - pt1.z)),
+          };
+          labelDesc = spec.mode === 'midpoint' ? `${pName} (TĐ ${k1}${k2})` : `${pName} (${k1}${k2})`;
+        }
+      } else if (spec.mode === 'centroid') {
+        const ka = normalizeAiPointKey(spec.a);
+        const kb = normalizeAiPointKey(spec.b);
+        const kc = normalizeAiPointKey(spec.c);
+        ensureCenterO(ka);
+        ensureCenterO(kb);
+        ensureCenterO(kc);
+        const pa = workingMap[ka];
+        const pb = workingMap[kb];
+        const pc = workingMap[kc];
+        if (pa && pb && pc) {
+          coord = {
+            x: roundCoord1((pa.x + pb.x + pc.x) / 3),
+            y: roundCoord1((pa.y + pb.y + pc.y) / 3),
+            z: roundCoord1((pa.z + pb.z + pc.z) / 3),
+          };
+          labelDesc = `${pName} (Trọng tâm ${ka}${kb}${kc})`;
+        }
+      } else if (spec.mode === 'intersect_segments') {
+        const s1a = normalizeAiPointKey(spec.seg1A);
+        const s1b = normalizeAiPointKey(spec.seg1B);
+        const s2a = normalizeAiPointKey(spec.seg2A);
+        const s2b = normalizeAiPointKey(spec.seg2B);
+        [s1a, s1b, s2a, s2b].forEach(ensureCenterO);
+        const res = computeSegmentIntersection3D(
+          workingMap[s1a],
+          workingMap[s1b],
+          workingMap[s2a],
+          workingMap[s2b],
+          spec.extend !== false
+        );
+        if (res.ok && res.point) {
+          coord = res.point;
+          labelDesc = `${pName} (${s1a}${s1b} ∩ ${s2a}${s2b})`;
+        }
+      } else if (spec.mode === 'intersect_line_plane') {
+        const la = normalizeAiPointKey(spec.lineA);
+        const lb = normalizeAiPointKey(spec.lineB);
+        const p1 = normalizeAiPointKey(spec.plane1);
+        const p2 = normalizeAiPointKey(spec.plane2);
+        const p3 = normalizeAiPointKey(spec.plane3);
+        [la, lb, p1, p2, p3].forEach(ensureCenterO);
+        const res = computeLinePlaneIntersection3D(
+          workingMap[la],
+          workingMap[lb],
+          workingMap[p1],
+          workingMap[p2],
+          workingMap[p3],
+          Boolean(spec.restrictToSegment)
+        );
+        if (res.ok && res.point) {
+          coord = res.point;
+          labelDesc = `${pName} (${la}${lb} ∩ (${p1}${p2}${p3}))`;
+        }
+      }
+
+      if (coord) {
+        const newPt: Point3D = {
+          name: pName,
+          x: coord.x,
+          y: coord.y,
+          z: coord.z,
+          label: labelDesc,
+          color: palette[ptCounter % palette.length],
+          isCustom: true,
+        };
+        ptCounter++;
+        workingMap[pName] = newPt;
+        nextPoints.push(newPt);
+      }
+    });
+
+    (plan.lines || []).forEach((ln, idx) => {
+      const p1Key = normalizeAiPointKey(ln?.p1);
+      ensureCenterO(p1Key);
+      const srcPt = workingMap[p1Key];
+      if (!srcPt) return;
+
+      if (ln.type === 'perpendicular') {
+        const targetFootRaw = normalizeAiPointKey(ln.p2);
+        let footKey = targetFootRaw && workingMap[targetFootRaw] ? targetFootRaw : '';
+        if (!footKey) {
+          const candidates = ['H', 'H1', 'H2', 'H3', 'K', 'I'];
+          footKey = candidates.find((c) => !workingMap[c]) || `H_${idx + 1}`;
+          const footPt: Point3D = {
+            name: footKey,
+            x: srcPt.x,
+            y: 0,
+            z: srcPt.z,
+            label: `${footKey} (Hình chiếu ${p1Key})`,
+            color: '#dc2626',
+            isCustom: true,
+          };
+          workingMap[footKey] = footPt;
+          nextPoints.push(footPt);
+        }
+        nextLines.push({
+          id: `l_ai_perp_${ts}_${idx}`,
+          type: 'perpendicular',
+          p1: p1Key,
+          p2: footKey,
+          footPointName: footKey,
+          style: ln.style || 'dashed',
+          color: ln.color || '#dc2626',
+        });
+      } else {
+        const p2Key = normalizeAiPointKey(ln?.p2);
+        ensureCenterO(p2Key);
+        if (!p2Key || p1Key === p2Key || !workingMap[p2Key]) return;
+        nextLines.push({
+          id: `l_ai_${ts}_${idx}`,
+          type: ln.type || 'segment',
+          p1: p1Key,
+          p2: p2Key,
+          style: ln.style || 'solid',
+          color: ln.color || '#2563eb',
+        });
+      }
+    });
+
+    (plan.planes || []).forEach((pl, idx) => {
+      const validNames = (pl.pointNames || [])
+        .map((n) => {
+          const k = normalizeAiPointKey(n);
+          ensureCenterO(k);
+          return k;
+        })
+        .filter((k, i, arr) => Boolean(workingMap[k]) && arr.indexOf(k) === i);
+      if (validNames.length < 3) return;
+      const safeThemes: Array<Plane3D['colorTheme']> = ['amber', 'cyan', 'emerald', 'violet'];
+      const chosenTheme = safeThemes.includes(pl.colorTheme as any)
+        ? (pl.colorTheme as Plane3D['colorTheme'])
+        : safeThemes[idx % safeThemes.length];
+      nextPlanes.push({
+        id: `pl_ai_${ts}_${idx}`,
+        name: `(${validNames.map((n) => workingMap[n]?.name || n).join('')})`,
+        pointNames: validNames,
+        colorTheme: chosenTheme,
+        opacity:
+          typeof pl.opacity === 'number' && Number.isFinite(pl.opacity)
+            ? Math.min(0.65, Math.max(0.15, pl.opacity))
+            : 0.32,
+      });
+    });
+
+    setCustomPoints(nextPoints);
+    setCustomLines(nextLines);
+    setCustomPlanes(nextPlanes);
+    setSelectedPointName(null);
+    setIsRenamingPoint(false);
+    setRenameError(null);
+    setAiGeoSummary(plan.summary || 'AI LIKI đã dựng xong mô hình 3D theo yêu cầu.');
+    setStatusMessage(plan.summary || 'AI LIKI đã dựng xong mô hình 3D!');
+    setTimeout(() => setStatusMessage(null), 5000);
+  };
+
+  const handleAiGeoImageUpload = (file: File) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      setAiGeoImageUrl(String(reader.result || ''));
+      setAiGeoError(null);
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleRunAiGenerate3D = async (overridePrompt?: string) => {
+    const desc = (overridePrompt !== undefined ? overridePrompt : aiGeoPrompt).trim();
+    if (!desc && !aiGeoImageUrl) {
+      setAiGeoError('Vui lòng nhập đề bài hoặc đính kèm ảnh hình học không gian để AI LIKI dựng hình.');
+      return;
+    }
+    if (overridePrompt !== undefined) {
+      setAiGeoPrompt(overridePrompt);
+    }
+    setIsAiGeoLoading(true);
+    setAiGeoError(null);
+    setStatusMessage('AI LIKI đang phân tích đề bài và dựng mô hình 3D...');
+    try {
+      const { plan } = await generate3DGeometryPlanWithLiki({
+        userId: currentUserId,
+        description: desc,
+        imageBase64: aiGeoImageUrl || undefined,
+        currentShape: selectedShape,
+      });
+      applyAi3DGeometryPlan(plan);
+    } catch (err: any) {
+      setStatusMessage(null);
+      setAiGeoError(err?.message || 'AI LIKI chưa thể dựng được hình 3D từ yêu cầu này.');
+    } finally {
+      setIsAiGeoLoading(false);
+    }
+  };
+
   // Tạo điểm giao của 2 đoạn / đường thẳng
   const handleCreateSegmentIntersectionPoint = () => {
     const res = computeSegmentIntersection3D(
@@ -2158,6 +2593,148 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
       {/* CỘT TRÁI: DANH MỤC CÔNG CỤ 3D (4 COLS)                    */}
       {/* ========================================================= */}
       <div className="lg:col-span-4 space-y-4 text-xs">
+        {/* 0. TRỢ LÝ AI LIKI DỰNG HÌNH 3D TỰ ĐỘNG */}
+        <div className="bg-gradient-to-br from-blue-50 via-cyan-50/70 to-white rounded-3xl border border-blue-200 p-4 sm:p-5 space-y-3 shadow-xs">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-extrabold text-sm text-blue-950 flex items-center gap-2">
+              <Sparkles size={16} className="text-cyan-600" />
+              <span>AI LIKI Vẽ Hình 3D Hộ</span>
+            </span>
+            <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-cyan-100 text-cyan-800">
+              Text &amp; Ảnh đề
+            </span>
+          </div>
+
+          <textarea
+            rows={3}
+            value={aiGeoPrompt}
+            onChange={(e) => {
+              setAiGeoPrompt(e.target.value);
+              if (aiGeoError) setAiGeoError(null);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                if (!isAiGeoLoading) void handleRunAiGenerate3D();
+              }
+            }}
+            onPaste={(e) => {
+              const items = e.clipboardData?.items;
+              if (!items) return;
+              for (let i = 0; i < items.length; i++) {
+                if (items[i].type.startsWith('image/')) {
+                  const file = items[i].getAsFile();
+                  if (file) {
+                    handleAiGeoImageUpload(file);
+                    break;
+                  }
+                }
+              }
+            }}
+            placeholder="VD: Cho hình chóp S.ABCD có đáy là hình vuông cạnh a, SA vuông góc với đáy, SA = a√2. Gọi M là trung điểm SC, vẽ mặt phẳng (ABM)..."
+            className="w-full p-2.5 rounded-xl bg-white border border-blue-200 text-xs text-slate-800 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none resize-none"
+          />
+
+          <div className="flex flex-wrap gap-1.5">
+            {[
+              {
+                label: 'Chóp S.ABCD, SA ⊥ đáy',
+                prompt:
+                  'Cho hình chóp S.ABCD đáy là hình vuông cạnh a, SA vuông góc với đáy, SA = 2a. Gọi O là tâm đáy, M là trung điểm SC, vẽ mặt phẳng (ABM).',
+              },
+              {
+                label: 'Tứ diện S.ABC trọng tâm G',
+                prompt:
+                  'Cho tứ diện S.ABC, SA = SB = SC = 2a, đáy tam giác đều cạnh a. Gọi M là trung điểm BC, G là trọng tâm tam giác ABC, nối SG và AM.',
+              },
+              {
+                label: 'Chóp thang vuông',
+                prompt:
+                  'Cho hình chóp S.ABCD đáy là hình thang vuông tại A và D, SA vuông góc với đáy, AB = 2a, AD = DC = a, SA = a√3, vẽ mặt phẳng (SBC).',
+              },
+            ].map((ex) => (
+              <button
+                key={ex.label}
+                type="button"
+                disabled={isAiGeoLoading}
+                onClick={() => void handleRunAiGenerate3D(ex.prompt)}
+                className="px-2 py-1 rounded-lg bg-white hover:bg-blue-50 border border-blue-200/80 text-[10px] font-bold text-blue-800 transition-colors cursor-pointer disabled:opacity-50"
+              >
+                {ex.label}
+              </button>
+            ))}
+          </div>
+
+          {aiGeoImageUrl && (
+            <div className="relative rounded-xl border border-blue-200 bg-white p-1.5 flex items-center gap-2">
+              <img src={aiGeoImageUrl} alt="Ảnh bài toán 3D" className="h-12 w-16 object-cover rounded-lg" />
+              <span className="text-[11px] font-semibold text-slate-600 flex-1">Đã đính kèm ảnh đề bài 3D</span>
+              <button
+                type="button"
+                onClick={() => setAiGeoImageUrl('')}
+                className="p-1 rounded-lg text-rose-500 hover:bg-rose-50 cursor-pointer"
+                title="Gỡ ảnh"
+              >
+                <X size={13} />
+              </button>
+            </div>
+          )}
+
+          <div className="flex items-center gap-2">
+            <input
+              ref={aiGeoFileInputRef}
+              type="file"
+              accept="image/*"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) {
+                  handleAiGeoImageUpload(f);
+                  e.target.value = '';
+                }
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => aiGeoFileInputRef.current?.click()}
+              disabled={isAiGeoLoading}
+              className="px-3 py-2 rounded-xl bg-white hover:bg-slate-50 border border-blue-200 text-blue-800 text-[11px] font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              title="Tải ảnh hoặc Ctrl+V dán ảnh đề bài hình học không gian"
+            >
+              <ImageIcon size={14} className="text-cyan-600" />
+              <span>Ảnh Đề</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleRunAiGenerate3D()}
+              disabled={isAiGeoLoading}
+              className="flex-1 py-2 px-3 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 shadow-sm transition-colors cursor-pointer"
+            >
+              {isAiGeoLoading ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}
+              <span>{isAiGeoLoading ? 'AI LIKI đang dựng hình...' : 'Dựng Hình Bằng AI LIKI'}</span>
+            </button>
+          </div>
+
+          {aiGeoError && (
+            <p className="text-[11px] font-bold text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-2.5 py-1.5">
+              {aiGeoError}
+            </p>
+          )}
+          {aiGeoSummary && !aiGeoError && (
+            <div className="text-[11px] font-semibold text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-xl px-2.5 py-1.5 flex items-start justify-between gap-2">
+              <span>{aiGeoSummary}</span>
+              <button
+                type="button"
+                onClick={() => setAiGeoSummary(null)}
+                className="text-emerald-700 hover:text-emerald-950 shrink-0 cursor-pointer"
+              >
+                <X size={12} />
+              </button>
+            </div>
+          )}
+        </div>
+
         {/* 1. CHỌN MÔ HÌNH HÌNH KHỐI KHÔNG GIAN */}
         <div className="bg-white rounded-3xl border border-slate-200 p-4 sm:p-5 space-y-3 shadow-xs">
           <div className="flex items-center justify-between">

@@ -6,8 +6,10 @@ import {
   parseTfAnswerSequence,
 } from './latexExamParser';
 import { cleanQuestionStemPrefix, extractStructuredQuestionContent } from './questionTextExtractor';
+import { buildServerAuthHeaders } from '../services/dbSyncService';
 
 export type AutoCropMode = 'image_crop' | 'extract_text';
+export type PdfAutoCropAiProvider = 'auto' | 'liki' | 'gemini';
 
 export interface PdfAutoCropResult {
   questions: Question[];
@@ -2150,10 +2152,14 @@ export async function autoCropPageCanvasesWithVision(
     pageSegmentsList?: PdfTextSegment[][];
     skipLocalLayoutFallback?: boolean;
     cropMode?: AutoCropMode;
+    aiProvider?: PdfAutoCropAiProvider;
+    userId?: string;
   }
 ): Promise<PdfAutoCropResult> {
   const onProgress = options?.onProgress;
   const cropMode: AutoCropMode = options?.cropMode || 'extract_text';
+  const aiProvider: PdfAutoCropAiProvider = options?.aiProvider || 'auto';
+  const userId = options?.userId;
   const rawQuestions: RawCroppedQuestion[] = [];
   const answerKeyParts: string[] = [];
   const structuredAnswerKeys: VisionAnswerKeyEntry[] = [];
@@ -2174,7 +2180,11 @@ export async function autoCropPageCanvasesWithVision(
 
   for (let pIdx = 0; pIdx < pageCanvases.length; pIdx++) {
     const canvas = pageCanvases[pIdx];
-    onProgress?.(`AI Vision đang phân tích thông minh trang ${pIdx + 1}/${pageCanvases.length}...`);
+    onProgress?.(
+      aiProvider === 'liki'
+        ? `AI LIKI Vision đang phân tích thông minh trang ${pIdx + 1}/${pageCanvases.length}...`
+        : `AI Vision đang phân tích thông minh trang ${pIdx + 1}/${pageCanvases.length}...`
+    );
 
     const sendMaxW = 1760;
     const scaleDown = canvas.width > sendMaxW ? sendMaxW / canvas.width : 1;
@@ -2200,7 +2210,7 @@ export async function autoCropPageCanvasesWithVision(
     try {
       const resp: Response = await fetch('/api/gemini/auto-crop-page', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: buildServerAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           pageImageBase64: pageDataUrl,
           pageNumber: pIdx + 1,
@@ -2210,6 +2220,8 @@ export async function autoCropPageCanvasesWithVision(
           pageTextHints,
           trailingQuestionSummary,
           cropMode,
+          aiProvider,
+          userId,
         }),
       });
 
@@ -2771,6 +2783,8 @@ export async function autoCropImagePages(
     onProgress?: (msg: string) => void;
     initialExtractedText?: string;
     cropMode?: AutoCropMode;
+    aiProvider?: PdfAutoCropAiProvider;
+    userId?: string;
   }
 ): Promise<PdfAutoCropResult> {
   const onProgress = options?.onProgress;
@@ -3121,10 +3135,14 @@ export async function autoCropPdfDocument(
   options?: {
     onProgress?: (msg: string) => void;
     cropMode?: AutoCropMode;
+    aiProvider?: PdfAutoCropAiProvider;
+    userId?: string;
   }
 ): Promise<PdfAutoCropResult> {
   const onProgress = options?.onProgress;
   const cropMode: AutoCropMode = options?.cropMode || 'extract_text';
+  const aiProvider: PdfAutoCropAiProvider = options?.aiProvider || 'auto';
+  const userId = options?.userId;
 
   let pdfjs = (window as any).pdfjsLib;
   if (!pdfjs) {
@@ -3231,6 +3249,8 @@ export async function autoCropPdfDocument(
       pageSegmentsList,
       skipLocalLayoutFallback: hasUsableDigitalText,
       cropMode,
+      aiProvider,
+      userId,
     });
 
     if (
@@ -3290,5 +3310,7 @@ export async function autoCropPdfDocument(
     pageTexts,
     pageSegmentsList,
     cropMode,
+    aiProvider,
+    userId,
   });
 }

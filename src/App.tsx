@@ -2707,7 +2707,7 @@ export default function App() {
 
     // 2. Vẽ Hình 2D & 3D (Học sinh hoặc Giáo viên Toán)
     if (currentTab === 'geometry' && canAccessSubjectTab('geometry', userRole, userProfile.subject)) {
-      return <GeometryCanvasView />;
+      return <GeometryCanvasView currentUserId={userProfile.id} />;
     }
 
     // 2b. Mô Phỏng Vật Lý & Thí Nghiệm Hóa Học (Học sinh hoặc Giáo viên đúng bộ môn)

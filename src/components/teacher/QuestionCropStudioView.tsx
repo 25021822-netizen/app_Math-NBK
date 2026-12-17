@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Question, Exam, ExamGrade, ExamPartType, QuestionPart1MCQ, QuestionPart2TrueFalse, QuestionPart3ShortAnswer, Classroom, ScoreVisibilityMode, ExamQuestionDisplayMode, parseExamGradeInput } from '../../types/math';
+import { Question, Exam, ExamGrade, ExamPartType, QuestionPart1MCQ, QuestionPart2TrueFalse, QuestionPart3ShortAnswer, QuestionPart4Essay, Classroom, ScoreVisibilityMode, ExamQuestionDisplayMode, parseExamGradeInput } from '../../types/math';
 import { MathView } from '../MathView';
 import { LatexLivePreview } from './LatexFieldTools';
 import { ExamImage } from '../common/ExamImage';
@@ -15,6 +15,8 @@ import {
   extractAnswerKeysFromUploadedFile,
   applyAnswerKeysToQuestions,
 } from '../../lib/answerKeyExtractor';
+import { buildServerAuthHeaders } from '../../services/dbSyncService';
+import { AiExtractionProvider, extractSingleQuestionWithLiki } from '../../services/likiAiService';
 import {
   Scissors,
   Crop,
@@ -112,6 +114,9 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
   });
 
   const [activeQuestionId, setActiveQuestionId] = useState<string | null>(null);
+  const [aiProvider, setAiProvider] = useState<AiExtractionProvider>('liki');
+  const [isLikiExtractingCrop, setIsLikiExtractingCrop] = useState<boolean>(false);
+  const [likiExtractingQuestionId, setLikiExtractingQuestionId] = useState<string | null>(null);
   const [isAiCroppingAll, setIsAiCroppingAll] = useState<boolean>(false);
   const [activeAiCropMode, setActiveAiCropMode] = useState<AutoCropMode | null>(null);
   const [isPublishingExam, setIsPublishingExam] = useState<boolean>(false);
@@ -837,6 +842,171 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
     setTimeout(() => setStatusMessage(null), 3500);
   };
 
+  // Helper chuyển kết quả LIKI thành đối tượng Question hoàn chỉnh
+  const buildQuestionFromLikiExtracted = (
+    extracted: Awaited<ReturnType<typeof extractSingleQuestionWithLiki>>['question'],
+    questionNumber: number,
+    existingQ?: Question,
+    croppedImageUrl?: string
+  ): Question => {
+    const id = existingQ?.id || `q_liki_${Date.now()}_${questionNumber}`;
+    const keepAttachment = existingQ?.pdfAttachmentUrl || existingQ?.imageAttachment || croppedImageUrl || undefined;
+    const basePrompt = extracted.prompt?.trim() || existingQ?.prompt || `Câu ${questionNumber}`;
+    const expl = extracted.explanation?.trim() || existingQ?.explanation || '';
+
+    if (extracted.part === 'part_2_true_false') {
+      const tfItems = (['a', 'b', 'c', 'd'] as const).map((sk, idx) => {
+        const matched = (extracted.items || []).find((it) => it.subKey === sk) || extracted.items?.[idx];
+        return {
+          id: `tf_${sk}_${id}`,
+          subKey: sk,
+          text: matched?.text || '',
+          isCorrect: typeof matched?.isCorrect === 'boolean' ? matched.isCorrect : false,
+        };
+      });
+      const q2: QuestionPart2TrueFalse = {
+        id,
+        part: 'part_2_true_false',
+        questionNumber,
+        prompt: basePrompt,
+        ...(keepAttachment ? { pdfAttachmentUrl: keepAttachment, imageAttachment: keepAttachment } : {}),
+        items: tfItems,
+        explanation: expl,
+        points: existingQ?.points || 1.0,
+      };
+      return q2;
+    }
+
+    if (extracted.part === 'part_3_short_answer') {
+      const q3: QuestionPart3ShortAnswer = {
+        id,
+        part: 'part_3_short_answer',
+        questionNumber,
+        prompt: basePrompt,
+        ...(keepAttachment ? { pdfAttachmentUrl: keepAttachment, imageAttachment: keepAttachment } : {}),
+        correctAnswer: (extracted.correctAnswer || '').trim(),
+        explanation: expl,
+        points: existingQ?.points || 0.5,
+      };
+      return q3;
+    }
+
+    if (extracted.part === 'part_4_essay') {
+      const q4: QuestionPart4Essay = {
+        id,
+        part: 'part_4_essay',
+        questionNumber,
+        prompt: basePrompt,
+        ...(keepAttachment ? { pdfAttachmentUrl: keepAttachment, imageAttachment: keepAttachment } : {}),
+        sampleAnswer: (extracted.sampleAnswer || extracted.explanation || '').trim(),
+        explanation: expl,
+        points: existingQ?.points || 2.0,
+      };
+      return q4;
+    }
+
+    const mcqOpts = (['A', 'B', 'C', 'D'] as const).map((k, idx) => {
+      const matched = (extracted.options || []).find((o) => o.key === k) || extracted.options?.[idx];
+      return {
+        key: k,
+        text: matched?.text || '',
+      };
+    });
+    const ansUpper = String(extracted.correctAnswer || 'A').trim().toUpperCase();
+    const q1: QuestionPart1MCQ = {
+      id,
+      part: 'part_1_mcq',
+      questionNumber,
+      prompt: basePrompt,
+      ...(keepAttachment ? { pdfAttachmentUrl: keepAttachment, imageAttachment: keepAttachment } : {}),
+      options: mcqOpts,
+      correctAnswer: (['A', 'B', 'C', 'D'].includes(ansUpper) ? ansUpper : 'A') as 'A' | 'B' | 'C' | 'D',
+      explanation: expl,
+      points: existingQ?.points || 0.25,
+    };
+    return q1;
+  };
+
+  // Trích xuất & giải 1 câu mới trực tiếp từ vùng vừa khoanh trên bàn cắt bằng AI LIKI
+  const handleLikiExtractNewQuestion = async () => {
+    const snippetDataUrl = getCroppedDataUrl();
+    if (!snippetDataUrl) {
+      setCropError('Vui lòng kéo chuột khoanh vùng đề bài trên bàn cắt trước khi gọi AI LIKI!');
+      return;
+    }
+    setIsLikiExtractingCrop(true);
+    setCropError(null);
+    setStatusMessage('AI LIKI đang đọc vùng khoanh, chuẩn hóa LaTeX và giải chi tiết...');
+    try {
+      const { question: extracted, engineUsed } = await extractSingleQuestionWithLiki({
+        userId: currentUserId,
+        imageBase64: snippetDataUrl,
+        partHint: selectedPartType,
+        aiProvider: aiProvider === 'gemini' ? 'gemini' : 'liki',
+      });
+      const newNum = questions.length + 1;
+      const built = buildQuestionFromLikiExtracted(extracted, newNum, undefined, snippetDataUrl);
+      setQuestions((prev) => [...prev, built]);
+      setActiveQuestionId(built.id);
+      setCropBox(null);
+      setStatusMessage(
+        `AI ${engineUsed === 'liki' ? 'LIKI' : 'Gemini'} đã trích xuất & giải xong Câu ${newNum} (${getExamPartShortLabel(built.part)})!`
+      );
+    } catch (err: any) {
+      setStatusMessage(null);
+      setCropError(err?.message || 'AI LIKI chưa thể trích xuất vùng khoanh này.');
+    } finally {
+      setIsLikiExtractingCrop(false);
+    }
+  };
+
+  // Trích xuất & giải / chuẩn hóa LaTeX 1 câu đã cắt bằng AI LIKI
+  const handleLikiExtractSingleQuestion = async (qId: string) => {
+    const targetQ = questions.find((q) => q.id === qId);
+    if (!targetQ) return;
+
+    const imgUrl = targetQ.pdfAttachmentUrl || targetQ.imageAttachment || '';
+    const textPieces: string[] = [targetQ.prompt || ''];
+    if (targetQ.part === 'part_1_mcq') {
+      (targetQ.options || []).forEach((o) => {
+        if (o.text) textPieces.push(`${o.key}. ${o.text}`);
+      });
+    } else if (targetQ.part === 'part_2_true_false') {
+      (targetQ.items || []).forEach((it) => {
+        if (it.text) textPieces.push(`${it.subKey}) ${it.text}`);
+      });
+    }
+    const rawText = textPieces.filter(Boolean).join('\n').trim();
+
+    if (!imgUrl && !rawText) {
+      setCropError('Câu hỏi chưa có ảnh hoặc nội dung chữ để AI LIKI trích xuất.');
+      return;
+    }
+
+    setLikiExtractingQuestionId(qId);
+    setCropError(null);
+    setStatusMessage(`AI LIKI đang đọc & giải Câu ${targetQ.questionNumber}...`);
+    try {
+      const { question: extracted, engineUsed } = await extractSingleQuestionWithLiki({
+        userId: currentUserId,
+        imageBase64: imgUrl,
+        rawText,
+        partHint: targetQ.part,
+        aiProvider: aiProvider === 'gemini' ? 'gemini' : 'liki',
+      });
+      const updated = buildQuestionFromLikiExtracted(extracted, targetQ.questionNumber, targetQ, imgUrl || undefined);
+      setQuestions((prev) => prev.map((q) => (q.id === qId ? updated : q)));
+      setStatusMessage(
+        `AI ${engineUsed === 'liki' ? 'LIKI' : 'Gemini'} đã trích xuất LaTeX & lời giải cho Câu ${targetQ.questionNumber}!`
+      );
+    } catch (err: any) {
+      setStatusMessage(null);
+      setCropError(err?.message || `Không thể dùng AI LIKI cho Câu ${targetQ.questionNumber}.`);
+    } finally {
+      setLikiExtractingQuestionId(null);
+    }
+  };
+
   // Xóa ảnh phương án riêng
   const handleRemoveOptionImage = (qId: string, optKey: 'A' | 'B' | 'C' | 'D') => {
     setQuestions((prev) =>
@@ -928,34 +1098,43 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
             onProgress: (msg) => setStatusMessage(msg),
             initialExtractedText: documentData.extractedText,
             cropMode,
+            aiProvider,
+            userId: currentUserId,
           });
           croppedQuestions = imgRes.questions;
           detectedMeta = imgRes.metadata || {};
           noticeMsg = imgRes.noticeMessage || '';
           if (croppedQuestions.length > 0) {
             usedVisualMethodLabel =
-              imgRes.methodUsed === 'local_layout' ? 'Phân tích khe trắng cục bộ' : 'AI Vision phân trang Word';
+              imgRes.methodUsed === 'local_layout'
+                ? 'Phân tích khe trắng cục bộ'
+                : aiProvider === 'liki'
+                ? 'AI LIKI Vision phân trang Word'
+                : 'AI Vision phân trang Word';
           } else if (imgRes.errorMessage) {
             visualErrMsg = imgRes.errorMessage;
           }
         }
       }
-      // 2. FILE PDF: Hệ thống AI hợp nhất (AI Vision + Neo tọa độ PDF + khe trắng pixel, tự lùi tọa độ/khe trắng)
+      // 2. FILE PDF: Hệ thống AI hợp nhất (AI LIKI/Gemini Vision + Neo tọa độ PDF + khe trắng pixel, tự lùi tọa độ/khe trắng)
       else if (documentData?.isPdf && (documentData.rawFile || documentData.fileUrl || documentData.fileBase64)) {
         const pdfSource = documentData.rawFile || documentData.fileUrl || documentData.fileBase64!;
         const pdfRes = await autoCropPdfDocument(pdfSource, {
           onProgress: (msg) => setStatusMessage(msg),
           cropMode,
+          aiProvider,
+          userId: currentUserId,
         });
         croppedQuestions = pdfRes.questions;
         detectedMeta = pdfRes.metadata || {};
         noticeMsg = pdfRes.noticeMessage || '';
         if (croppedQuestions.length > 0) {
+          const aiTag = aiProvider === 'liki' ? 'AI LIKI Vision' : 'AI Vision';
           usedVisualMethodLabel =
             pdfRes.methodUsed === 'gemini_vision'
-              ? 'AI Vision (PDF Scan)'
+              ? `${aiTag} (PDF Scan)`
               : pdfRes.methodUsed === 'hybrid'
-              ? 'AI Vision + Neo tọa độ PDF lai'
+              ? `${aiTag} + Neo tọa độ PDF lai`
               : pdfRes.methodUsed === 'local_layout'
               ? 'Phân tích bố cục khe trắng (PDF Scan)'
               : 'Định vị tọa độ PDF & khe trắng';
@@ -976,6 +1155,8 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
           onProgress: (msg) => setStatusMessage(msg),
           initialExtractedText: documentData.extractedText,
           cropMode,
+          aiProvider,
+          userId: currentUserId,
         });
         croppedQuestions = imgRes.questions;
         detectedMeta = imgRes.metadata || {};
@@ -1032,7 +1213,7 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
         try {
           const resp = await fetch('/api/gemini/parse-pdf', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: buildServerAuthHeaders({ 'Content-Type': 'application/json' }),
             body: JSON.stringify({
               pdfBase64: documentData?.isPdf ? documentData.fileBase64 : undefined,
               wordText: documentData?.isWord ? documentData.extractedText : undefined,
@@ -1041,6 +1222,8 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
               grade: examGrade,
               durationMinutes: safeExamDuration,
               examTitle: examTitle,
+              aiProvider,
+              userId: currentUserId,
             }),
           });
           if (resp.ok) {
@@ -1241,6 +1424,8 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
       const res = await extractAnswerKeysWithAi({
         rawText: trimmed,
         questions,
+        aiProvider,
+        userId: currentUserId,
       });
       if (res.entries.length === 0) {
         setAnswerKeyError('AI không tìm thấy đáp án nào trong đoạn văn bản đã nhập.');
@@ -1266,9 +1451,14 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
     setIsScanningAnswerKeys(true);
     setAnswerKeyProgressMsg('Đang quét bảng đáp án từ tài liệu đang mở...');
     try {
-      const res = await extractAnswerKeysFromLoadedDocument(documentData, questions, (msg) => {
-        setAnswerKeyProgressMsg(msg);
-      });
+      const res = await extractAnswerKeysFromLoadedDocument(
+        documentData,
+        questions,
+        (msg) => {
+          setAnswerKeyProgressMsg(msg);
+        },
+        { aiProvider, userId: currentUserId }
+      );
       if (res.entries.length === 0) {
         setAnswerKeyError('Không tìm thấy bảng đáp án trong tài liệu đang mở. Nếu bảng đáp án nằm ở file khác, Thầy/Cô hãy tải ở mục "Tải File Đáp Án Riêng".');
         return;
@@ -1298,6 +1488,8 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
       const res = await extractAnswerKeysWithAi({
         imagesBase64: [targetImg],
         questions,
+        aiProvider,
+        userId: currentUserId,
       });
       if (res.entries.length === 0) {
         setAnswerKeyError('AI không đọc được đáp án từ ảnh vùng khoanh. Thầy/Cô hãy phóng to (Zoom) và khoanh rõ nét bảng đáp án hơn.');
@@ -1319,9 +1511,14 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
     setIsScanningAnswerKeys(true);
     setAnswerKeyProgressMsg(`Đang xử lý tệp đáp án "${file.name}"...`);
     try {
-      const res = await extractAnswerKeysFromUploadedFile(file, questions, (msg) => {
-        setAnswerKeyProgressMsg(msg);
-      });
+      const res = await extractAnswerKeysFromUploadedFile(
+        file,
+        questions,
+        (msg) => {
+          setAnswerKeyProgressMsg(msg);
+        },
+        { aiProvider, userId: currentUserId }
+      );
       if (res.entries.length === 0) {
         setAnswerKeyError(`Không tìm thấy bảng đáp án trong tệp "${file.name}".`);
         return;
@@ -1481,7 +1678,35 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
               <span>Quay Lại</span>
             </button>
 
-            <div className="inline-flex items-center gap-1 p-1 rounded-2xl bg-slate-100 border border-slate-200">
+            <div className="inline-flex items-center gap-1 p-1 rounded-2xl bg-slate-100 border border-slate-200 flex-wrap">
+              <div
+                className="inline-flex items-center bg-white border border-slate-200 rounded-xl p-0.5 text-[10px] font-extrabold mr-0.5"
+                title="Chọn bộ não AI thực hiện cắt & trích xuất"
+              >
+                {(
+                  [
+                    { id: 'liki', label: 'AI LIKI' },
+                    { id: 'auto', label: 'Tự động' },
+                    { id: 'gemini', label: 'Gemini' },
+                  ] as const
+                ).map((eng) => (
+                  <button
+                    key={eng.id}
+                    type="button"
+                    onClick={() => setAiProvider(eng.id)}
+                    className={`px-2 py-1 rounded-lg transition-colors cursor-pointer ${
+                      aiProvider === eng.id
+                        ? eng.id === 'liki'
+                          ? 'bg-cyan-600 text-white shadow-2xs'
+                          : 'bg-indigo-600 text-white shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {eng.label}
+                  </button>
+                ))}
+              </div>
+
               <button
                 type="button"
                 onClick={() => handleAutoCropAllQuestions('image_crop')}
@@ -2043,6 +2268,16 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
                       >
                         <Plus size={13} />
                         <span>Cắt Thành Câu Mới</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isLikiExtractingCrop}
+                        onClick={handleLikiExtractNewQuestion}
+                        title="Dùng AI LIKI đọc ảnh vùng vừa khoanh, chuyển chữ/công thức sang LaTeX và giải sẵn đáp án"
+                        className="px-3 py-1.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 disabled:opacity-60 text-white text-[11px] font-extrabold flex items-center gap-1 cursor-pointer shadow-sm"
+                      >
+                        {isLikiExtractingCrop ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
+                        <span>{isLikiExtractingCrop ? 'LIKI đang trích...' : 'LIKI Trích & Giải'}</span>
                       </button>
                       {activeQuestion && (
                         <button
@@ -2670,6 +2905,20 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
                         </div>
 
                         <div className="flex items-center gap-1 text-slate-400" onClick={(e) => e.stopPropagation()}>
+                          <button
+                            type="button"
+                            disabled={likiExtractingQuestionId === q.id}
+                            onClick={() => handleLikiExtractSingleQuestion(q.id)}
+                            className="px-2 py-1 rounded-lg bg-cyan-50 hover:bg-cyan-100 disabled:opacity-60 text-cyan-800 border border-cyan-200 text-[10px] font-bold flex items-center gap-1 transition-colors cursor-pointer"
+                            title="Dùng AI LIKI đọc lại ảnh/chữ câu này sang LaTeX chuẩn và tự giải đáp án"
+                          >
+                            {likiExtractingQuestionId === q.id ? (
+                              <Loader2 size={11} className="animate-spin" />
+                            ) : (
+                              <Sparkles size={11} />
+                            )}
+                            <span>{likiExtractingQuestionId === q.id ? 'Đang trích...' : 'LIKI Trích & Giải'}</span>
+                          </button>
                           <button
                             type="button"
                             onClick={() => handleConvertQuestionToLatex(q.id)}

@@ -3,6 +3,8 @@ import * as XLSX from 'xlsx';
 import { ExamPartType, Question, QuestionPart1MCQ, QuestionPart2TrueFalse, QuestionPart3ShortAnswer } from '../types/math';
 import { ExtractedAnswerKeys, extractAnswerKeysFromTable, parseTfAnswerSequence } from './latexExamParser';
 import type { CropDocumentData } from '../components/teacher/QuestionCropStudioView';
+import { buildServerAuthHeaders } from '../services/dbSyncService';
+import type { AiExtractionProvider } from '../services/likiAiService';
 
 export interface RecognizedAnswerEntry {
   part: ExamPartType;
@@ -207,18 +209,22 @@ export async function extractAnswerKeysWithAi(payload: {
   pdfBase64?: string;
   wordBase64?: string;
   questions?: Question[];
+  aiProvider?: AiExtractionProvider;
+  userId?: string;
 }): Promise<AnswerKeyExtractionResult> {
   const questionsSummary = Array.isArray(payload.questions) ? buildQuestionsSummary(payload.questions) : [];
 
   const resp: Response = await fetch('/api/gemini/extract-answer-keys', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: buildServerAuthHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({
       rawText: payload.rawText || '',
       imagesBase64: payload.imagesBase64 || [],
       pdfBase64: payload.pdfBase64 || '',
       wordBase64: payload.wordBase64 || '',
       questionsSummary,
+      aiProvider: payload.aiProvider || 'auto',
+      userId: payload.userId,
     }),
   });
 
@@ -564,6 +570,8 @@ async function runAiWithLocalFallback(
     pdfBase64?: string;
     wordBase64?: string;
     questions?: Question[];
+    aiProvider?: AiExtractionProvider;
+    userId?: string;
   },
   localFallbackText: string,
   forceTreatAsAnswerSection: boolean
@@ -603,7 +611,8 @@ async function runAiWithLocalFallback(
 export async function extractAnswerKeysFromLoadedDocument(
   documentData: CropDocumentData,
   questions: Question[],
-  onProgress?: (msg: string) => void
+  onProgress?: (msg: string) => void,
+  aiOptions?: { aiProvider?: AiExtractionProvider; userId?: string }
 ): Promise<AnswerKeyExtractionResult> {
   if (documentData.isPdf && (documentData.rawFile || documentData.fileUrl || documentData.fileBase64)) {
     try {
@@ -623,6 +632,8 @@ export async function extractAnswerKeysFromLoadedDocument(
           rawText: candidateText || fullText,
           imagesBase64: candidateImages,
           questions,
+          aiProvider: aiOptions?.aiProvider,
+          userId: aiOptions?.userId,
         },
         fullText,
         false
@@ -634,6 +645,8 @@ export async function extractAnswerKeysFromLoadedDocument(
           pdfBase64: documentData.fileBase64,
           rawText: documentData.extractedText || '',
           questions,
+          aiProvider: aiOptions?.aiProvider,
+          userId: aiOptions?.userId,
         });
       }
       throw pdfErr;
@@ -662,6 +675,8 @@ export async function extractAnswerKeysFromLoadedDocument(
           rawText: wordText,
           imagesBase64: answerImgs,
           questions,
+          aiProvider: aiOptions?.aiProvider,
+          userId: aiOptions?.userId,
         },
         wordText,
         false
@@ -692,6 +707,8 @@ export async function extractAnswerKeysFromLoadedDocument(
       rawText,
       imagesBase64: images,
       questions,
+      aiProvider: aiOptions?.aiProvider,
+      userId: aiOptions?.userId,
     },
     rawText,
     false
@@ -704,7 +721,8 @@ export async function extractAnswerKeysFromLoadedDocument(
 export async function extractAnswerKeysFromUploadedFile(
   file: File,
   questions: Question[],
-  onProgress?: (msg: string) => void
+  onProgress?: (msg: string) => void,
+  aiOptions?: { aiProvider?: AiExtractionProvider; userId?: string }
 ): Promise<AnswerKeyExtractionResult> {
   const lowerName = file.name.toLowerCase();
 
@@ -721,6 +739,8 @@ export async function extractAnswerKeysFromUploadedFile(
     return await extractAnswerKeysWithAi({
       imagesBase64: [dataUrl],
       questions,
+      aiProvider: aiOptions?.aiProvider,
+      userId: aiOptions?.userId,
     });
   }
 
@@ -749,6 +769,8 @@ export async function extractAnswerKeysFromUploadedFile(
             rawText: candidateText || fullText,
             imagesBase64: candidateImages,
             questions,
+            aiProvider: aiOptions?.aiProvider,
+            userId: aiOptions?.userId,
           },
           fullText || candidateText,
           true
@@ -763,6 +785,8 @@ export async function extractAnswerKeysFromUploadedFile(
     return await extractAnswerKeysWithAi({
       pdfBase64: pdfDataUrl,
       questions,
+      aiProvider: aiOptions?.aiProvider,
+      userId: aiOptions?.userId,
     });
   }
 
@@ -777,6 +801,8 @@ export async function extractAnswerKeysFromUploadedFile(
       {
         rawText: sheetText,
         questions,
+        aiProvider: aiOptions?.aiProvider,
+        userId: aiOptions?.userId,
       },
       sheetText,
       true
@@ -809,6 +835,8 @@ export async function extractAnswerKeysFromUploadedFile(
         rawText: text,
         imagesBase64: images,
         questions,
+        aiProvider: aiOptions?.aiProvider,
+        userId: aiOptions?.userId,
       },
       text,
       true
@@ -823,7 +851,7 @@ export async function extractAnswerKeysFromUploadedFile(
       if (!rtfText) {
         throw new Error('Tệp RTF đáp án đang trống.');
       }
-      return await runAiWithLocalFallback({ rawText: rtfText, questions }, rtfText, true);
+      return await runAiWithLocalFallback({ rawText: rtfText, questions, aiProvider: aiOptions?.aiProvider, userId: aiOptions?.userId }, rtfText, true);
     }
     if (/^(?:<!doctype|<html|<table|mime-version:)/i.test(rawPreview)) {
       onProgress?.('Đang đọc bảng đáp án từ tệp Word HTML...');
@@ -831,7 +859,7 @@ export async function extractAnswerKeysFromUploadedFile(
       if (!htmlText) {
         throw new Error('Không tìm thấy nội dung bảng đáp án trong tệp này.');
       }
-      return await runAiWithLocalFallback({ rawText: htmlText, questions }, htmlText, true);
+      return await runAiWithLocalFallback({ rawText: htmlText, questions, aiProvider: aiOptions?.aiProvider, userId: aiOptions?.userId }, htmlText, true);
     }
 
     onProgress?.('Đang gửi tệp Word (.doc) lên máy chủ để đọc đáp án...');
@@ -839,6 +867,8 @@ export async function extractAnswerKeysFromUploadedFile(
     return await extractAnswerKeysWithAi({
       wordBase64: dataUrl,
       questions,
+      aiProvider: aiOptions?.aiProvider,
+      userId: aiOptions?.userId,
     });
   }
 
@@ -854,7 +884,7 @@ export async function extractAnswerKeysFromUploadedFile(
       throw new Error('Tệp CSV đáp án đang trống.');
     }
     onProgress?.('AI đang trích xuất đáp án từ tệp CSV...');
-    return await runAiWithLocalFallback({ rawText: csvText, questions }, csvText, true);
+    return await runAiWithLocalFallback({ rawText: csvText, questions, aiProvider: aiOptions?.aiProvider, userId: aiOptions?.userId }, csvText, true);
   }
 
   // TXT / TEX / RTF / MD
@@ -873,6 +903,8 @@ export async function extractAnswerKeysFromUploadedFile(
     {
       rawText: plainText,
       questions,
+      aiProvider: aiOptions?.aiProvider,
+      userId: aiOptions?.userId,
     },
     plainText,
     true

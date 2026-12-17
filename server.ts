@@ -1026,9 +1026,375 @@ app.post('/api/word/extract', async (req, res) => {
   }
 });
 
-// API 3: AI PDF, WORD & LATEX EXAM PARSER (3 PHẦN CHUẨN BGD 2025)
+const likiRateLimitMap = new Map<string, number[]>();
+const LIKI_RATE_WINDOW_MS = 60_000;
+const LIKI_RATE_MAX_REQ = 25;
+const ALLOWED_LIKI_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp']);
+
+interface LikiRuntimeConfig {
+  configured: boolean;
+  likiKey: string;
+  providerKind: 'gemini' | 'openai_compat' | 'anthropic';
+  endpointUrl: string;
+  modelName: string;
+  customLikiModel: string;
+}
+
+function resolveLikiRuntimeConfig(hasAnyImage = false): LikiRuntimeConfig {
+  const rawBaseEnv = stripOptionalQuotes(
+    process.env.LIKI_BASE_URL || process.env.LIKI_API_URL || ''
+  );
+  let likiKey = resolveLikiApiKey();
+  if (isPlaceholderGeminiKey(likiKey) && rawBaseEnv && !isValidHttpUrl(rawBaseEnv) && looksLikeApiKeyToken(rawBaseEnv)) {
+    likiKey = normalizeLikiSecret(rawBaseEnv);
+  }
+  const configured = !isPlaceholderGeminiKey(likiKey);
+  const customLikiBaseUrl = isValidHttpUrl(rawBaseEnv) ? rawBaseEnv : '';
+  const rawCustomModel = stripOptionalQuotes(process.env.LIKI_MODEL || '');
+  const customLikiModel =
+    rawCustomModel && !isValidHttpUrl(rawCustomModel) && !looksLikeApiKeyToken(rawCustomModel)
+      ? rawCustomModel
+      : '';
+
+  let providerKind: 'gemini' | 'openai_compat' | 'anthropic' = 'gemini';
+  let endpointUrl = '';
+  let modelName = customLikiModel || 'gemini-4-hydrogen';
+
+  if (customLikiBaseUrl) {
+    providerKind = 'openai_compat';
+    const trimmedBase = customLikiBaseUrl.replace(/\/+$/, '');
+    endpointUrl = trimmedBase.endsWith('/chat/completions')
+      ? trimmedBase
+      : `${trimmedBase}/chat/completions`;
+    modelName = customLikiModel || (likiKey.startsWith('sk-or-') ? 'google/gemini-2.5-flash' : 'gpt-4o-mini');
+  } else if (likiKey.startsWith('sk-ant-')) {
+    providerKind = 'anthropic';
+    endpointUrl = 'https://api.anthropic.com/v1/messages';
+    modelName = customLikiModel || 'claude-sonnet-4-20250514';
+  } else if (likiKey.startsWith('sk-or-')) {
+    providerKind = 'openai_compat';
+    endpointUrl = 'https://openrouter.ai/api/v1/chat/completions';
+    modelName = customLikiModel || 'google/gemini-2.5-flash';
+  } else if (likiKey.startsWith('gsk_')) {
+    providerKind = 'openai_compat';
+    endpointUrl = 'https://api.groq.com/openai/v1/chat/completions';
+    modelName =
+      customLikiModel ||
+      (hasAnyImage
+        ? 'meta-llama/llama-4-scout-17b-16e-instruct'
+        : 'llama-3.3-70b-versatile');
+  } else if (likiKey.startsWith('xai-')) {
+    providerKind = 'openai_compat';
+    endpointUrl = 'https://api.x.ai/v1/chat/completions';
+    modelName = customLikiModel || 'grok-3-mini';
+  } else if (likiKey.startsWith('sk-')) {
+    providerKind = 'openai_compat';
+    endpointUrl = 'https://api.openai.com/v1/chat/completions';
+    modelName = customLikiModel || 'gpt-4o-mini';
+  }
+
+  return {
+    configured,
+    likiKey,
+    providerKind,
+    endpointUrl,
+    modelName,
+    customLikiModel,
+  };
+}
+
+async function verifyLikiCaller(
+  req: express.Request,
+  res: express.Response
+): Promise<any | null> {
+  await withTimeout(bootHydrationPromise, 2000, undefined);
+
+  const authHeader = String(req.headers.authorization || '').trim();
+  const bearerMatch = authHeader.match(/^Bearer\s+(.+)$/i);
+  const authPayload = verifyServerAuthToken(bearerMatch ? bearerMatch[1].trim() : '');
+  const bodyUserId = typeof req.body?.userId === 'string' ? req.body.userId.trim().toLowerCase() : '';
+  const authenticatedUser = authPayload
+    ? serverDb.users.find((u: any) => String(u?.id || '').trim().toLowerCase() === authPayload.uid.toLowerCase())
+    : bodyUserId
+    ? serverDb.users.find((u: any) => String(u?.id || '').trim().toLowerCase() === bodyUserId)
+    : null;
+
+  if (
+    !authenticatedUser ||
+    authenticatedUser.status === 'pending_approval' ||
+    authenticatedUser.status === 'rejected'
+  ) {
+    res.status(401).json({
+      success: false,
+      code: 'UNAUTHORIZED',
+      error: 'Vui lòng đăng nhập bằng tài khoản hợp lệ để sử dụng Trợ lý AI LIKI.',
+    });
+    return null;
+  }
+
+  const rateKey = String(authenticatedUser.id || req.ip || 'anon').toLowerCase();
+  const nowMs = Date.now();
+  const recentTimestamps = (likiRateLimitMap.get(rateKey) || []).filter(
+    (ts) => nowMs - ts < LIKI_RATE_WINDOW_MS
+  );
+  if (recentTimestamps.length >= LIKI_RATE_MAX_REQ) {
+    res.status(429).json({
+      success: false,
+      code: 'RATE_LIMITED',
+      error: 'Bạn đang gửi quá nhiều yêu cầu liên tiếp tới AI LIKI. Vui lòng đợi vài giây rồi thử lại!',
+    });
+    return null;
+  }
+  recentTimestamps.push(nowMs);
+  likiRateLimitMap.set(rateKey, recentTimestamps);
+  return authenticatedUser;
+}
+
+function parseDataUrlImageBlock(rawDataUrl: string): { mimeType: string; data: string } | null {
+  const inline = buildInlinePartFromDataUrl(rawDataUrl);
+  if (!inline?.inlineData?.data) return null;
+  return {
+    mimeType: inline.inlineData.mimeType || 'image/jpeg',
+    data: inline.inlineData.data,
+  };
+}
+
+async function callAiTextOrJsonWithEngine({
+  engine,
+  prompt,
+  systemInstruction,
+  images = [],
+  pdfBase64 = '',
+  jsonSchema,
+  geminiModel = 'gemini-4-hydrogen',
+}: {
+  engine: 'liki' | 'gemini';
+  prompt: string;
+  systemInstruction: string;
+  images?: Array<{ mimeType: string; data: string }>;
+  pdfBase64?: string;
+  jsonSchema?: Record<string, any>;
+  geminiModel?: string;
+}): Promise<string> {
+  const cleanPdf = String(pdfBase64 || '').replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, '');
+
+  if (engine === 'gemini') {
+    const client = getActiveGeminiClient(false);
+    if (!client) {
+      throw new Error('MISSING_API_KEY');
+    }
+    const content: any[] = [];
+    for (const img of images) {
+      content.push({ type: 'image', data: img.data, mime_type: img.mimeType });
+    }
+    if (cleanPdf) {
+      content.push({ type: 'document', data: cleanPdf, mime_type: 'application/pdf' });
+    }
+    content.push({ type: 'text', text: prompt });
+
+    const interaction = await callWithTransientRetry(
+      () =>
+        client.interactions.create({
+          model: geminiModel as any,
+          input: content,
+          system_instruction: systemInstruction,
+          store: false,
+          ...(jsonSchema
+            ? {
+                response_format: {
+                  type: 'text',
+                  mime_type: 'application/json',
+                  schema: jsonSchema,
+                },
+              }
+            : {}),
+        }),
+      2
+    );
+    const outText =
+      (interaction as any)?.outputs?.find((o: any) => o?.type === 'text' && typeof o?.text === 'string')?.text || '';
+    return outText;
+  }
+
+  // LIKI engine
+  const cfg = resolveLikiRuntimeConfig(images.length > 0);
+  if (!cfg.configured) {
+    throw new Error('MISSING_API_KEY');
+  }
+
+  if (cfg.providerKind === 'gemini') {
+    const likiClient = createGeminiClientForKey(cfg.likiKey);
+    const content: any[] = [];
+    for (const img of images) {
+      content.push({ type: 'image', data: img.data, mime_type: img.mimeType });
+    }
+    if (cleanPdf) {
+      content.push({ type: 'document', data: cleanPdf, mime_type: 'application/pdf' });
+    }
+    content.push({ type: 'text', text: prompt });
+
+    const interaction = await callWithTransientRetry(
+      () =>
+        likiClient.interactions.create({
+          model: (cfg.modelName || geminiModel) as any,
+          input: content,
+          system_instruction: systemInstruction,
+          store: false,
+          ...(jsonSchema
+            ? {
+                response_format: {
+                  type: 'text',
+                  mime_type: 'application/json',
+                  schema: jsonSchema,
+                },
+              }
+            : {}),
+        }),
+      2
+    );
+    const outText =
+      (interaction as any)?.outputs?.find((o: any) => o?.type === 'text' && typeof o?.text === 'string')?.text || '';
+    return outText;
+  }
+
+  if (cfg.providerKind === 'anthropic') {
+    const userContent: any[] = images.map((img) => ({
+      type: 'image',
+      source: {
+        type: 'base64',
+        media_type: img.mimeType,
+        data: img.data,
+      },
+    }));
+    userContent.push({ type: 'text', text: prompt });
+
+    const upstreamRes = await fetch(cfg.endpointUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': cfg.likiKey,
+        'anthropic-version': '2023-06-01',
+      },
+      body: JSON.stringify({
+        model: cfg.modelName,
+        max_tokens: 4096,
+        system: systemInstruction,
+        messages: [{ role: 'user', content: userContent }],
+      }),
+    });
+
+    if (!upstreamRes.ok) {
+      const errBodyText = await upstreamRes.text().catch(() => '');
+      const errObj: any = new Error(errBodyText || `HTTP ${upstreamRes.status}`);
+      errObj.status = upstreamRes.status;
+      errObj.body = errBodyText;
+      throw errObj;
+    }
+
+    const jsonData: any = await upstreamRes.json();
+    const blocks = Array.isArray(jsonData?.content) ? jsonData.content : [];
+    return blocks
+      .filter((b: any) => b?.type === 'text' && typeof b?.text === 'string')
+      .map((b: any) => b.text)
+      .join('\n');
+  }
+
+  // OpenAI-compatible (OpenRouter, OpenAI, Groq, xAI, LIKI_BASE_URL)
+  const userMsgContent: any =
+    images.length === 0
+      ? prompt
+      : [
+          ...images.map((img) => ({
+            type: 'image_url',
+            image_url: { url: `data:${img.mimeType};base64,${img.data}` },
+          })),
+          { type: 'text', text: prompt },
+        ];
+
+  const upstreamHeaders: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${cfg.likiKey}`,
+  };
+  if (cfg.endpointUrl.includes('openrouter.ai')) {
+    upstreamHeaders['HTTP-Referer'] =
+      stripOptionalQuotes(process.env.APP_URL || '') || 'https://toanhocliki.app';
+    upstreamHeaders['X-Title'] = 'Toan Hoc LIKI';
+  }
+
+  const doFetch = (targetModel: string, withJsonMode: boolean) =>
+    fetch(cfg.endpointUrl, {
+      method: 'POST',
+      headers: upstreamHeaders,
+      body: JSON.stringify({
+        model: targetModel,
+        messages: [
+          { role: 'system', content: systemInstruction },
+          { role: 'user', content: userMsgContent },
+        ],
+        stream: false,
+        ...(withJsonMode ? { response_format: { type: 'json_object' } } : {}),
+      }),
+    });
+
+  let upstreamRes = await doFetch(cfg.modelName, Boolean(jsonSchema));
+  if (!upstreamRes.ok && jsonSchema && upstreamRes.status === 400) {
+    await upstreamRes.text().catch(() => '');
+    upstreamRes = await doFetch(cfg.modelName, false);
+  }
+  if (
+    !upstreamRes.ok &&
+    cfg.endpointUrl.includes('openrouter.ai') &&
+    !cfg.customLikiModel &&
+    cfg.modelName !== 'openrouter/free' &&
+    (upstreamRes.status === 402 || upstreamRes.status === 404 || upstreamRes.status === 403)
+  ) {
+    await upstreamRes.text().catch(() => '');
+    upstreamRes = await doFetch('openrouter/free', false);
+  }
+
+  if (!upstreamRes.ok) {
+    const errBodyText = await upstreamRes.text().catch(() => '');
+    const errObj: any = new Error(errBodyText || `HTTP ${upstreamRes.status}`);
+    errObj.status = upstreamRes.status;
+    errObj.body = errBodyText;
+    throw errObj;
+  }
+
+  const jsonData: any = await upstreamRes.json();
+  const rawChoice = jsonData?.choices?.[0]?.message?.content;
+  if (typeof rawChoice === 'string') return rawChoice;
+  if (Array.isArray(rawChoice)) {
+    return rawChoice
+      .filter((p: any) => p?.type === 'text' && typeof p?.text === 'string')
+      .map((p: any) => p.text)
+      .join('');
+  }
+  return '';
+}
+
+function resolveRequestedExtractionEngine(
+  aiProvider: any,
+  hasAnyImage = false
+): { engine: 'liki' | 'gemini' | null; preferLikiError: boolean } {
+  const normalized = typeof aiProvider === 'string' ? aiProvider.trim().toLowerCase() : 'auto';
+  const hasLiki = resolveLikiRuntimeConfig(hasAnyImage).configured;
+  const hasGemini = Boolean(getActiveGeminiClient(false));
+
+  if (normalized === 'liki') {
+    return { engine: hasLiki ? 'liki' : null, preferLikiError: true };
+  }
+  if (normalized === 'gemini') {
+    return { engine: hasGemini ? 'gemini' : null, preferLikiError: false };
+  }
+  // auto: ưu tiên Gemini nếu có, tự động chuyển sang LIKI nếu chỉ có khóa LIKI
+  if (hasGemini) return { engine: 'gemini', preferLikiError: false };
+  if (hasLiki) return { engine: 'liki', preferLikiError: true };
+  return { engine: null, preferLikiError: false };
+}
+
+// API 3: AI PDF, WORD & LATEX EXAM PARSER (4 PHẦN CHUẨN BGD 2025 — HỖ TRỢ GEMINI & AI LIKI)
 app.post('/api/gemini/parse-pdf', async (req, res) => {
-  const { pdfText, pdfBase64, wordText, wordBase64, latexText, grade = 12, durationMinutes = 90, examTitle } = req.body;
+  const { pdfText, pdfBase64, wordText, wordBase64, latexText, grade = 12, durationMinutes = 90, examTitle, aiProvider = 'auto' } = req.body || {};
   let extractedPdfText = pdfText || wordText || '';
 
   try {
@@ -1090,13 +1456,18 @@ app.post('/api/gemini/parse-pdf', async (req, res) => {
       ? String(latexText).normalize('NFC')
       : cleanPdfNoiseAndOcr(rawContent).cleanedText || rawContent;
 
-    // Nếu không có API Key, chuyển sang sử dụng bộ bóc tách thông minh Regex/LaTeX nội bộ
-    const activeClient = getActiveGeminiClient();
-    if (!activeClient) {
-      console.warn('[Gemini PDF Parser] Không có API Key, sử dụng bộ giải mã LaTeX/PDF thông minh');
+    // Xác định engine AI (AI LIKI hoặc Gemini Vision)
+    const { engine: selectedEngine } = resolveRequestedExtractionEngine(aiProvider, false);
+    if (!selectedEngine) {
+      console.warn('[AI PDF Parser] Không có API Key, sử dụng bộ giải mã LaTeX/PDF thông minh');
       const fallbackExam = parseExamFromLatexOrText(cleanedContent, grade, durationMinutes, examTitle);
       return res.json({ success: true, parsedExam: fallbackExam, source: 'latex_parser', textExtracted: Boolean(extractedPdfText) });
     }
+    if (selectedEngine === 'liki') {
+      const authed = await verifyLikiCaller(req, res);
+      if (!authed) return;
+    }
+    const activeClient = selectedEngine === 'gemini' ? getActiveGeminiClient() : null;
 
     const systemPrompt = `Bạn là chuyên gia thẩm định và bóc tách đề thi Toán học THPT Việt Nam (Bộ Giáo dục & Đào tạo định dạng mới 2025).
 Nhiệm vụ của bạn: Bóc tách TOÀN BỘ các câu hỏi từ đề thi được cung cấp thành định dạng JSON chuẩn hóa 3 phần.
@@ -1201,16 +1572,31 @@ Trả về DUY NHẤT chuỗi JSON hợp lệ, không có văn bản giải thí
       contentsPayload = `${systemPrompt}\n\nNỘI DUNG ĐỀ THI / MÃ NGUỒN LATEX CỦA GIÁO VIÊN:\n${rawContent}`;
     }
 
-    const response = await activeClient.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: contentsPayload,
-      config: {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.HIGH },
-        responseMimeType: 'application/json',
-      },
-    });
+    let rawText = '';
+    if (selectedEngine === 'liki') {
+      const likiUserPrompt = cleanBase64
+        ? extractedPdfText && extractedPdfText.length > 20
+          ? `${systemPrompt}\n\n[DỮ LIỆU BỔ TRỢ TỪ TỆP PDF]:\n${extractedPdfText.slice(0, 45000)}`
+          : systemPrompt
+        : `${systemPrompt}\n\nNỘI DUNG ĐỀ THI / MÃ NGUỒN LATEX CỦA GIÁO VIÊN:\n${rawContent}`;
+      rawText = await callAiTextOrJsonWithEngine({
+        engine: 'liki',
+        prompt: likiUserPrompt,
+        systemInstruction: 'Bạn là Trợ lý AI LIKI chuyên bóc tách đề thi THPT Việt Nam chuẩn BGD 2025 sang JSON.',
+        pdfBase64: cleanBase64 || undefined,
+      });
+    } else if (activeClient) {
+      const response = await activeClient.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: contentsPayload,
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.HIGH },
+          responseMimeType: 'application/json',
+        },
+      });
+      rawText = response.text || '';
+    }
 
-    let rawText = response.text || '';
     const parsedExam = safeParseJsonWithLatex(rawText);
 
     if (parsedExam && Array.isArray(parsedExam.questions) && parsedExam.questions.length > 0) {
@@ -1304,7 +1690,7 @@ Trả về DUY NHẤT chuỗi JSON hợp lệ, không có văn bản giải thí
         totalPoints: Number(total.toFixed(2)),
       };
 
-      return res.json({ success: true, parsedExam, source: 'gemini', textExtracted: Boolean(extractedPdfText) });
+      return res.json({ success: true, parsedExam, source: selectedEngine === 'liki' ? 'liki' : 'gemini', textExtracted: Boolean(extractedPdfText) });
     }
 
     const fallbackExam = parseExamFromLatexOrText(rawContent || 'Đề Thi Toán THPT', grade, durationMinutes, examTitle);
@@ -1333,6 +1719,7 @@ app.post('/api/gemini/auto-crop-page', async (req, res) => {
     pageTextHints = '',
     trailingQuestionSummary = '',
     cropMode = 'extract_text',
+    aiProvider = 'auto',
   } = req.body || {};
   const isImageCropOnly = cropMode === 'image_crop';
 
@@ -1344,15 +1731,20 @@ app.post('/api/gemini/auto-crop-page', async (req, res) => {
     });
   }
 
-  const activeClient = getActiveGeminiClient();
-  if (!activeClient) {
-    const errInfo = classifyGeminiError(new Error('MISSING_API_KEY'));
+  let { engine: selectedEngine, preferLikiError } = resolveRequestedExtractionEngine(aiProvider, true);
+  if (!selectedEngine) {
+    const errInfo = classifyGeminiError(new Error('MISSING_API_KEY'), preferLikiError);
     return res.status(errInfo.status).json({
       success: false,
       code: errInfo.code,
       error: errInfo.message,
     });
   }
+  if (selectedEngine === 'liki') {
+    const authed = await verifyLikiCaller(req, res);
+    if (!authed) return;
+  }
+  const activeClient = selectedEngine === 'gemini' ? getActiveGeminiClient() : null;
 
   try {
     const imgPart = buildInlinePartFromDataUrl(pageImageBase64);
@@ -1441,134 +1833,258 @@ ${
       required: ['ymin', 'xmin', 'ymax', 'xmax'],
     };
 
-    const response = await callWithTransientRetry(
-      () =>
-        activeClient.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: { parts: [imgPart, { text: prompt }] },
-          config: {
-            thinkingConfig: { thinkingLevel: ThinkingLevel.HIGH },
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                isAnswerKeyPage: { type: Type.BOOLEAN },
-                rawAnswerKeyText: { type: Type.STRING },
-                answerKeyEntries: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      part: {
-                        type: Type.STRING,
-                        enum: ['part_1_mcq', 'part_2_true_false', 'part_3_short_answer'],
-                      },
-                      questionNumber: { type: Type.INTEGER },
-                      mcqAnswer: { type: Type.STRING },
-                      tfAnswers: {
-                        type: Type.ARRAY,
-                        items: { type: Type.BOOLEAN },
-                      },
-                      shortAnswer: { type: Type.STRING },
-                    },
-                    required: ['part', 'questionNumber'],
+    const autoCropBoxSchemaJson = {
+      type: 'object',
+      properties: {
+        ymin: { type: 'integer' },
+        xmin: { type: 'integer' },
+        ymax: { type: 'integer' },
+        xmax: { type: 'integer' },
+      },
+      required: ['ymin', 'xmin', 'ymax', 'xmax'],
+    };
+    const autoCropSchemaJson = {
+      type: 'object',
+      properties: {
+        isAnswerKeyPage: { type: 'boolean' },
+        rawAnswerKeyText: { type: 'string' },
+        answerKeyEntries: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              part: { type: 'string', enum: ['part_1_mcq', 'part_2_true_false', 'part_3_short_answer'] },
+              questionNumber: { type: 'integer' },
+              mcqAnswer: { type: 'string' },
+              tfAnswers: { type: 'array', items: { type: 'boolean' } },
+              shortAnswer: { type: 'string' },
+            },
+            required: ['part', 'questionNumber'],
+          },
+        },
+        layout: { type: 'string', enum: ['single_column', 'two_column', 'mixed'] },
+        sectionPartHint: { type: 'string', enum: ['part_1_mcq', 'part_2_true_false', 'part_3_short_answer', 'part_4_essay'] },
+        hasTopContinuation: { type: 'boolean' },
+        continuationBox: autoCropBoxSchemaJson,
+        sharedContexts: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              ymin: { type: 'integer' },
+              xmin: { type: 'integer' },
+              ymax: { type: 'integer' },
+              xmax: { type: 'integer' },
+              hasIllustration: { type: 'boolean' },
+              figureBox: autoCropBoxSchemaJson,
+              targetQuestions: { type: 'array', items: { type: 'integer' } },
+              summary: { type: 'string' },
+            },
+            required: ['ymin', 'xmin', 'ymax', 'xmax'],
+          },
+        },
+        questions: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              questionNumber: { type: 'integer' },
+              isValidQuestion: { type: 'boolean' },
+              optionStyle: {
+                type: 'string',
+                enum: ['abcd_uppercase', 'abcd_lowercase_tf', 'short_answer_no_options', 'essay_open'],
+              },
+              part: {
+                type: 'string',
+                enum: ['part_1_mcq', 'part_2_true_false', 'part_3_short_answer', 'part_4_essay'],
+              },
+              ymin: { type: 'integer' },
+              xmin: { type: 'integer' },
+              ymax: { type: 'integer' },
+              xmax: { type: 'integer' },
+              secondaryBox: autoCropBoxSchemaJson,
+              hasIllustration: { type: 'boolean' },
+              figureBox: autoCropBoxSchemaJson,
+              correctAnswer: { type: 'string' },
+              explanation: { type: 'string' },
+              shortSummary: { type: 'string' },
+              promptText: { type: 'string' },
+              mcqOptions: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    key: { type: 'string', enum: ['A', 'B', 'C', 'D'] },
+                    text: { type: 'string' },
                   },
-                },
-                layout: { type: Type.STRING, enum: ['single_column', 'two_column', 'mixed'] },
-                sectionPartHint: {
-                  type: Type.STRING,
-                  enum: ['part_1_mcq', 'part_2_true_false', 'part_3_short_answer', 'part_4_essay'],
-                },
-                hasTopContinuation: { type: Type.BOOLEAN },
-                continuationBox: boxSchema,
-                sharedContexts: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      ymin: { type: Type.INTEGER },
-                      xmin: { type: Type.INTEGER },
-                      ymax: { type: Type.INTEGER },
-                      xmax: { type: Type.INTEGER },
-                      hasIllustration: { type: Type.BOOLEAN },
-                      figureBox: boxSchema,
-                      targetQuestions: {
-                        type: Type.ARRAY,
-                        items: { type: Type.INTEGER },
-                      },
-                      summary: { type: Type.STRING },
-                    },
-                    required: ['ymin', 'xmin', 'ymax', 'xmax'],
-                  },
-                },
-                questions: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      questionNumber: { type: Type.INTEGER },
-                      isValidQuestion: { type: Type.BOOLEAN },
-                      optionStyle: {
-                        type: Type.STRING,
-                        enum: ['abcd_uppercase', 'abcd_lowercase_tf', 'short_answer_no_options', 'essay_open'],
-                      },
-                      part: {
-                        type: Type.STRING,
-                        enum: ['part_1_mcq', 'part_2_true_false', 'part_3_short_answer', 'part_4_essay'],
-                      },
-                      ymin: { type: Type.INTEGER },
-                      xmin: { type: Type.INTEGER },
-                      ymax: { type: Type.INTEGER },
-                      xmax: { type: Type.INTEGER },
-                      secondaryBox: boxSchema,
-                      hasIllustration: { type: Type.BOOLEAN },
-                      figureBox: boxSchema,
-                      correctAnswer: { type: Type.STRING },
-                      explanation: { type: Type.STRING },
-                      shortSummary: { type: Type.STRING },
-                      promptText: { type: Type.STRING },
-                      mcqOptions: {
-                        type: Type.ARRAY,
-                        items: {
-                          type: Type.OBJECT,
-                          properties: {
-                            key: { type: Type.STRING, enum: ['A', 'B', 'C', 'D'] },
-                            text: { type: Type.STRING },
-                          },
-                          required: ['key', 'text'],
-                        },
-                      },
-                      tfStatements: {
-                        type: Type.ARRAY,
-                        items: {
-                          type: Type.OBJECT,
-                          properties: {
-                            subKey: { type: Type.STRING, enum: ['a', 'b', 'c', 'd'] },
-                            text: { type: Type.STRING },
-                            isCorrect: { type: Type.BOOLEAN },
-                          },
-                          required: ['subKey', 'text'],
-                        },
-                      },
-                    },
-                    required: ['questionNumber', 'isValidQuestion', 'optionStyle', 'part', 'ymin', 'xmin', 'ymax', 'xmax'],
-                  },
+                  required: ['key', 'text'],
                 },
               },
-              required: ['isAnswerKeyPage', 'layout', 'hasTopContinuation', 'questions'],
+              tfStatements: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    subKey: { type: 'string', enum: ['a', 'b', 'c', 'd'] },
+                    text: { type: 'string' },
+                    isCorrect: { type: 'boolean' },
+                  },
+                  required: ['subKey', 'text'],
+                },
+              },
             },
+            required: ['questionNumber', 'isValidQuestion', 'optionStyle', 'part', 'ymin', 'xmin', 'ymax', 'xmax'],
           },
-        }),
-      2
-    );
+        },
+      },
+      required: ['isAnswerKeyPage', 'layout', 'hasTopContinuation', 'questions'],
+    };
 
-    const parsed = safeParseObjectJsonWithLatex(response.text || '');
+    let rawAiText = '';
+    if (selectedEngine === 'liki') {
+      const likiImg = {
+        mimeType: imgPart.inlineData.mimeType || 'image/jpeg',
+        data: imgPart.inlineData.data,
+      };
+      rawAiText = await callAiTextOrJsonWithEngine({
+        engine: 'liki',
+        prompt: `${prompt}\n\nYÊU CẦU ĐẦU RA JSON: Trả về DUY NHẤT JSON object khớp cấu trúc { "isAnswerKeyPage", "rawAnswerKeyText", "answerKeyEntries", "layout", "sectionPartHint", "hasTopContinuation", "continuationBox", "sharedContexts", "questions": [{ "questionNumber", "isValidQuestion", "optionStyle", "part", "ymin", "xmin", "ymax", "xmax", "secondaryBox", "hasIllustration", "figureBox", "correctAnswer", "explanation", "shortSummary", "promptText", "mcqOptions", "tfStatements" }] }.`,
+        systemInstruction: 'Bạn là Trợ lý AI LIKI Vision chuyên nhận diện khung cắt và trích xuất câu hỏi đề thi THPT Việt Nam thành JSON chuẩn.',
+        images: [likiImg],
+        jsonSchema: autoCropSchemaJson,
+      });
+    } else {
+      const response = await callWithTransientRetry(
+        () =>
+          activeClient!.models.generateContent({
+            model: 'gemini-4-hydrogen',
+            contents: { parts: [imgPart, { text: prompt }] },
+            config: {
+              thinkingConfig: { thinkingLevel: ThinkingLevel.HIGH },
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  isAnswerKeyPage: { type: Type.BOOLEAN },
+                  rawAnswerKeyText: { type: Type.STRING },
+                  answerKeyEntries: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        part: {
+                          type: Type.STRING,
+                          enum: ['part_1_mcq', 'part_2_true_false', 'part_3_short_answer'],
+                        },
+                        questionNumber: { type: Type.INTEGER },
+                        mcqAnswer: { type: Type.STRING },
+                        tfAnswers: {
+                          type: Type.ARRAY,
+                          items: { type: Type.BOOLEAN },
+                        },
+                        shortAnswer: { type: Type.STRING },
+                      },
+                      required: ['part', 'questionNumber'],
+                    },
+                  },
+                  layout: { type: Type.STRING, enum: ['single_column', 'two_column', 'mixed'] },
+                  sectionPartHint: {
+                    type: Type.STRING,
+                    enum: ['part_1_mcq', 'part_2_true_false', 'part_3_short_answer', 'part_4_essay'],
+                  },
+                  hasTopContinuation: { type: Type.BOOLEAN },
+                  continuationBox: boxSchema,
+                  sharedContexts: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        ymin: { type: Type.INTEGER },
+                        xmin: { type: Type.INTEGER },
+                        ymax: { type: Type.INTEGER },
+                        xmax: { type: Type.INTEGER },
+                        hasIllustration: { type: Type.BOOLEAN },
+                        figureBox: boxSchema,
+                        targetQuestions: {
+                          type: Type.ARRAY,
+                          items: { type: Type.INTEGER },
+                        },
+                        summary: { type: Type.STRING },
+                      },
+                      required: ['ymin', 'xmin', 'ymax', 'xmax'],
+                    },
+                  },
+                  questions: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        questionNumber: { type: Type.INTEGER },
+                        isValidQuestion: { type: Type.BOOLEAN },
+                        optionStyle: {
+                          type: Type.STRING,
+                          enum: ['abcd_uppercase', 'abcd_lowercase_tf', 'short_answer_no_options', 'essay_open'],
+                        },
+                        part: {
+                          type: Type.STRING,
+                          enum: ['part_1_mcq', 'part_2_true_false', 'part_3_short_answer', 'part_4_essay'],
+                        },
+                        ymin: { type: Type.INTEGER },
+                        xmin: { type: Type.INTEGER },
+                        ymax: { type: Type.INTEGER },
+                        xmax: { type: Type.INTEGER },
+                        secondaryBox: boxSchema,
+                        hasIllustration: { type: Type.BOOLEAN },
+                        figureBox: boxSchema,
+                        correctAnswer: { type: Type.STRING },
+                        explanation: { type: Type.STRING },
+                        shortSummary: { type: Type.STRING },
+                        promptText: { type: Type.STRING },
+                        mcqOptions: {
+                          type: Type.ARRAY,
+                          items: {
+                            type: Type.OBJECT,
+                            properties: {
+                              key: { type: Type.STRING, enum: ['A', 'B', 'C', 'D'] },
+                              text: { type: Type.STRING },
+                            },
+                            required: ['key', 'text'],
+                          },
+                        },
+                        tfStatements: {
+                          type: Type.ARRAY,
+                          items: {
+                            type: Type.OBJECT,
+                            properties: {
+                              subKey: { type: Type.STRING, enum: ['a', 'b', 'c', 'd'] },
+                              text: { type: Type.STRING },
+                              isCorrect: { type: Type.BOOLEAN },
+                            },
+                            required: ['subKey', 'text'],
+                          },
+                        },
+                      },
+                      required: ['questionNumber', 'isValidQuestion', 'optionStyle', 'part', 'ymin', 'xmin', 'ymax', 'xmax'],
+                    },
+                  },
+                },
+                required: ['isAnswerKeyPage', 'layout', 'hasTopContinuation', 'questions'],
+              },
+            },
+          }),
+        2
+      );
+      rawAiText = response.text || '';
+    }
+
+    const parsed = safeParseObjectJsonWithLatex(rawAiText);
     if (!parsed) {
       throw new Error('Không thể phân tích tọa độ câu hỏi từ phản hồi AI.');
     }
 
     return res.json({
       success: true,
+      engineUsed: selectedEngine,
       pageNumber,
       result: {
         isAnswerKeyPage: Boolean(parsed.isAnswerKeyPage),
@@ -1589,7 +2105,7 @@ ${
       },
     });
   } catch (error: any) {
-    const errInfo = classifyGeminiError(error);
+    const errInfo = classifyGeminiError(error, aiProvider === 'liki');
     console.warn('[AutoCrop Vision] Error:', errInfo.code, error?.message);
     return res.status(errInfo.status).json({
       success: false,
@@ -1607,6 +2123,7 @@ app.post('/api/gemini/extract-answer-keys', async (req, res) => {
     pdfBase64 = '',
     wordBase64 = '',
     questionsSummary = [],
+    aiProvider = 'auto',
   } = req.body || {};
 
   const imageList = Array.isArray(imagesBase64)
@@ -1692,15 +2209,20 @@ app.post('/api/gemini/extract-answer-keys', async (req, res) => {
     });
   }
 
-  const activeClient = getActiveGeminiClient();
-  if (!activeClient) {
-    const errInfo = classifyGeminiError(new Error('MISSING_API_KEY'));
+  const { engine: selectedEngine, preferLikiError } = resolveRequestedExtractionEngine(aiProvider, imageList.length > 0);
+  if (!selectedEngine) {
+    const errInfo = classifyGeminiError(new Error('MISSING_API_KEY'), preferLikiError);
     return res.status(errInfo.status).json({
       success: false,
       code: errInfo.code,
       error: errInfo.message,
     });
   }
+  if (selectedEngine === 'liki') {
+    const authed = await verifyLikiCaller(req, res);
+    if (!authed) return;
+  }
+  const activeClient = selectedEngine === 'gemini' ? getActiveGeminiClient() : null;
 
   try {
     const summaryArr = Array.isArray(questionsSummary) ? questionsSummary.slice(0, 120) : [];
@@ -1751,53 +2273,103 @@ ${combinedText ? `\nVĂN BẢN ĐẦU VÀO:\n${combinedText.slice(0, 60000)}` : 
     }
     parts.push({ text: prompt });
 
-    const response = await callWithTransientRetry(
-      () =>
-        activeClient.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: { parts },
-          config: {
-            thinkingConfig: { thinkingLevel: ThinkingLevel.HIGH },
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                detectedFormatNote: { type: Type.STRING },
-                rawExtractedSummary: { type: Type.STRING },
-                numberingMode: {
-                  type: Type.STRING,
-                  enum: ['reset_per_part', 'sequential', 'mixed'],
-                },
-                entries: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      part: {
-                        type: Type.STRING,
-                        enum: ['part_1_mcq', 'part_2_true_false', 'part_3_short_answer'],
+    const answerKeysSchemaJson = {
+      type: 'object',
+      properties: {
+        detectedFormatNote: { type: 'string' },
+        rawExtractedSummary: { type: 'string' },
+        numberingMode: {
+          type: 'string',
+          enum: ['reset_per_part', 'sequential', 'mixed'],
+        },
+        entries: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              part: {
+                type: 'string',
+                enum: ['part_1_mcq', 'part_2_true_false', 'part_3_short_answer'],
+              },
+              questionNumber: { type: 'integer' },
+              mcqAnswer: { type: 'string' },
+              tfAnswers: {
+                type: 'array',
+                items: { type: 'boolean' },
+              },
+              shortAnswer: { type: 'string' },
+              explanation: { type: 'string' },
+            },
+            required: ['part', 'questionNumber'],
+          },
+        },
+      },
+      required: ['entries'],
+    };
+
+    let rawAnswerAiText = '';
+    if (selectedEngine === 'liki') {
+      const likiImages = imageList
+        .map((b) => parseDataUrlImageBlock(b))
+        .filter((x): x is { mimeType: string; data: string } => Boolean(x));
+      rawAnswerAiText = await callAiTextOrJsonWithEngine({
+        engine: 'liki',
+        prompt: `${prompt}\n\nTrả về JSON hợp lệ theo mẫu: { "detectedFormatNote": "", "rawExtractedSummary": "", "numberingMode": "reset_per_part", "entries": [{ "part": "part_1_mcq|part_2_true_false|part_3_short_answer", "questionNumber": 1, "mcqAnswer": "A", "tfAnswers": [true,false,true,false], "shortAnswer": "", "explanation": "" }] }`,
+        systemInstruction: 'Bạn là Trợ lý AI LIKI chuyên đọc và trích xuất chính xác bảng đáp án đề thi THPT Việt Nam.',
+        images: likiImages,
+        pdfBase64: cleanPdfB64 && likiImages.length === 0 ? cleanPdfB64 : undefined,
+        jsonSchema: answerKeysSchemaJson,
+      });
+    } else {
+      const response = await callWithTransientRetry(
+        () =>
+          activeClient!.models.generateContent({
+            model: 'gemini-4-hydrogen',
+            contents: { parts },
+            config: {
+              thinkingConfig: { thinkingLevel: ThinkingLevel.HIGH },
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  detectedFormatNote: { type: Type.STRING },
+                  rawExtractedSummary: { type: Type.STRING },
+                  numberingMode: {
+                    type: Type.STRING,
+                    enum: ['reset_per_part', 'sequential', 'mixed'],
+                  },
+                  entries: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        part: {
+                          type: Type.STRING,
+                          enum: ['part_1_mcq', 'part_2_true_false', 'part_3_short_answer'],
+                        },
+                        questionNumber: { type: Type.INTEGER },
+                        mcqAnswer: { type: Type.STRING },
+                        tfAnswers: {
+                          type: Type.ARRAY,
+                          items: { type: Type.BOOLEAN },
+                        },
+                        shortAnswer: { type: Type.STRING },
+                        explanation: { type: Type.STRING },
                       },
-                      questionNumber: { type: Type.INTEGER },
-                      mcqAnswer: { type: Type.STRING },
-                      tfAnswers: {
-                        type: Type.ARRAY,
-                        items: { type: Type.BOOLEAN },
-                      },
-                      shortAnswer: { type: Type.STRING },
-                      explanation: { type: Type.STRING },
+                      required: ['part', 'questionNumber'],
                     },
-                    required: ['part', 'questionNumber'],
                   },
                 },
+                required: ['entries'],
               },
-              required: ['entries'],
             },
-          },
-        }),
-      2
-    );
+          }),
+        2
+      );
+      rawAnswerAiText = response.text || '';
+    }
 
-    const parsed = safeParseObjectJsonWithLatex(response.text || '');
+    const parsed = safeParseObjectJsonWithLatex(rawAnswerAiText);
     if (!parsed || !Array.isArray(parsed.entries)) {
       throw new Error('AI không trích xuất được danh sách đáp án hợp lệ từ dữ liệu đã cung cấp.');
     }
@@ -1892,8 +2464,303 @@ ${combinedText ? `\nVĂN BẢN ĐẦU VÀO:\n${combinedText.slice(0, 60000)}` : 
       },
     });
   } catch (error: any) {
-    const errInfo = classifyGeminiError(error);
+    const errInfo = classifyGeminiError(error, aiProvider === 'liki');
     console.warn('[ExtractAnswerKeys] Error:', errInfo.code, error?.message);
+    return res.status(errInfo.status).json({
+      success: false,
+      code: errInfo.code,
+      error: errInfo.message,
+    });
+  }
+});
+
+// =========================================================================
+// 1C-EXT: AI LIKI TRÍCH XUẤT & GIẢI 1 CÂU HỎI TỪ VÙNG CẮT + AI LIKI VẼ HÌNH 3D
+// =========================================================================
+app.post('/api/liki/crop-extract-question', async (req, res) => {
+  try {
+    const authedUser = await verifyLikiCaller(req, res);
+    if (!authedUser) return;
+
+    const { imageBase64 = '', rawText = '', partHint = 'auto', aiProvider = 'auto' } = req.body || {};
+    const imgBlock = typeof imageBase64 === 'string' && imageBase64.trim() ? parseDataUrlImageBlock(imageBase64) : null;
+    const cleanedRawText = typeof rawText === 'string' ? rawText.trim().slice(0, 6000) : '';
+
+    if (!imgBlock && !cleanedRawText) {
+      return res.status(400).json({
+        success: false,
+        code: 'EMPTY_INPUT',
+        error: 'Vui lòng khoanh vùng ảnh câu hỏi hoặc cung cấp nội dung câu hỏi để AI LIKI trích xuất.',
+      });
+    }
+
+    const preferLikiOnly = aiProvider === 'liki';
+    const hasLiki = resolveLikiRuntimeConfig(Boolean(imgBlock)).configured;
+    const hasGemini = Boolean(getActiveGeminiClient(false));
+    const engine: 'liki' | 'gemini' | null = preferLikiOnly
+      ? (hasLiki ? 'liki' : null)
+      : (hasLiki ? 'liki' : hasGemini ? 'gemini' : null);
+
+    if (!engine) {
+      const errInfo = classifyGeminiError(new Error('MISSING_API_KEY'), true);
+      return res.status(errInfo.status).json({ success: false, code: errInfo.code, error: errInfo.message });
+    }
+
+    const schemaJson = {
+      type: 'object',
+      properties: {
+        part: {
+          type: 'string',
+          enum: ['part_1_mcq', 'part_2_true_false', 'part_3_short_answer', 'part_4_essay'],
+        },
+        prompt: { type: 'string' },
+        options: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              key: { type: 'string', enum: ['A', 'B', 'C', 'D'] },
+              text: { type: 'string' },
+            },
+            required: ['key', 'text'],
+          },
+        },
+        correctAnswer: { type: 'string' },
+        items: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              subKey: { type: 'string', enum: ['a', 'b', 'c', 'd'] },
+              text: { type: 'string' },
+              isCorrect: { type: 'boolean' },
+            },
+            required: ['subKey', 'text', 'isCorrect'],
+          },
+        },
+        sampleAnswer: { type: 'string' },
+        explanation: { type: 'string' },
+      },
+      required: ['part', 'prompt', 'explanation'],
+    };
+
+    const promptText = `Bạn là Trợ lý AI LIKI chuyên trích xuất và giải câu hỏi Toán THPT Việt Nam chuẩn BGD 2025.
+Hãy đọc kỹ ${imgBlock ? 'ảnh vùng đề bài vừa cắt' : 'nội dung câu hỏi'}${partHint && partHint !== 'auto' ? ` (gợi ý dạng: ${partHint})` : ''}:
+1. Chuyển toàn bộ công thức toán, phân số, căn thức, tích phân, vector sang LaTeX chuẩn đặt trong $...$.
+2. Phân loại chính xác "part":
+   - "part_1_mcq": Trắc nghiệm 4 phương án A, B, C, D -> trả mảng "options" đủ A..D và "correctAnswer" là A/B/C/D.
+   - "part_2_true_false": Đúng/Sai 4 ý a, b, c, d -> trả mảng "items" đủ 4 phần tử (subKey, text, isCorrect).
+   - "part_3_short_answer": Trả lời ngắn điền số -> trả "correctAnswer" dạng số/phân số ngắn gọn (VD: "12", "-2.5", "3/4").
+   - "part_4_essay": Tự luận trình bày lời giải -> trả "sampleAnswer" hướng dẫn giải chi tiết & đáp số.
+3. Viết lời giải rõ ràng ngắn gọn (2-5 dòng, bọc công thức $...$) vào trường "explanation".
+${cleanedRawText ? `\nVăn bản hiện có của câu hỏi:\n${cleanedRawText}` : ''}
+
+Trả về DUY NHẤT JSON object hợp lệ.`;
+
+    const aiRaw = await callAiTextOrJsonWithEngine({
+      engine,
+      prompt: promptText,
+      systemInstruction: 'Bạn là Trợ lý AI LIKI chuyên trích xuất & giải chính xác đề thi Toán THPT Việt Nam sang JSON.',
+      images: imgBlock ? [imgBlock] : [],
+      jsonSchema: schemaJson,
+    });
+
+    const parsed = safeParseObjectJsonWithLatex(aiRaw);
+    if (!parsed || !parsed.prompt) {
+      throw new Error('AI LIKI chưa trích xuất được nội dung câu hỏi hợp lệ.');
+    }
+
+    return res.json({
+      success: true,
+      engineUsed: engine,
+      question: parsed,
+    });
+  } catch (error: any) {
+    const errInfo = classifyGeminiError(error, true);
+    console.warn('[LIKI Crop Question] Error:', errInfo.code, redactSecrets(errInfo.detail));
+    return res.status(errInfo.status).json({
+      success: false,
+      code: errInfo.code,
+      error: errInfo.message,
+    });
+  }
+});
+
+app.post('/api/liki/geometry-3d', async (req, res) => {
+  try {
+    const authedUser = await verifyLikiCaller(req, res);
+    if (!authedUser) return;
+
+    const { description = '', imageBase64 = '', currentShape = '' } = req.body || {};
+    const cleanDesc = typeof description === 'string' ? description.trim().slice(0, 3000) : '';
+    const imgBlock = typeof imageBase64 === 'string' && imageBase64.trim() ? parseDataUrlImageBlock(imageBase64) : null;
+
+    if (!cleanDesc && !imgBlock) {
+      return res.status(400).json({
+        success: false,
+        code: 'EMPTY_INPUT',
+        error: 'Vui lòng nhập đề bài hoặc đính kèm ảnh bài toán hình học không gian 3D.',
+      });
+    }
+
+    const hasLiki = resolveLikiRuntimeConfig(Boolean(imgBlock)).configured;
+    const hasGemini = Boolean(getActiveGeminiClient(false));
+    const engine: 'liki' | 'gemini' | null = hasLiki ? 'liki' : hasGemini ? 'gemini' : null;
+    if (!engine) {
+      const errInfo = classifyGeminiError(new Error('MISSING_API_KEY'), true);
+      return res.status(errInfo.status).json({ success: false, code: errInfo.code, error: errInfo.message });
+    }
+
+    const geometrySchemaJson = {
+      type: 'object',
+      properties: {
+        shape: {
+          type: 'string',
+          enum: ['pyramid_quad', 'pyramid_tri', 'cube', 'prism', 'cone', 'cylinder'],
+        },
+        quadBaseType: {
+          type: 'string',
+          enum: ['parallelogram', 'trapezoid', 'quadrilateral'],
+        },
+        trapezoidVariant: {
+          type: 'string',
+          enum: ['normal', 'isosceles', 'right'],
+        },
+        apexAlignment: {
+          type: 'string',
+          enum: ['center', 'over_A', 'over_B', 'over_C', 'over_D', 'over_O'],
+        },
+        edgeLengths: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              p1: { type: 'string' },
+              p2: { type: 'string' },
+              value: { type: 'number' },
+            },
+            required: ['p1', 'p2', 'value'],
+          },
+        },
+        points: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              name: { type: 'string' },
+              mode: {
+                type: 'string',
+                enum: ['midpoint', 'ratio', 'centroid', 'intersect_segments', 'intersect_line_plane'],
+              },
+              p1: { type: 'string' },
+              p2: { type: 'string' },
+              k: { type: 'number' },
+              a: { type: 'string' },
+              b: { type: 'string' },
+              c: { type: 'string' },
+              seg1A: { type: 'string' },
+              seg1B: { type: 'string' },
+              seg2A: { type: 'string' },
+              seg2B: { type: 'string' },
+              extend: { type: 'boolean' },
+              lineA: { type: 'string' },
+              lineB: { type: 'string' },
+              plane1: { type: 'string' },
+              plane2: { type: 'string' },
+              plane3: { type: 'string' },
+              restrictToSegment: { type: 'boolean' },
+            },
+            required: ['name', 'mode'],
+          },
+        },
+        lines: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              type: { type: 'string', enum: ['segment', 'line', 'ray', 'perpendicular'] },
+              p1: { type: 'string' },
+              p2: { type: 'string' },
+              style: { type: 'string', enum: ['solid', 'dashed'] },
+              color: { type: 'string' },
+            },
+            required: ['type', 'p1'],
+          },
+        },
+        planes: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              pointNames: { type: 'array', items: { type: 'string' } },
+              colorTheme: { type: 'string', enum: ['amber', 'violet', 'emerald', 'cyan'] },
+              opacity: { type: 'number' },
+            },
+            required: ['pointNames'],
+          },
+        },
+        showDiagonals: { type: 'boolean' },
+        showCenterPoint: { type: 'boolean' },
+        summary: { type: 'string' },
+      },
+      required: ['shape', 'summary'],
+    };
+
+    const sysPrompt = `Bạn là Trợ lý AI LIKI chuyên dựng mô hình Hình học Không gian 3D THPT Việt Nam (GDPT 2018) sang kịch bản dựng hình JSON chuẩn xác.
+
+QUY ƯỚC TÊN ĐỈNH CHUẨN TRONG ENGINE DỰNG HÌNH 3D:
+1. "pyramid_quad" (Chóp tứ giác S.ABCD): đỉnh S, đáy A, B, C, D.
+   - "quadBaseType":
+     * "parallelogram" dùng cho hình vuông, hình chữ nhật, hình thoi, hình bình hành.
+     * "trapezoid" dùng cho hình thang (kèm "trapezoidVariant": "normal" | "isosceles" | "right" — hình thang vuông tại A và D).
+     * "quadrilateral" dùng cho tứ giác bất kỳ.
+2. "pyramid_tri" (Chóp tam giác / tứ diện S.ABC): đỉnh S, đáy A, B, C.
+3. "cube" (Lập phương / Hộp chữ nhật): đáy dưới A, B, C, D và đáy trên A1, B1, C1, D1 (A1 là A', B1 là B', C1 là C', D1 là D').
+4. "prism" (Lăng trụ tam giác): đáy dưới A, B, C và đáy trên A1, B1, C1 (A1 là A', B1 là B', C1 là C').
+5. "cone" (Hình nón): đỉnh S, tâm đáy O, hai đầu đường kính A, B.
+6. "cylinder" (Hình trụ): tâm hai đáy O, O1 (O'), đường sinh AA1, BB1.
+
+QUY TẮC DỰNG HÌNH QUAN TRỌNG:
+- "apexAlignment":
+  * Nếu đề ghi "SA vuông góc với đáy" / "SA ⊥ (ABCD)" / "SA ⊥ (ABC)" -> BẮT BUỘC đặt "apexAlignment": "over_A".
+  * Tương tự "SB ⊥ đáy" -> "over_B", "SC ⊥ đáy" -> "over_C", "SD ⊥ đáy" -> "over_D", chóp đều / "SO ⊥ đáy" -> "over_O" hoặc "center".
+- "edgeLengths": chuyển ký hiệu chữ như "a", "2a", "a\\sqrt{2}", "a\\sqrt{3}" về hệ số số học dương (với a = 1, VD: a -> 1, 2a -> 2, a\\sqrt{2} -> 1.414, a\\sqrt{3} -> 1.732). Chỉ dùng đúng cặp tên đỉnh chuẩn (VD: S,A | A,B | B,C | C,D | A,A1 | O,A | S,O).
+  * Nếu là hình vuông cạnh a -> set AB=1, BC=1, AC=1.414 (để góc vuông đáy chuẩn!). Nếu hình chữ nhật AB=1, BC=2 -> set AB=1, BC=2, AC=2.236!
+  * Nếu tam giác đều cạnh a -> AB=1, BC=1, CA=1. Nếu vuông tại A -> AB=1, CA=1, BC=1.414.
+- "points": dựng theo thứ tự phụ thuộc (điểm dựng sau có thể dùng tên điểm dựng trước!).
+  * Trung điểm đoạn MN: mode="midpoint", p1="M", p2="N", name="I".
+  * Điểm chia tỉ lệ trên đoạn AB (vectơ AM = k * AB): mode="ratio", p1="A", p2="B", k=0.33 (hoặc 0.25, 0.67).
+  * Trọng tâm tam giác: mode="centroid", a="A", b="B", c="C", name="G".
+  * Giao điểm 2 đoạn (ví dụ O = AC ∩ BD): mode="intersect_segments", seg1A="A", seg1B="C", seg2A="B", seg2B="D", extend=true, name="O". (Lưu ý: nếu đề dùng tâm O của đáy ABCD, nên tạo điểm O bằng intersect_segments AC và BD nếu chưa có!).
+  * Giao đường và mặt: mode="intersect_line_plane", lineA="...", lineB="...", plane1="...", plane2="...", plane3="...", restrictToSegment=false, name="K".
+- "lines": nối các đoạn thẳng/đường thẳng phụ được nhắc trong bài (VD nối AM, BM, MN, đường cao SH...).
+  * Nếu là hạ đường cao / hình chiếu vuông góc xuống đáy từ một điểm P -> type="perpendicular", p1="P", style="dashed".
+- "planes": tô màu các mặt phẳng thiết diện / mặt phẳng được nhắc tới (ví dụ (ABM) -> pointNames: ["A","B","M"], colorTheme: "amber" hoặc "emerald" hoặc "cyan", opacity: 0.35).
+- "summary": 1-2 câu tiếng Việt mô tả rõ mô hình vừa dựng để hiển thị cho giáo viên/học sinh.`;
+
+    const userPrompt = `${cleanDesc ? `Đề bài / Yêu cầu vẽ hình 3D:\n${cleanDesc}` : 'Hãy đọc hình ảnh bài toán hình học không gian 3D đính kèm và dựng lại mô hình tương ứng.'}${currentShape ? `\n(Hình đang mở hiện tại: ${currentShape})` : ''}\n\nTrả về DUY NHẤT JSON hợp lệ khớp schema.`;
+
+    const rawGeo = await callAiTextOrJsonWithEngine({
+      engine,
+      prompt: userPrompt,
+      systemInstruction: sysPrompt,
+      images: imgBlock ? [imgBlock] : [],
+      jsonSchema: geometrySchemaJson,
+    });
+
+    const parsedPlan = safeParseObjectJsonWithLatex(rawGeo);
+    if (!parsedPlan || !parsedPlan.shape) {
+      throw new Error('AI LIKI chưa nhận diện được khối hình 3D phù hợp từ mô tả này. Hãy thử mô tả rõ tên đỉnh và hình khối hơn.');
+    }
+
+    return res.json({
+      success: true,
+      engineUsed: engine,
+      plan: parsedPlan,
+    });
+  } catch (error: any) {
+    const errInfo = classifyGeminiError(error, true);
+    console.warn('[LIKI Geometry 3D] Error:', errInfo.code, redactSecrets(errInfo.detail));
     return res.status(errInfo.status).json({
       success: false,
       code: errInfo.code,
@@ -1905,61 +2772,14 @@ ${combinedText ? `\nVĂN BẢN ĐẦU VÀO:\n${combinedText.slice(0, 60000)}` : 
 // =========================================================================
 // 1D. TRỢ LÝ AI LIKI (SỬ DỤNG KHÓA API LIKI / GEMINI_API_KEY + INTERACTIONS API)
 // =========================================================================
-const likiRateLimitMap = new Map<string, number[]>();
-const LIKI_RATE_WINDOW_MS = 60_000;
-const LIKI_RATE_MAX_REQ = 25;
-const ALLOWED_LIKI_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp']);
-
 app.post('/api/liki/chat', async (req, res) => {
   try {
-    await withTimeout(bootHydrationPromise, 2000, undefined);
+    const authenticatedUser = await verifyLikiCaller(req, res);
+    if (!authenticatedUser) return;
 
-    // Xác thực người dùng đang đăng nhập (Token Bearer hoặc tài khoản active trên hệ thống)
-    const authHeader = String(req.headers.authorization || '').trim();
-    const bearerMatch = authHeader.match(/^Bearer\s+(.+)$/i);
-    const authPayload = verifyServerAuthToken(bearerMatch ? bearerMatch[1].trim() : '');
-    const bodyUserId = typeof req.body?.userId === 'string' ? req.body.userId.trim().toLowerCase() : '';
-    const authenticatedUser = authPayload
-      ? serverDb.users.find((u: any) => String(u?.id || '').trim().toLowerCase() === authPayload.uid.toLowerCase())
-      : bodyUserId
-      ? serverDb.users.find((u: any) => String(u?.id || '').trim().toLowerCase() === bodyUserId)
-      : null;
-
-    if (
-      !authenticatedUser ||
-      authenticatedUser.status === 'pending_approval' ||
-      authenticatedUser.status === 'rejected'
-    ) {
-      return res.status(401).json({
-        success: false,
-        code: 'UNAUTHORIZED',
-        error: 'Vui lòng đăng nhập bằng tài khoản hợp lệ để sử dụng Trợ lý AI LIKI.',
-      });
-    }
-
-    const rateKey = String(authenticatedUser.id || req.ip || 'anon').toLowerCase();
-    const nowMs = Date.now();
-    const recentTimestamps = (likiRateLimitMap.get(rateKey) || []).filter(
-      (ts) => nowMs - ts < LIKI_RATE_WINDOW_MS
-    );
-    if (recentTimestamps.length >= LIKI_RATE_MAX_REQ) {
-      return res.status(429).json({
-        success: false,
-        code: 'RATE_LIMITED',
-        error: 'Bạn đang gửi quá nhiều câu hỏi liên tiếp. Vui lòng đợi vài giây rồi thử lại!',
-      });
-    }
-    recentTimestamps.push(nowMs);
-    likiRateLimitMap.set(rateKey, recentTimestamps);
-
-    const rawBaseEnv = stripOptionalQuotes(
-      process.env.LIKI_BASE_URL || process.env.LIKI_API_URL || ''
-    );
-    let likiKey = resolveLikiApiKey();
-    if (isPlaceholderGeminiKey(likiKey) && rawBaseEnv && !isValidHttpUrl(rawBaseEnv) && looksLikeApiKeyToken(rawBaseEnv)) {
-      likiKey = normalizeLikiSecret(rawBaseEnv);
-    }
-    if (isPlaceholderGeminiKey(likiKey)) {
+    const likiCfg = resolveLikiRuntimeConfig(false);
+    const likiKey = likiCfg.likiKey;
+    if (!likiCfg.configured) {
       return res.status(503).json({
         success: false,
         code: 'MISSING_API_KEY',
@@ -2061,57 +2881,10 @@ NGUYÊN TẮC TRẢ LỜI:
       });
     }
 
-    const customLikiBaseUrl = isValidHttpUrl(rawBaseEnv) ? rawBaseEnv : '';
-    const rawCustomModel = stripOptionalQuotes(process.env.LIKI_MODEL || '');
-    const customLikiModel =
-      rawCustomModel && !isValidHttpUrl(rawCustomModel) && !looksLikeApiKeyToken(rawCustomModel)
-        ? rawCustomModel
-        : '';
     const hasAnyImage = normalizedTurns.some((t) =>
       t.content.some((c: any) => c?.type === 'image')
     );
-
-    type LikiProviderKind =
-      | 'gemini'
-      | 'openai_compat'
-      | 'anthropic';
-
-    let providerKind: LikiProviderKind = 'gemini';
-    let endpointUrl = '';
-    let modelName = customLikiModel || 'gemini-4-hydrogen';
-
-    if (customLikiBaseUrl) {
-      providerKind = 'openai_compat';
-      const trimmedBase = customLikiBaseUrl.replace(/\/+$/, '');
-      endpointUrl = trimmedBase.endsWith('/chat/completions')
-        ? trimmedBase
-        : `${trimmedBase}/chat/completions`;
-      modelName = customLikiModel || (likiKey.startsWith('sk-or-') ? 'google/gemini-2.5-flash' : 'gpt-4o-mini');
-    } else if (likiKey.startsWith('sk-ant-')) {
-      providerKind = 'anthropic';
-      endpointUrl = 'https://api.anthropic.com/v1/messages';
-      modelName = customLikiModel || 'claude-sonnet-4-20250514';
-    } else if (likiKey.startsWith('sk-or-')) {
-      providerKind = 'openai_compat';
-      endpointUrl = 'https://openrouter.ai/api/v1/chat/completions';
-      modelName = customLikiModel || 'google/gemini-2.5-flash';
-    } else if (likiKey.startsWith('gsk_')) {
-      providerKind = 'openai_compat';
-      endpointUrl = 'https://api.groq.com/openai/v1/chat/completions';
-      modelName =
-        customLikiModel ||
-        (hasAnyImage
-          ? 'meta-llama/llama-4-scout-17b-16e-instruct'
-          : 'llama-3.3-70b-versatile');
-    } else if (likiKey.startsWith('xai-')) {
-      providerKind = 'openai_compat';
-      endpointUrl = 'https://api.x.ai/v1/chat/completions';
-      modelName = customLikiModel || 'grok-3-mini';
-    } else if (likiKey.startsWith('sk-')) {
-      providerKind = 'openai_compat';
-      endpointUrl = 'https://api.openai.com/v1/chat/completions';
-      modelName = customLikiModel || 'gpt-4o-mini';
-    }
+    const { providerKind, endpointUrl, modelName, customLikiModel } = resolveLikiRuntimeConfig(hasAnyImage);
 
     const startSseHeaders = () => {
       res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');

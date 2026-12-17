@@ -68,10 +68,12 @@ export interface CustomPlane3D {
 
 interface GeometryCanvasViewProps {
   onExportImageToExam?: (dataUrl: string, shapeTitle: string) => void;
+  currentUserId?: string;
 }
 
 export const GeometryCanvasView: React.FC<GeometryCanvasViewProps> = ({
   onExportImageToExam,
+  currentUserId,
 }) => {
   const [geometryMode, setGeometryMode] = useState<'2d' | '3d'>('3d');
   const [subMode3D, setSubMode3D] = useState<'threejs' | 'technical'>('technical');
@@ -909,9 +911,9 @@ export const GeometryCanvasView: React.FC<GeometryCanvasViewProps> = ({
             }
           >
             {subMode3D === 'threejs' ? (
-              <Three3DSceneView onExportSnapshot={onExportImageToExam} />
+              <Three3DSceneView onExportSnapshot={onExportImageToExam} currentUserId={currentUserId} />
             ) : (
-              <Geometry3DStudio onExportImage={onExportImageToExam} />
+              <Geometry3DStudio onExportImage={onExportImageToExam} currentUserId={currentUserId} />
             )}
           </Suspense>
         </div>

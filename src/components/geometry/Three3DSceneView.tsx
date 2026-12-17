@@ -16,6 +16,9 @@ import {
   Pencil,
   Ruler,
   Lock,
+  Sparkles,
+  Loader2,
+  Image as ImageIcon,
 } from 'lucide-react';
 import {
   solveProportionalShape,
@@ -25,6 +28,10 @@ import {
   SolverShapeKind,
   Vec3,
 } from './geometryLengthSolver';
+import {
+  Ai3DGeometryPlan,
+  generate3DGeometryPlanWithLiki,
+} from '../../services/likiAiService';
 
 export type ThreeShapeType =
   | 'pyramid_s_abcd'
@@ -41,6 +48,7 @@ export type TrapezoidVariant = 'normal' | 'isosceles' | 'right';
 
 interface Three3DSceneViewProps {
   onExportSnapshot?: (dataUrl: string, title: string) => void;
+  currentUserId?: string;
 }
 
 const PYRAMID_BASE_LABELS: Record<PyramidBaseType, string> = {
@@ -99,7 +107,10 @@ const disposeObjectTree = (root: THREE.Object3D) => {
   }
 };
 
-export const Three3DSceneView: React.FC<Three3DSceneViewProps> = ({ onExportSnapshot }) => {
+export const Three3DSceneView: React.FC<Three3DSceneViewProps> = ({
+  onExportSnapshot,
+  currentUserId,
+}) => {
   const mountRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
@@ -127,6 +138,15 @@ export const Three3DSceneView: React.FC<Three3DSceneViewProps> = ({ onExportSnap
   const [lengthUnitScale, setLengthUnitScale] = useState<number>(0.75);
   const [lengthWarning, setLengthWarning] = useState<string | null>(null);
   const [solvedVerts, setSolvedVerts] = useState<Record<string, Vec3> | null>(null);
+
+  // AI LIKI 3D popover state
+  const [isAiPanelOpen, setIsAiPanelOpen] = useState<boolean>(false);
+  const [aiPrompt, setAiPrompt] = useState<string>('');
+  const [aiImageUrl, setAiImageUrl] = useState<string>('');
+  const [isAiLoading, setIsAiLoading] = useState<boolean>(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [aiSummary, setAiSummary] = useState<string | null>(null);
+  const aiImageInputRef = useRef<HTMLInputElement>(null);
 
   // References for live 3D mutations without React re-renders
   const sceneRef = useRef<THREE.Scene | null>(null);
@@ -1259,6 +1279,132 @@ export const Three3DSceneView: React.FC<Three3DSceneViewProps> = ({ onExportSnap
     setSolvedVerts(res.verts);
   };
 
+  const mapPlanShapeToThree = (shape: Ai3DGeometryPlan['shape']): ThreeShapeType => {
+    switch (shape) {
+      case 'pyramid_tri':
+        return 'pyramid_s_abc';
+      case 'prism':
+        return 'prism_tri';
+      case 'cube':
+        return 'cube_poly';
+      case 'cone':
+        return 'cone_revolution';
+      case 'cylinder':
+        return 'cylinder_revolution';
+      default:
+        return 'pyramid_s_abcd';
+    }
+  };
+
+  const normalizeKey3D = (raw?: string): string => {
+    const t = String(raw || '').trim();
+    if (t === "A'") return 'A1';
+    if (t === "B'") return 'B1';
+    if (t === "C'") return 'C1';
+    if (t === "D'") return 'D1';
+    if (t === "O'") return 'O1';
+    return t;
+  };
+
+  const applyAiPlanToWebGL3D = (plan: Ai3DGeometryPlan) => {
+    const nextThreeShape = mapPlanShapeToThree(plan.shape);
+    const nextBase: PyramidBaseType =
+      nextThreeShape === 'pyramid_s_abcd' ? plan.quadBaseType || 'parallelogram' : pyramidBaseType;
+    const nextTrap: TrapezoidVariant =
+      nextThreeShape === 'pyramid_s_abcd' && nextBase === 'trapezoid'
+        ? plan.trapezoidVariant || 'normal'
+        : trapezoidVariant;
+
+    let verts = getDefaultBaseVerts(nextThreeShape, nextBase, nextTrap);
+    const nextKind = mapToSolverShape(nextThreeShape);
+    const nextConstraints: Record<string, number> = {};
+    const nextDrafts: Record<string, string> = {};
+
+    (plan.edgeLengths || []).forEach((edge) => {
+      const p1 = normalizeKey3D(edge?.p1);
+      const p2 = normalizeKey3D(edge?.p2);
+      const val = Number(edge?.value);
+      if (!p1 || !p2 || p1 === p2 || !Number.isFinite(val) || val <= 0) return;
+      const k = makeEdgeKey(p1, p2);
+      nextConstraints[k] = Math.round(val * 1000) / 1000;
+      nextDrafts[k] = String(nextConstraints[k]);
+    });
+
+    let activeScale = 0.75;
+    let activeWarn: string | null = null;
+    if (nextKind && Object.keys(nextConstraints).length > 0) {
+      const solved = solveProportionalShape({
+        shape: nextKind,
+        quadBase: nextBase,
+        trapVariant: nextTrap,
+        currentVerts: verts,
+        constrainedLengths: nextConstraints,
+        currentScale: 0.75,
+        maxExtent: 2.35,
+        minExtent: 1.15,
+        minHeight: 0.25,
+      });
+      verts = solved.verts;
+      activeScale = solved.scale;
+      activeWarn = solved.warning;
+    }
+
+    if (verts.S && plan.apexAlignment && plan.apexAlignment !== 'center') {
+      const anchorKey = plan.apexAlignment.replace('over_', '');
+      const anchor =
+        anchorKey === 'O' && !verts.O && verts.A && verts.C
+          ? { x: (verts.A.x + verts.C.x) / 2, z: (verts.A.z + verts.C.z) / 2 }
+          : verts[anchorKey];
+      if (anchor) {
+        const sKey = makeEdgeKey('S', anchorKey);
+        const sVal = nextConstraints[sKey];
+        verts.S = {
+          x: anchor.x,
+          y: sVal && sVal > 0 ? Math.max(0.8, sVal * activeScale) : Math.max(2.2, verts.S.y || 2.72),
+          z: anchor.z,
+        };
+      }
+    }
+
+    setCurrentShape(nextThreeShape);
+    setPyramidBaseType(nextBase);
+    setTrapezoidVariant(nextTrap);
+    setCustomVertexNames({});
+    setEditingVertex(null);
+    setConstrainedLengths(nextConstraints);
+    setLengthDrafts(nextDrafts);
+    setLengthUnitScale(activeScale);
+    setLengthWarning(activeWarn);
+    setSolvedVerts(verts);
+    setShowHeightPillar(true);
+    setShowSectionPlane(Boolean(plan.planes && plan.planes.length > 0));
+    setAiSummary(plan.summary || 'AI LIKI đã dựng xong mô hình 3D.');
+    setIsAiPanelOpen(false);
+  };
+
+  const handleRunAiDraw3DWebGL = async () => {
+    const desc = aiPrompt.trim();
+    if (!desc && !aiImageUrl) {
+      setAiError('Vui lòng nhập mô tả đề bài hoặc chọn ảnh bài toán 3D.');
+      return;
+    }
+    setIsAiLoading(true);
+    setAiError(null);
+    try {
+      const { plan } = await generate3DGeometryPlanWithLiki({
+        userId: currentUserId,
+        description: desc,
+        imageBase64: aiImageUrl || undefined,
+        currentShape: mapToSolverShape(currentShape) || 'pyramid_quad',
+      });
+      applyAiPlanToWebGL3D(plan);
+    } catch (err: any) {
+      setAiError(err?.message || 'AI LIKI chưa thể dựng được mô hình 3D.');
+    } finally {
+      setIsAiLoading(false);
+    }
+  };
+
   const commitSingleEdge3D = (edgeKey: string, rawVal: string) => {
     const trimmed = rawVal.trim().replace(',', '.');
     if (!trimmed) {
@@ -1525,6 +1671,19 @@ export const Three3DSceneView: React.FC<Three3DSceneViewProps> = ({ onExportSnap
           </button>
           <button
             type="button"
+            onClick={() => setIsAiPanelOpen((v) => !v)}
+            className={`px-3 py-1.5 rounded-xl text-xs font-extrabold flex items-center gap-1.5 shadow-md transition-all cursor-pointer ${
+              isAiPanelOpen
+                ? 'bg-blue-600 text-white'
+                : 'bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-cyan-500/40'
+            }`}
+            title="Nhờ AI LIKI đọc đề bài hoặc ảnh để dựng hình 3D tự động"
+          >
+            <Sparkles size={14} />
+            <span>AI Vẽ Hình</span>
+          </button>
+          <button
+            type="button"
             onClick={handleExportSnapshot}
             className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-md shadow-cyan-600/30 transition-all cursor-pointer"
             title="Xuất ảnh chụp 3D độ phân giải cao"
@@ -1533,6 +1692,102 @@ export const Three3DSceneView: React.FC<Three3DSceneViewProps> = ({ onExportSnap
             <span>{snapshotSuccess ? 'Đã lưu!' : 'Chụp ảnh'}</span>
           </button>
         </div>
+
+        {/* AI LIKI 3D Popover Panel */}
+        {isAiPanelOpen && (
+          <div
+            className="absolute top-16 right-4 z-20 w-80 bg-slate-900 border border-cyan-500/50 rounded-2xl p-3.5 shadow-2xl space-y-2.5 text-xs"
+            onPointerDown={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between text-cyan-300 font-extrabold">
+              <span className="inline-flex items-center gap-1.5">
+                <Sparkles size={14} />
+                <span>AI LIKI Dựng Khối 3D</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setIsAiPanelOpen(false)}
+                className="text-slate-400 hover:text-white p-0.5 rounded cursor-pointer"
+              >
+                <X size={14} />
+              </button>
+            </div>
+            <textarea
+              rows={3}
+              value={aiPrompt}
+              onChange={(e) => {
+                setAiPrompt(e.target.value);
+                if (aiError) setAiError(null);
+              }}
+              placeholder="VD: Cho hình chóp S.ABCD đáy hình thang vuông, SA ⊥ đáy, SA = 2a, AB = 2a, AD = a..."
+              className="w-full p-2 rounded-xl bg-slate-800 border border-slate-700 text-white text-[11px] placeholder:text-slate-500 focus:outline-none focus:border-cyan-400 resize-none"
+            />
+            {aiImageUrl && (
+              <div className="flex items-center gap-2 bg-slate-800 border border-slate-700 rounded-xl p-1.5">
+                <img src={aiImageUrl} alt="Ảnh đề 3D" className="h-10 w-12 object-cover rounded-lg" />
+                <span className="text-[10.5px] text-slate-300 flex-1">Đã chọn ảnh đề bài</span>
+                <button
+                  type="button"
+                  onClick={() => setAiImageUrl('')}
+                  className="text-rose-400 hover:text-rose-300 p-1 cursor-pointer"
+                >
+                  <X size={12} />
+                </button>
+              </div>
+            )}
+            <div className="flex items-center gap-1.5">
+              <input
+                ref={aiImageInputRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) {
+                    const reader = new FileReader();
+                    reader.onload = () => setAiImageUrl(String(reader.result || ''));
+                    reader.readAsDataURL(f);
+                    e.target.value = '';
+                  }
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => aiImageInputRef.current?.click()}
+                className="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+              >
+                <ImageIcon size={13} className="text-cyan-400" />
+                <span>Ảnh đề</span>
+              </button>
+              <button
+                type="button"
+                disabled={isAiLoading}
+                onClick={() => void handleRunAiDraw3DWebGL()}
+                className="flex-1 py-1.5 px-3 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-white font-extrabold text-[11px] flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                {isAiLoading ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
+                <span>{isAiLoading ? 'Đang dựng...' : 'Dựng Hình 3D'}</span>
+              </button>
+            </div>
+            {aiError && <p className="text-[10.5px] text-rose-400 font-semibold">{aiError}</p>}
+          </div>
+        )}
+
+        {aiSummary && !isAiPanelOpen && (
+          <div
+            className="absolute top-16 right-4 z-10 max-w-xs bg-slate-900/95 border border-emerald-500/40 rounded-2xl px-3 py-2 text-[11px] text-emerald-200 shadow-lg flex items-start justify-between gap-2"
+            onPointerDown={(e) => e.stopPropagation()}
+          >
+            <span>{aiSummary}</span>
+            <button
+              type="button"
+              onClick={() => setAiSummary(null)}
+              className="text-emerald-400 hover:text-white shrink-0 cursor-pointer"
+            >
+              <X size={12} />
+            </button>
+          </div>
+        )}
 
         {/* Collapsible Floating Control Dock (solid rgba surfaces, no backdrop-blur) */}
         <div className="absolute bottom-4 left-4 z-10 max-w-sm w-full bg-slate-900/95 border border-slate-700/80 rounded-2xl p-3.5 shadow-2xl transition-all">
