@@ -1167,7 +1167,7 @@ export const GeometryCanvasView: React.FC<GeometryCanvasViewProps> = ({
                     }}
                     className={`py-1.5 px-2 rounded-xl font-bold text-[11px] flex flex-col items-center gap-1 transition-all ${
                       tool3D === 'segment'
-                        ? 'bg-purple-600 text-white shadow-xs'
+                        ? 'bg-teal-600 text-white shadow-xs'
                         : 'bg-white text-slate-700 hover:bg-slate-50'
                     }`}
                     title="Nối đoạn thẳng bằng tay giữa 2 điểm bất kỳ"
@@ -1376,7 +1376,7 @@ export const GeometryCanvasView: React.FC<GeometryCanvasViewProps> = ({
                       <button
                         type="button"
                         onClick={handleQuickCreateSegment3D}
-                        className="w-full py-1.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs shadow-2xs flex items-center justify-center gap-1.5 transition-colors"
+                        className="w-full py-1.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-bold text-xs shadow-2xs flex items-center justify-center gap-1.5 transition-colors"
                       >
                         <Ruler size={13} />
                         <span>Vẽ Đoạn Thẳng 3D</span>
@@ -1446,7 +1446,7 @@ export const GeometryCanvasView: React.FC<GeometryCanvasViewProps> = ({
                                 thm === 'amber'
                                   ? 'bg-amber-400'
                                   : thm === 'violet'
-                                  ? 'bg-violet-400'
+                                  ? 'bg-sky-400'
                                   : thm === 'emerald'
                                   ? 'bg-emerald-400'
                                   : 'bg-cyan-400'
@@ -1584,7 +1584,7 @@ export const GeometryCanvasView: React.FC<GeometryCanvasViewProps> = ({
                       {safeCustom3DSegments.map((seg) => (
                         <span
                           key={seg.id}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-purple-100 text-purple-800 text-[10px] font-mono font-bold"
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-teal-100 text-teal-800 text-[10px] font-mono font-bold"
                         >
                           <span>Đoạn [{seg.p1}{seg.p2}] ({seg.style === 'dashed' ? 'đứt' : 'liền'})</span>
                           <button
@@ -1645,7 +1645,7 @@ export const GeometryCanvasView: React.FC<GeometryCanvasViewProps> = ({
                       type="checkbox"
                       checked={show3DMidpointSegments}
                       onChange={(e) => setShow3DMidpointSegments(e.target.checked)}
-                      className="rounded text-purple-600 focus:ring-purple-500"
+                      className="rounded text-teal-600 focus:ring-teal-500"
                     />
                     <span>Vẽ đoạn thẳng nối trung điểm (MN, NP, PM)</span>
                   </label>
@@ -1890,7 +1890,7 @@ export const GeometryCanvasView: React.FC<GeometryCanvasViewProps> = ({
                     }}
                     className={`p-2 rounded-xl border text-left font-bold text-[11px] flex items-center gap-1.5 transition-all ${
                       tool2D === 'altitude'
-                        ? 'bg-purple-600 text-white border-purple-600 shadow-2xs'
+                        ? 'bg-teal-600 text-white border-teal-600 shadow-2xs'
                         : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
                     }`}
                   >

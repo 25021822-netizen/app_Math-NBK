@@ -5,7 +5,7 @@ import {
   type Unsubscribe,
   type User,
 } from 'firebase/auth';
-import { auth } from '../lib/firebase';
+import { auth, resolvedFirebaseProjectId } from '../lib/firebase';
 
 export const DRIVE_SCOPES = ['https://www.googleapis.com/auth/drive.file'] as const;
 export const DEFAULT_DRIVE_FOLDER_NAME = 'Math&NBK - Bài chữa & Tài liệu';
@@ -102,7 +102,10 @@ export async function signInWithGoogleDrive(): Promise<{
       throw new Error('Trình duyệt đang chặn cửa sổ bật lên (pop-up). Vui lòng cho phép pop-up và thử lại.');
     }
     if (code === 'auth/unauthorized-domain') {
-      throw new Error('Tên miền hiện tại chưa được cấp quyền đăng nhập Google trong cấu hình Firebase.');
+      const host = typeof window !== 'undefined' ? window.location.hostname : '';
+      throw new Error(
+        `Tên miền "${host}" chưa được cấp phép trong Firebase Auth Authorized Domains (Project: ${resolvedFirebaseProjectId || 'Firebase'}). Vui lòng thêm tên miền này trong Firebase Console → Authentication → Settings → Authorized domains.`
+      );
     }
     throw new Error(error?.message || 'Không thể kết nối tài khoản Google Drive.');
   } finally {

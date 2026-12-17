@@ -499,16 +499,18 @@ function legacyParseExamFromLatexOrText(rawInput: string, grade: number = 12, du
   }
 
   let qCounter = 1;
-  let activeSectionPart: 'part_1_mcq' | 'part_2_true_false' | 'part_3_short_answer' = 'part_1_mcq';
+  let activeSectionPart: 'part_1_mcq' | 'part_2_true_false' | 'part_3_short_answer' | 'part_4_essay' = 'part_1_mcq';
 
   for (const block of rawBlocks) {
     const lowerBlock = block.toLowerCase();
 
     // Cập nhật section nếu phát hiện tiêu đề phần
-    if (lowerBlock.includes('phần ii') || lowerBlock.includes('phần 2') || lowerBlock.includes('đúng sai') || lowerBlock.includes('trắc nghiệm đúng/sai')) {
-      activeSectionPart = 'part_2_true_false';
+    if (lowerBlock.includes('phần iv') || lowerBlock.includes('phần 4') || lowerBlock.includes('tự luận')) {
+      activeSectionPart = 'part_4_essay';
     } else if (lowerBlock.includes('phần iii') || lowerBlock.includes('phần 3') || lowerBlock.includes('trả lời ngắn') || lowerBlock.includes('điền đáp số')) {
       activeSectionPart = 'part_3_short_answer';
+    } else if (lowerBlock.includes('phần ii') || lowerBlock.includes('phần 2') || lowerBlock.includes('đúng sai') || lowerBlock.includes('trắc nghiệm đúng/sai')) {
+      activeSectionPart = 'part_2_true_false';
     } else if (lowerBlock.includes('phần i') || lowerBlock.includes('phần 1') || lowerBlock.includes('nhiều phương án')) {
       activeSectionPart = 'part_1_mcq';
     }
@@ -540,7 +542,7 @@ function legacyParseExamFromLatexOrText(rawInput: string, grade: number = 12, du
       determinedPart = 'part_2_true_false';
     } else if (hasChoice || (hasMcqABCD && !hasSubABCD)) {
       determinedPart = 'part_1_mcq';
-    } else if (hasShortAns && !hasChoice && !hasSubABCD) {
+    } else if (hasShortAns && !hasChoice && !hasSubABCD && activeSectionPart !== 'part_4_essay') {
       determinedPart = 'part_3_short_answer';
     }
 
@@ -807,6 +809,25 @@ function legacyParseExamFromLatexOrText(rawInput: string, grade: number = 12, du
           correctAnswer: ans,
           explanation: explanationText,
           points: 0.5,
+        });
+        continue;
+      }
+    }
+
+    // ==========================================
+    // 4. XỬ LÝ PHẦN 4: CÂU HỎI TỰ LUẬN
+    // ==========================================
+    if (determinedPart === 'part_4_essay') {
+      const essayPrompt = questionBody.replace(/^(?:Câu|CÂU|Bài)\s*\d+[:\.]?\s*/i, '').replace(/\\end\{ex\}/g, '').trim();
+      if (essayPrompt.length > 8) {
+        questions.push({
+          id: `q_p4_${Date.now()}_${qCounter}`,
+          part: 'part_4_essay',
+          questionNumber: qCounter++,
+          prompt: essayPrompt,
+          sampleAnswer: explanationText,
+          explanation: explanationText,
+          points: 2.0,
         });
         continue;
       }
@@ -1084,11 +1105,12 @@ HƯỚNG DẪN QUAN TRỌNG ĐỂ KHÔNG QUÉT SAI CÂU HỎI VÀ LỖI PHÔNG C
 1. ĐỌC THEO CỘT VĂN BẢN (TRÁNH TRỘN CÂU):
    - Đề thi Toán THPT thường in 2 CỘT trên mỗi trang. Bạn PHẢI đọc hết cột bên trái từ trên xuống dưới, sau đó mới đọc cột bên phải từ trên xuống dưới.
    - Tuyệt đối KHÔNG đọc ngang hàng làm trộn lẫn câu hỏi hoặc phương án giữa cột trái và cột phải.
-2. CẤU TRÚC 3 PHẦN CHUẨN BGD 2025:
+2. CẤU TRÚC ĐỀ THI CHUẨN BGD (HỖ TRỢ ĐẾN 4 PHẦN):
    - PHẦN I ("part_1_mcq"): Trắc nghiệm 4 lựa chọn (A, B, C, D). Mỗi câu có mảng options gồm 4 phần tử với key: 'A', 'B', 'C', 'D' và text; correctAnswer là 'A', 'B', 'C' hoặc 'D'; points: 0.25.
    - PHẦN II ("part_2_true_false"): Trắc nghiệm Đúng/Sai. Mỗi câu có đúng 4 ý độc lập a, b, c, d. Trường "items" là mảng đúng 4 phần tử: subKey ('a', 'b', 'c', 'd'), text, và isCorrect: boolean (true = Đúng, false = Sai); points: 1.0.
      Lưu ý: Trong đề bài, Phần II thường được đánh số lại là Câu 1, Câu 2... Bạn PHẢI phân loại vào "part_2_true_false".
    - PHẦN III ("part_3_short_answer"): Trắc nghiệm trả lời ngắn (điền kết quả). KHÔNG có phương án A, B, C, D. Trường "correctAnswer" là số hoặc phân số rút gọn (ví dụ: "12", "-2.5", "3/4"); points: 0.5.
+   - PHẦN IV ("part_4_essay", nếu đề có phần Tự luận): Câu hỏi tự luận trình bày lời giải chi tiết (chứng minh, giải phương trình, bài toán tổng hợp...). Dùng khi đề có mục "PHẦN IV" / "TỰ LUẬN" hoặc câu hỏi tự luận mở không phải điền số ngắn; trường "sampleAnswer" (hướng dẫn chấm/lời giải mẫu ngắn gọn) và "explanation"; points: 2.0.
 3. BẢNG ĐÁP ÁN Ở CUỐI ĐỀ THI:
    - Nếu trong tài liệu có BẢNG ĐÁP ÁN hoặc LỜI GIẢI / HƯỚNG DẪN CHẤM ở cuối đề hoặc trang cuối, bạn BẮT BUỘC phải đối chiếu bảng đáp án này để gán chính xác correctAnswer cho Phần I, isCorrect cho từng ý a, b, c, d của Phần II, và đáp số cho Phần III.
    - Nếu không có bảng đáp án, bạn hãy giải toán chính xác để xác định đáp án đúng.
@@ -1260,6 +1282,11 @@ Trả về DUY NHẤT chuỗi JSON hợp lệ, không có văn bản giải thí
               ...(matched?.imageUrl ? { imageUrl: matched.imageUrl } : {}),
             };
           });
+        } else if (q.part === 'part_4_essay') {
+          q.part = 'part_4_essay';
+          q.points = q.points || 2.0;
+          q.prompt = cleanQuestionStemPrefix(String(q.prompt || '')) || `Trình bày lời giải chi tiết cho bài toán sau:`;
+          q.sampleAnswer = String(q.sampleAnswer || q.explanation || '').trim();
         } else {
           q.part = 'part_3_short_answer';
           q.points = q.points || 0.5;
@@ -1375,6 +1402,7 @@ QUY TẮC ĐỊNH VỊ BOUNDING BOX [ymin, xmin, ymax, xmax] (số nguyên 0..10
      * Nếu có các nhãn chữ IN HOA A., B., C., D. (hoặc A) B) C) D) hoặc (A)(B)(C)(D)) -> optionStyle = "abcd_uppercase", part = "part_1_mcq".
      * Nếu có các mệnh đề con chữ THƯỜNG a), b), c), d) (hoặc a. b. c. d. hoặc bảng chọn Đúng - Sai) hoặc thuộc PHẦN II -> optionStyle = "abcd_lowercase_tf", part = "part_2_true_false". (Lưu ý: Phần II thường đánh số lại từ "Câu 1.", phải phân loại là "part_2_true_false", tuyệt đối không nhầm sang "part_1_mcq").
      * Nếu KHÔNG có phương án A-D và KHÔNG có ý a-d (chỉ có đề bài yêu cầu tính kết quả/điền số/làm tròn hoặc thuộc PHẦN III) -> optionStyle = "short_answer_no_options", part = "part_3_short_answer". (Lưu ý: Phần III thường đánh số lại từ "Câu 1.", phải phân loại là "part_3_short_answer").
+      * Nếu thuộc PHẦN IV / TỰ LUẬN hoặc là câu hỏi tự luận mở (chứng minh, giải phương trình, bài toán tổng hợp trình bày lời giải chi tiết, không phải điền số ngắn 4 ký tự) -> optionStyle = "essay_open", part = "part_4_essay".
    - Cập nhật "sectionPartHint" theo phần đang hoạt động ở CUỐI trang.
    - Nếu trong câu có đáp án được tô đỏ, gạch chân, khoanh tròn, bôi đậm hoặc ghi "Chọn B" / "Đáp án: 12": ghi vào "correctAnswer" ("A"/"B"/"C"/"D", "Đ,S,Đ,S" cho Đúng/Sai, hoặc số/phân số cho Trả lời ngắn). Nếu không thấy dấu hiệu đáp án in sẵn, để "".
    - Trong "shortSummary": chép ngắn gọn dòng đầu của câu (gồm chữ "Câu X.") + các ký hiệu phương án nhìn thấy (ví dụ: "Câu 3. Tìm tập xác định... A. B. C. D." hoặc "Câu 1. Cho hàm số... a) b) c) d)" hoặc "Câu 2. Tính tổng... (trả lời ngắn)").
@@ -1449,7 +1477,7 @@ ${
                 layout: { type: Type.STRING, enum: ['single_column', 'two_column', 'mixed'] },
                 sectionPartHint: {
                   type: Type.STRING,
-                  enum: ['part_1_mcq', 'part_2_true_false', 'part_3_short_answer'],
+                  enum: ['part_1_mcq', 'part_2_true_false', 'part_3_short_answer', 'part_4_essay'],
                 },
                 hasTopContinuation: { type: Type.BOOLEAN },
                 continuationBox: boxSchema,
@@ -1482,11 +1510,11 @@ ${
                       isValidQuestion: { type: Type.BOOLEAN },
                       optionStyle: {
                         type: Type.STRING,
-                        enum: ['abcd_uppercase', 'abcd_lowercase_tf', 'short_answer_no_options'],
+                        enum: ['abcd_uppercase', 'abcd_lowercase_tf', 'short_answer_no_options', 'essay_open'],
                       },
                       part: {
                         type: Type.STRING,
-                        enum: ['part_1_mcq', 'part_2_true_false', 'part_3_short_answer'],
+                        enum: ['part_1_mcq', 'part_2_true_false', 'part_3_short_answer', 'part_4_essay'],
                       },
                       ymin: { type: Type.INTEGER },
                       xmin: { type: Type.INTEGER },
@@ -1549,7 +1577,9 @@ ${
         layout:
           parsed.layout === 'two_column' || parsed.layout === 'mixed' ? parsed.layout : 'single_column',
         sectionPartHint:
-          parsed.sectionPartHint === 'part_2_true_false' || parsed.sectionPartHint === 'part_3_short_answer'
+          parsed.sectionPartHint === 'part_2_true_false' ||
+          parsed.sectionPartHint === 'part_3_short_answer' ||
+          parsed.sectionPartHint === 'part_4_essay'
             ? parsed.sectionPartHint
             : 'part_1_mcq',
         hasTopContinuation: Boolean(parsed.hasTopContinuation),
@@ -2864,35 +2894,68 @@ function computeDatabaseHealth() {
 let serverDb: ServerDatabase = loadDatabase();
 
 let serverFirestoreDb: ReturnType<typeof getFirestore> | null = null;
+function getRuntimeFirebaseEnvOverrides(): Record<string, string> {
+  const pairs: Array<[string, string | undefined]> = [
+    ['apiKey', process.env.FIREBASE_API_KEY || process.env.VITE_FIREBASE_API_KEY],
+    ['authDomain', process.env.FIREBASE_AUTH_DOMAIN || process.env.VITE_FIREBASE_AUTH_DOMAIN],
+    ['projectId', process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID],
+    ['storageBucket', process.env.FIREBASE_STORAGE_BUCKET || process.env.VITE_FIREBASE_STORAGE_BUCKET],
+    [
+      'messagingSenderId',
+      process.env.FIREBASE_MESSAGING_SENDER_ID || process.env.VITE_FIREBASE_MESSAGING_SENDER_ID,
+    ],
+    ['appId', process.env.FIREBASE_APP_ID || process.env.VITE_FIREBASE_APP_ID],
+    ['firestoreDatabaseId', process.env.FIREBASE_DATABASE_ID || process.env.VITE_FIREBASE_DATABASE_ID],
+  ];
+  const out: Record<string, string> = {};
+  for (const [key, rawVal] of pairs) {
+    if (typeof rawVal === 'string' && rawVal.trim()) {
+      out[key] = rawVal.trim();
+    }
+  }
+  return out;
+}
+
 function resolveFirebaseAppletConfig(): any | null {
+  let baseCfg: any | null = null;
   try {
     const loaded = requireFromHere('./firebase-applet-config.json');
-    if (loaded && typeof loaded === 'object') return loaded;
+    if (loaded && typeof loaded === 'object') baseCfg = loaded;
   } catch {}
-  try {
-    const loadedParent = requireFromHere('../firebase-applet-config.json');
-    if (loadedParent && typeof loadedParent === 'object') return loadedParent;
-  } catch {}
-  const currentDir = (() => {
+  if (!baseCfg) {
     try {
-      return path.dirname(fileURLToPath(import.meta.url));
-    } catch {
-      return process.cwd();
-    }
-  })();
-  const candidates = [
-    path.resolve(process.cwd(), 'firebase-applet-config.json'),
-    path.resolve(currentDir, 'firebase-applet-config.json'),
-    path.resolve(currentDir, '..', 'firebase-applet-config.json'),
-  ];
-  for (const cfgPath of candidates) {
-    try {
-      if (fs.existsSync(cfgPath)) {
-        return JSON.parse(fs.readFileSync(cfgPath, 'utf-8'));
-      }
+      const loadedParent = requireFromHere('../firebase-applet-config.json');
+      if (loadedParent && typeof loadedParent === 'object') baseCfg = loadedParent;
     } catch {}
   }
-  return null;
+  if (!baseCfg) {
+    const currentDir = (() => {
+      try {
+        return path.dirname(fileURLToPath(import.meta.url));
+      } catch {
+        return process.cwd();
+      }
+    })();
+    const candidates = [
+      path.resolve(process.cwd(), 'firebase-applet-config.json'),
+      path.resolve(currentDir, 'firebase-applet-config.json'),
+      path.resolve(currentDir, '..', 'firebase-applet-config.json'),
+    ];
+    for (const cfgPath of candidates) {
+      try {
+        if (fs.existsSync(cfgPath)) {
+          baseCfg = JSON.parse(fs.readFileSync(cfgPath, 'utf-8'));
+          break;
+        }
+      } catch {}
+    }
+  }
+  const overrides = getRuntimeFirebaseEnvOverrides();
+  if (!baseCfg && Object.keys(overrides).length === 0) return null;
+  return {
+    ...(baseCfg || {}),
+    ...overrides,
+  };
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number, fallbackValue: T): Promise<T> {
@@ -2910,21 +2973,14 @@ function withTimeout<T>(promise: Promise<T>, ms: number, fallbackValue: T): Prom
 function getServerFirestore() {
   if (serverFirestoreDb) return serverFirestoreDb;
   try {
-    const rawCfg = resolveFirebaseAppletConfig();
-    if (!rawCfg) return null;
-    const runtimeKey = (
-      process.env.FIREBASE_API_KEY ||
-      process.env.VITE_FIREBASE_API_KEY ||
-      rawCfg.apiKey ||
-      ''
-    ).trim();
-    const resolvedCfg = runtimeKey ? { ...rawCfg, apiKey: runtimeKey } : rawCfg;
+    const resolvedCfg = resolveFirebaseAppletConfig();
+    if (!resolvedCfg) return null;
     const existingApps = getApps();
     const serverApp =
       existingApps.find((a) => a.name === 'server-auth-sync') ||
       initializeApp(resolvedCfg, 'server-auth-sync');
-    serverFirestoreDb = rawCfg.firestoreDatabaseId
-      ? getFirestore(serverApp, rawCfg.firestoreDatabaseId)
+    serverFirestoreDb = resolvedCfg.firestoreDatabaseId
+      ? getFirestore(serverApp, resolvedCfg.firestoreDatabaseId)
       : getFirestore(serverApp);
     return serverFirestoreDb;
   } catch (err) {
@@ -6237,12 +6293,15 @@ app.get('/api/files/:filename', (req, res) => {
   }
 });
 
-// 15. Cung cấp runtime Firebase Web API Key từ Secrets (không cần hardcode trong bundle)
+// 15. Cung cấp runtime Firebase config overrides từ Secrets / Vercel Env (không cần hardcode trong bundle)
 app.get('/api/firebase-env.js', (_req, res) => {
-  const runtimeKey = (process.env.FIREBASE_API_KEY || process.env.VITE_FIREBASE_API_KEY || '').trim();
+  const overrides = getRuntimeFirebaseEnvOverrides();
+  const runtimeKey = overrides.apiKey || '';
   res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
   res.setHeader('Cache-Control', 'no-store');
-  res.send(`window.__RUNTIME_FIREBASE_API_KEY__ = ${JSON.stringify(runtimeKey)};`);
+  res.send(
+    `window.__RUNTIME_FIREBASE_API_KEY__ = ${JSON.stringify(runtimeKey)};\nwindow.__RUNTIME_FIREBASE_CONFIG__ = ${JSON.stringify(overrides)};`
+  );
 });
 
 app.get('/api/firebase-secret-status', (_req, res) => {

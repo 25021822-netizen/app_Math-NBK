@@ -37,12 +37,14 @@ const PART_ORDER: Record<Question['part'], number> = {
   part_1_mcq: 0,
   part_2_true_false: 1,
   part_3_short_answer: 2,
+  part_4_essay: 3,
 };
 
 const PART_BADGE_LABEL: Record<Question['part'], string> = {
   part_1_mcq: 'Phần I · Trắc nghiệm',
   part_2_true_false: 'Phần II · Đúng / Sai',
   part_3_short_answer: 'Phần III · Trả lời ngắn',
+  part_4_essay: 'Phần IV · Tự luận',
 };
 
 async function resolveImageSrc(url?: string): Promise<string | null> {
@@ -257,7 +259,7 @@ async function createCleanQuestionIframe(contentWidth: number): Promise<{
     }
     .q-tf-key {
       font-weight: 800;
-      color: #7c3aed;
+      color: #0d9488;
       flex-shrink: 0;
     }
     .katex {

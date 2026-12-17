@@ -5,6 +5,7 @@ import {
   QuestionPart1MCQ,
   QuestionPart2TrueFalse,
   QuestionPart3ShortAnswer,
+  QuestionPart4Essay,
 } from '../../types/math';
 import { MathView } from '../MathView';
 import { LatexLivePreview, LatexSymbolToolbar } from './LatexFieldTools';
@@ -36,6 +37,7 @@ export const AiParsedQuestionCard: React.FC<AiParsedQuestionCardProps> = ({
 }) => {
   const promptRef = useRef<HTMLTextAreaElement>(null);
   const latexRef = useRef<HTMLInputElement>(null);
+  const sampleAnswerRef = useRef<HTMLTextAreaElement>(null);
   const explanationRef = useRef<HTMLTextAreaElement>(null);
 
   const handlePartChange = (nextPart: ExamPartType) => {
@@ -78,6 +80,8 @@ export const AiParsedQuestionCard: React.FC<AiParsedQuestionCardProps> = ({
               ? 'Phần I: 4 Lựa chọn'
               : question.part === 'part_2_true_false'
               ? 'Phần II: Đúng / Sai'
+              : question.part === 'part_4_essay'
+              ? 'Phần IV: Tự luận'
               : 'Phần III: Trả lời ngắn'}
           </span>
           <span className="text-[11px] font-bold text-blue-600 tabular-nums">
@@ -118,21 +122,22 @@ export const AiParsedQuestionCard: React.FC<AiParsedQuestionCardProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 text-xs pt-2">
             <div className="sm:col-span-8 space-y-1">
               <label className="font-bold text-slate-700 block">Loại câu hỏi</label>
-              <div className="grid grid-cols-3 gap-1.5">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
                 {(
                   [
-                    { id: 'part_1_mcq', label: 'Phần I · 4 chọn 1' },
-                    { id: 'part_2_true_false', label: 'Phần II · Đúng/Sai' },
-                    { id: 'part_3_short_answer', label: 'Phần III · Trả lời ngắn' },
+                    { id: 'part_1_mcq', label: 'P1 · 4 chọn 1' },
+                    { id: 'part_2_true_false', label: 'P2 · Đúng/Sai' },
+                    { id: 'part_3_short_answer', label: 'P3 · Trả lời ngắn' },
+                    { id: 'part_4_essay', label: 'P4 · Tự luận' },
                   ] as const
                 ).map((opt) => (
                   <button
                     key={opt.id}
                     type="button"
                     onClick={() => handlePartChange(opt.id)}
-                    className={`py-1.5 px-2 rounded-xl border text-[11px] font-bold transition-colors cursor-pointer ${
+                    className={`py-1.5 px-2 rounded-xl border text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
                       question.part === opt.id
-                        ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs'
+                        ? 'bg-blue-600 text-white border-blue-600 shadow-2xs'
                         : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
                     }`}
                   >
@@ -374,7 +379,7 @@ export const AiParsedQuestionCard: React.FC<AiParsedQuestionCardProps> = ({
                     })
                   }
                   placeholder="Nhập đáp số..."
-                  className="w-48 h-9 px-3 rounded-xl border border-slate-300 font-mono font-bold text-sm text-blue-800 bg-white focus:border-indigo-600 focus:outline-none"
+                  className="w-48 h-9 px-3 rounded-xl border border-slate-300 font-mono font-bold text-sm text-blue-800 bg-white focus:border-blue-600 focus:outline-none"
                 />
                 {shortAnswerTrimmed.length > 4 && (
                   <span className="text-[11px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-lg">
@@ -382,6 +387,41 @@ export const AiParsedQuestionCard: React.FC<AiParsedQuestionCardProps> = ({
                   </span>
                 )}
               </div>
+            </div>
+          )}
+
+          {question.part === 'part_4_essay' && (
+            <div className="space-y-1.5 text-xs">
+              <label className="font-bold text-slate-700 block">
+                Hướng dẫn chấm / Đáp án mẫu tự luận (học sinh xem sau khi nộp, giáo viên chấm tay trong Sổ điểm)
+              </label>
+              <LatexSymbolToolbar
+                targetRef={sampleAnswerRef}
+                value={question.sampleAnswer || ''}
+                onChange={(nextVal) =>
+                  onChangeQuestion({
+                    ...(question as QuestionPart4Essay),
+                    sampleAnswer: nextVal,
+                  })
+                }
+                mode="inline"
+              />
+              <textarea
+                ref={sampleAnswerRef}
+                rows={3}
+                value={question.sampleAnswer || ''}
+                onChange={(e) =>
+                  onChangeQuestion({
+                    ...(question as QuestionPart4Essay),
+                    sampleAnswer: e.target.value,
+                  })
+                }
+                placeholder="Nhập barem chấm điểm hoặc dàn ý lời giải mẫu (hỗ trợ $...$)..."
+                className="w-full p-3 rounded-xl border border-slate-300 font-mono text-xs text-slate-900 bg-white focus:border-blue-600 focus:outline-none leading-relaxed"
+              />
+              {question.sampleAnswer && (
+                <LatexLivePreview value={question.sampleAnswer} label="Xem trước đáp án mẫu" />
+              )}
             </div>
           )}
 
@@ -565,6 +605,32 @@ export const AiParsedQuestionCard: React.FC<AiParsedQuestionCardProps> = ({
                   className="font-bold text-xs bg-amber-100 hover:bg-amber-200 text-amber-800 px-3 py-1 rounded-lg border border-amber-300 cursor-pointer transition-colors"
                 >
                   Chưa nhận diện — Bấm để nhập đáp số
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* PHẦN 4: TỰ LUẬN */}
+          {question.part === 'part_4_essay' && (
+            <div className="p-3 rounded-xl bg-emerald-50/70 border border-emerald-200 text-xs space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-emerald-900 font-bold">Câu hỏi tự luận (Giáo viên chấm điểm thủ công)</span>
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-white border border-emerald-200 text-emerald-700">
+                  +{question.points}đ
+                </span>
+              </div>
+              {question.sampleAnswer ? (
+                <div className="text-slate-800 bg-white/85 rounded-lg p-2 border border-emerald-200/70">
+                  <strong className="text-emerald-800">Đáp án mẫu / Barem: </strong>
+                  <MathView math={question.sampleAnswer} block={false} />
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => onToggleEdit(question.id)}
+                  className="font-semibold text-[11px] bg-white hover:bg-emerald-50 text-emerald-800 px-2.5 py-1 rounded-lg border border-emerald-300 cursor-pointer transition-colors"
+                >
+                  + Thêm hướng dẫn chấm / đáp án mẫu
                 </button>
               )}
             </div>

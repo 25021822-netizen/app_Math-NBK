@@ -1,4 +1,4 @@
-import type { Exam, StudentExamSubmission } from '../types/math';
+import type { EssayQuestionGrade, Exam, StudentExamSubmission } from '../types/math';
 
 /**
  * Bộ công cụ chấm điểm tự động & Chuẩn hóa đáp án Toán THPT
@@ -185,24 +185,36 @@ export interface GradedExamResult {
   part2Max: number;
   part3Score: number;
   part3Max: number;
+  part4Score: number;
+  part4Max: number;
+  hasEssayQuestions: boolean;
+  ungradedEssayCount: number;
   details: Record<string, any>;
 }
 
 /**
- * Chấm điểm toàn bộ bài làm của học sinh dựa trên cấu hình câu hỏi & đáp án hiện tại của đề thi
+ * Chấm điểm toàn bộ bài làm của học sinh dựa trên cấu hình câu hỏi & đáp án hiện tại của đề thi.
+ * Câu tự luận (part_4_essay) giữ nguyên điểm giáo viên đã chấm tay trong essayGrades.
  */
 export function gradeExamSubmissionAnswers(
   exam: Exam,
-  answers: Record<string, any> | undefined | null
+  answers: Record<string, any> | undefined | null,
+  essayGrades?: Record<string, EssayQuestionGrade> | null
 ): GradedExamResult {
   const safeAnswers = answers || {};
+  const safeEssayGrades = essayGrades || {};
   let part1Score = 0;
   let part2Score = 0;
   let part3Score = 0;
+  let part4Score = 0;
 
   let part1Max = 0;
   let part2Max = 0;
   let part3Max = 0;
+  let part4Max = 0;
+
+  let hasEssayQuestions = false;
+  let ungradedEssayCount = 0;
 
   const details: Record<string, any> = {};
 
@@ -245,11 +257,40 @@ export function gradeExamSubmissionAnswers(
       const earned = isCorrect ? qPoints : 0;
       part3Score += earned;
       details[q.id] = { isCorrect, earned, maxPoints: qPoints, studentAns: rawAns, correctAnswer: q.correctAnswer };
+    } else if (q.part === 'part_4_essay') {
+      hasEssayQuestions = true;
+      const qPoints = typeof q.points === 'number' && !Number.isNaN(q.points) ? q.points : 2.0;
+      part4Max += qPoints;
+      const rawText = safeAnswers[q.id] !== undefined && safeAnswers[q.id] !== null ? String(safeAnswers[q.id]) : '';
+      const rawImg =
+        typeof safeAnswers[`${q.id}_essay_img`] === 'string'
+          ? String(safeAnswers[`${q.id}_essay_img`])
+          : '';
+      const gradeEntry = safeEssayGrades[q.id];
+      const isGraded = Boolean(gradeEntry && typeof gradeEntry.score === 'number' && !Number.isNaN(gradeEntry.score));
+      if (!isGraded) {
+        ungradedEssayCount += 1;
+      }
+      const clampedEarned = isGraded
+        ? Number(Math.max(0, Math.min(qPoints, gradeEntry.score)).toFixed(2))
+        : 0;
+      part4Score += clampedEarned;
+      details[q.id] = {
+        isEssay: true,
+        isGraded,
+        isCorrect: isGraded && clampedEarned >= qPoints - 1e-6,
+        earned: clampedEarned,
+        maxPoints: qPoints,
+        studentAns: rawText,
+        studentImageUrl: rawImg,
+        sampleAnswer: q.sampleAnswer || '',
+        feedback: gradeEntry?.feedback || '',
+      };
     }
   });
 
-  const totalScore = Number((part1Score + part2Score + part3Score).toFixed(2));
-  const examTotalPoints = Number((part1Max + part2Max + part3Max).toFixed(2)) || exam.totalPoints || 10;
+  const totalScore = Number((part1Score + part2Score + part3Score + part4Score).toFixed(2));
+  const examTotalPoints = Number((part1Max + part2Max + part3Max + part4Max).toFixed(2)) || exam.totalPoints || 10;
 
   return {
     totalScore,
@@ -260,12 +301,17 @@ export function gradeExamSubmissionAnswers(
     part2Max: Number(part2Max.toFixed(2)),
     part3Score: Number(part3Score.toFixed(2)),
     part3Max: Number(part3Max.toFixed(2)),
+    part4Score: Number(part4Score.toFixed(2)),
+    part4Max: Number(part4Max.toFixed(2)),
+    hasEssayQuestions,
+    ungradedEssayCount,
     details,
   };
 }
 
 /**
- * Chấm lại điểm cho 1 bài làm đã nộp khi giáo viên cập nhật đáp án hoặc thang điểm của đề thi
+ * Chấm lại điểm cho 1 bài làm đã nộp khi giáo viên cập nhật đáp án hoặc thang điểm của đề thi.
+ * Luôn giữ nguyên điểm tự luận giáo viên đã chấm tay (submission.essayGrades).
  */
 export function regradeSubmissionForExam(
   submission: StudentExamSubmission,
@@ -275,19 +321,21 @@ export function regradeSubmissionForExam(
     return { updated: submission, changed: false };
   }
 
-  const graded = gradeExamSubmissionAnswers(exam, submission.answers);
+  const graded = gradeExamSubmissionAnswers(exam, submission.answers, submission.essayGrades);
   const nextTitle = exam.title || submission.examTitle;
 
   const prevScore = Number((submission.score ?? 0).toFixed(2));
   const prevPart1 = Number((submission.partScores?.part1 ?? 0).toFixed(2));
   const prevPart2 = Number((submission.partScores?.part2 ?? 0).toFixed(2));
   const prevPart3 = Number((submission.partScores?.part3 ?? 0).toFixed(2));
+  const prevPart4 = Number((submission.partScores?.part4 ?? 0).toFixed(2));
 
   const changed =
     prevScore !== graded.totalScore ||
     prevPart1 !== graded.part1Score ||
     prevPart2 !== graded.part2Score ||
     prevPart3 !== graded.part3Score ||
+    prevPart4 !== graded.part4Score ||
     submission.examTitle !== nextTitle;
 
   if (!changed) {
@@ -305,6 +353,7 @@ export function regradeSubmissionForExam(
         part1: graded.part1Score,
         part2: graded.part2Score,
         part3: graded.part3Score,
+        part4: graded.part4Score,
       },
     },
   };
@@ -318,6 +367,7 @@ export interface ExamScaleInfo {
   part1Max: number;
   part2Max: number;
   part3Max: number;
+  part4Max: number;
 }
 
 export type ScoreRankKey = 'excellent' | 'good' | 'average' | 'below';
@@ -362,6 +412,7 @@ export function getExamScaleInfo(exam?: Exam | null, fallbackScore?: number): Ex
       part1Max: Number((fallbackTotal * 0.3).toFixed(2)),
       part2Max: Number((fallbackTotal * 0.4).toFixed(2)),
       part3Max: Number((fallbackTotal * 0.3).toFixed(2)),
+      part4Max: 0,
     };
   }
 
@@ -370,6 +421,7 @@ export function getExamScaleInfo(exam?: Exam | null, fallbackScore?: number): Ex
     let part1Max = 0;
     let part2Max = 0;
     let part3Max = 0;
+    let part4Max = 0;
     questions.forEach((q) => {
       if (q.part === 'part_1_mcq') {
         part1Max += q.points || 0.25;
@@ -377,9 +429,11 @@ export function getExamScaleInfo(exam?: Exam | null, fallbackScore?: number): Ex
         part2Max += q.points || 1.0;
       } else if (q.part === 'part_3_short_answer') {
         part3Max += q.points || 0.5;
+      } else if (q.part === 'part_4_essay') {
+        part4Max += q.points || 2.0;
       }
     });
-    const sumFromQuestions = Number((part1Max + part2Max + part3Max).toFixed(2));
+    const sumFromQuestions = Number((part1Max + part2Max + part3Max + part4Max).toFixed(2));
     const totalPoints =
       sumFromQuestions > 0
         ? sumFromQuestions
@@ -391,6 +445,7 @@ export function getExamScaleInfo(exam?: Exam | null, fallbackScore?: number): Ex
       part1Max: Number(part1Max.toFixed(2)),
       part2Max: Number(part2Max.toFixed(2)),
       part3Max: Number(part3Max.toFixed(2)),
+      part4Max: Number(part4Max.toFixed(2)),
     };
   }
 
@@ -400,6 +455,7 @@ export function getExamScaleInfo(exam?: Exam | null, fallbackScore?: number): Ex
     part1Max: Number((fallbackTotal * 0.3).toFixed(2)),
     part2Max: Number((fallbackTotal * 0.4).toFixed(2)),
     part3Max: Number((fallbackTotal * 0.3).toFixed(2)),
+    part4Max: 0,
   };
 }
 
@@ -558,7 +614,7 @@ export interface TrueFalseSubItemStat {
 export interface ExamQuestionStatItem {
   questionId: string;
   questionNumber: number;
-  part: 'part_1_mcq' | 'part_2_true_false' | 'part_3_short_answer' | 'unknown';
+  part: 'part_1_mcq' | 'part_2_true_false' | 'part_3_short_answer' | 'part_4_essay' | 'unknown';
   partLabel: string;
   prompt: string;
   points: number;
@@ -762,6 +818,85 @@ export function computeExamQuestionStats(
           };
         }
 
+        if (q.part === 'part_4_essay') {
+          const qPoints = q.points || 2.0;
+          let gradedFullCount = 0;
+          let partialCount = 0;
+          let zeroCount = 0;
+          let unansweredCount = 0;
+          let pendingGradeCount = 0;
+
+          examSubs.forEach((sub) => {
+            const rawText = sub.answers?.[q.id];
+            const hasText = rawText !== undefined && rawText !== null && String(rawText).trim() !== '';
+            const hasImg = Boolean(sub.answers?.[`${q.id}_essay_img`]);
+            if (!hasText && !hasImg) {
+              unansweredCount += 1;
+              return;
+            }
+            const gradeEntry = sub.essayGrades?.[q.id];
+            if (!gradeEntry || typeof gradeEntry.score !== 'number') {
+              pendingGradeCount += 1;
+              return;
+            }
+            if (gradeEntry.score >= qPoints - 1e-6) {
+              gradedFullCount += 1;
+            } else if (gradeEntry.score > 0) {
+              partialCount += 1;
+            } else {
+              zeroCount += 1;
+            }
+          });
+
+          const optionStats: QuestionOptionStat[] = [
+            {
+              key: 'graded_full',
+              label: 'Đạt tối đa',
+              count: gradedFullCount,
+              percent: totalSubs > 0 ? Number(((gradedFullCount / totalSubs) * 100).toFixed(1)) : 0,
+              isCorrect: true,
+            },
+            {
+              key: 'partial',
+              label: 'Có điểm thành phần',
+              count: partialCount,
+              percent: totalSubs > 0 ? Number(((partialCount / totalSubs) * 100).toFixed(1)) : 0,
+              isCorrect: false,
+            },
+            {
+              key: 'pending',
+              label: 'Chờ GV chấm',
+              count: pendingGradeCount,
+              percent: totalSubs > 0 ? Number(((pendingGradeCount / totalSubs) * 100).toFixed(1)) : 0,
+              isCorrect: false,
+            },
+            {
+              key: 'blank',
+              label: 'Bỏ trống',
+              count: unansweredCount,
+              percent: totalSubs > 0 ? Number(((unansweredCount / totalSubs) * 100).toFixed(1)) : 0,
+              isCorrect: false,
+            },
+          ].filter((row) => row.count > 0);
+
+          return {
+            questionId: q.id,
+            questionNumber: q.questionNumber,
+            part: 'part_4_essay',
+            partLabel: 'P.IV (Tự luận)',
+            prompt: q.prompt,
+            points: qPoints,
+            correctAnswerDisplay: q.sampleAnswer || 'GV chấm thủ công',
+            totalSubmissions: totalSubs,
+            correctCount: gradedFullCount,
+            partialCount,
+            wrongCount: zeroCount,
+            unansweredCount,
+            correctRate: totalSubs > 0 ? Number(((gradedFullCount / totalSubs) * 100).toFixed(1)) : 0,
+            optionStats,
+          };
+        }
+
         // Part 3: Trả lời ngắn
         let correctCount = 0;
         let wrongCount = 0;
@@ -843,6 +978,7 @@ export function computeExamQuestionStats(
       const keySet = new Set<string>();
       examSubs.forEach((sub) => {
         Object.keys(sub.answers || {}).forEach((k) => {
+          if (k.endsWith('_essay_img')) return;
           const tfMatch = k.match(/^(.+)_([abcd])$/);
           keySet.add(tfMatch ? tfMatch[1] : k);
         });

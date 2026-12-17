@@ -42,6 +42,9 @@ import {
   ChevronUp,
   ChevronLeft,
   ChevronRight,
+  ImagePlus,
+  Trash2,
+  PenTool,
 } from 'lucide-react';
 
 interface ExamEngineViewProps {
@@ -110,6 +113,8 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
   const [reviewFullListAfterSubmit, setReviewFullListAfterSubmit] = useState<boolean>(false);
   // Hiệu ứng pháo hoa chúc mừng khi hoàn thành nộp bài thi
   const [showCelebrationConfetti, setShowCelebrationConfetti] = useState<boolean>(false);
+  // Bật/tắt xem trước công thức toán khi nhập tự luận
+  const [essayPreviewIds, setEssayPreviewIds] = useState<Record<string, boolean>>({});
   const handleCelebrationComplete = useCallback(() => {
     setShowCelebrationConfetti(false);
   }, []);
@@ -168,6 +173,47 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
     timeLeftRef.current = timeLeft;
   }, [timeLeft]);
 
+  const compressEssayImageFile = (file: File): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('Không đọc được tệp ảnh.'));
+      reader.onload = () => {
+        const img = new Image();
+        img.onerror = () => reject(new Error('Tệp ảnh không hợp lệ.'));
+        img.onload = () => {
+          const maxWidth = 1280;
+          const scale = img.width > maxWidth ? maxWidth / img.width : 1;
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.round(img.width * scale));
+          canvas.height = Math.max(1, Math.round(img.height * scale));
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            resolve(String(reader.result || ''));
+            return;
+          }
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          resolve(canvas.toDataURL('image/jpeg', 0.78));
+        };
+        img.src = String(reader.result || '');
+      };
+      reader.readAsDataURL(file);
+    });
+
+  const handleAttachEssayImage = async (questionId: string, file: File) => {
+    if (isSubmitted || isMaxAttemptsReached || !isExamTimeActive) return;
+    if (!file.type.startsWith('image/')) return;
+    try {
+      const compressed = await compressEssayImageFile(file);
+      if (compressed) {
+        setAnswers((prev) => ({ ...prev, [`${questionId}_essay_img`]: compressed }));
+      }
+    } catch {
+      // ignore invalid image
+    }
+  };
+
   // Kiểm tra trạng thái đã làm của từng câu hỏi
   const isQuestionAnswered = (q: Question): boolean => {
     if (q.part === 'part_1_mcq') {
@@ -182,6 +228,12 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
     }
     if (q.part === 'part_3_short_answer') {
       return Boolean(answers[q.id] && String(answers[q.id]).trim().length > 0);
+    }
+    if (q.part === 'part_4_essay') {
+      return Boolean(
+        (answers[q.id] && String(answers[q.id]).trim().length > 0) ||
+          answers[`${q.id}_essay_img`]
+      );
     }
     return false;
   };
@@ -216,15 +268,20 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
     });
   };
 
-  // Danh sách câu hỏi sắp xếp chuẩn theo thứ tự Phần I -> Phần II -> Phần III
+  // Danh sách câu hỏi sắp xếp chuẩn theo thứ tự Phần I -> Phần II -> Phần III -> Phần IV
   const orderedQuestions = useMemo(() => {
     const part1 = exam.questions.filter((q) => q.part === 'part_1_mcq');
     const part2 = exam.questions.filter((q) => q.part === 'part_2_true_false');
     const part3 = exam.questions.filter((q) => q.part === 'part_3_short_answer');
+    const part4 = exam.questions.filter((q) => q.part === 'part_4_essay');
     const others = exam.questions.filter(
-      (q) => q.part !== 'part_1_mcq' && q.part !== 'part_2_true_false' && q.part !== 'part_3_short_answer'
+      (q) =>
+        q.part !== 'part_1_mcq' &&
+        q.part !== 'part_2_true_false' &&
+        q.part !== 'part_3_short_answer' &&
+        q.part !== 'part_4_essay'
     );
-    return [...part1, ...part2, ...part3, ...others];
+    return [...part1, ...part2, ...part3, ...part4, ...others];
   }, [exam.questions]);
 
   const isOneByOneMode = exam.questionDisplayMode === 'one_by_one' && !(isSubmitted && reviewFullListAfterSubmit);
@@ -490,7 +547,7 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
     };
   }, [isScreenMonitoringEnabled, isSubmitted, isDisqualified, isExamTimeActive, isMaxAttemptsReached]);
 
-  // 7. Chấm điểm bài thi tự động (CHỈ 3 PHẦN: MCQ, Đúng/Sai, Trả lời ngắn - KHÔNG CÓ TỰ LUẬN)
+  // 7. Chấm điểm bài thi tự động (MCQ, Đúng/Sai, Trả lời ngắn) + lưu bài Tự luận chờ GV chấm tay
   // Tổng điểm bài thi dựa hoàn toàn trên tổng điểm từng câu hỏi của bài
   const handleSubmitExam = (disqualifyReason?: string) => {
     if (isSubmittedRef.current) return;
@@ -511,6 +568,10 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
       part2Max: graded.part2Max,
       part3Score: graded.part3Score,
       part3Max: graded.part3Max,
+      part4Score: graded.part4Score,
+      part4Max: graded.part4Max,
+      hasEssayQuestions: graded.hasEssayQuestions,
+      ungradedEssayCount: graded.ungradedEssayCount,
       details: graded.details,
       disqualifyReason,
     });
@@ -532,6 +593,7 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
           part1: graded.part1Score,
           part2: graded.part2Score,
           part3: graded.part3Score,
+          part4: graded.part4Score,
         },
         answers: latestAnswers,
         infractionCount: latestInfractionCount,
@@ -844,26 +906,43 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
 
           {canViewScore ? (
             <>
-              {/* Part Scores Breakdown (CHỈ 3 PHẦN THI TRẮC NGHIỆM CHUẨN BGD) */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-center">
+              {/* Part Scores Breakdown */}
+              <div
+                className={`grid grid-cols-1 gap-3 text-center ${
+                  scoreReport.hasEssayQuestions || scoreReport.part4Max > 0 ? 'sm:grid-cols-4' : 'sm:grid-cols-3'
+                }`}
+              >
                 <div className="p-3.5 rounded-2xl bg-blue-50 border border-blue-200">
                   <span className="text-xs font-bold text-blue-700 block">Phần I: Trắc Nghiệm 4 Lựa Chọn</span>
-                  <span className="text-xl font-black text-blue-900 font-mono mt-0.5 block">
+                  <span className="text-xl font-black text-blue-900 font-mono mt-0.5 block tabular-nums">
                     {scoreReport.part1Score} / {scoreReport.part1Max} điểm
                   </span>
                 </div>
-                <div className="p-3.5 rounded-2xl bg-purple-50 border border-purple-200">
-                  <span className="text-xs font-bold text-purple-700 block">Phần II: Đúng / Sai 4 Ý</span>
-                  <span className="text-xl font-black text-purple-900 font-mono mt-0.5 block">
+                <div className="p-3.5 rounded-2xl bg-teal-50 border border-teal-200">
+                  <span className="text-xs font-bold text-teal-700 block">Phần II: Đúng / Sai 4 Ý</span>
+                  <span className="text-xl font-black text-teal-900 font-mono mt-0.5 block tabular-nums">
                     {scoreReport.part2Score} / {scoreReport.part2Max} điểm
                   </span>
                 </div>
                 <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200">
                   <span className="text-xs font-bold text-amber-700 block">Phần III: Trả Lời Ngắn</span>
-                  <span className="text-xl font-black text-amber-900 font-mono mt-0.5 block">
+                  <span className="text-xl font-black text-amber-900 font-mono mt-0.5 block tabular-nums">
                     {scoreReport.part3Score} / {scoreReport.part3Max} điểm
                   </span>
                 </div>
+                {(scoreReport.hasEssayQuestions || scoreReport.part4Max > 0) && (
+                  <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200">
+                    <span className="text-xs font-bold text-emerald-700 block">Phần IV: Tự Luận</span>
+                    <span className="text-xl font-black text-emerald-900 font-mono mt-0.5 block tabular-nums">
+                      {scoreReport.part4Score} / {scoreReport.part4Max} điểm
+                    </span>
+                    {scoreReport.ungradedEssayCount > 0 && (
+                      <span className="text-[11px] font-semibold text-emerald-700 block mt-0.5">
+                        Đang chờ GV chấm {scoreReport.ungradedEssayCount} câu
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* Toggle Bật/Tắt Xem Đáp Án & Lời Giải Chi Tiết */}
@@ -999,15 +1078,19 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
 
           const partAccentText =
             q.part === 'part_2_true_false'
-              ? 'text-purple-600'
+              ? 'text-teal-600'
               : q.part === 'part_3_short_answer'
               ? 'text-amber-600'
+              : q.part === 'part_4_essay'
+              ? 'text-emerald-600'
               : 'text-blue-600';
           const highlightBorder =
             q.part === 'part_2_true_false'
-              ? 'border-purple-500 ring-2 ring-purple-300'
+              ? 'border-teal-500 ring-2 ring-teal-300'
               : q.part === 'part_3_short_answer'
               ? 'border-amber-500 ring-2 ring-amber-300'
+              : q.part === 'part_4_essay'
+              ? 'border-emerald-500 ring-2 ring-emerald-300'
               : 'border-blue-500 ring-2 ring-blue-300';
 
           return (
@@ -1050,12 +1133,22 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
                   <span className="text-xs font-mono font-bold text-slate-400">({q.points}đ)</span>
                   {isSubmitted && canViewScore && result && (
                     q.part === 'part_2_true_false' ? (
-                      <span className="px-2.5 py-1 rounded-lg text-xs font-bold bg-purple-100 text-purple-800">
+                      <span className="px-2.5 py-1 rounded-lg text-xs font-bold bg-teal-100 text-teal-800 tabular-nums">
                         +{result.earned}đ ({result.correctCount}/4 ý)
                       </span>
+                    ) : q.part === 'part_4_essay' ? (
+                      result.isGraded ? (
+                        <span className="px-2.5 py-1 rounded-lg text-xs font-bold bg-emerald-100 text-emerald-800 tabular-nums">
+                          +{result.earned}/{q.points}đ
+                        </span>
+                      ) : (
+                        <span className="px-2.5 py-1 rounded-lg text-xs font-bold bg-teal-50 text-teal-700 border border-teal-200">
+                          Chờ GV chấm
+                        </span>
+                      )
                     ) : (
                       <span
-                        className={`px-2.5 py-1 rounded-lg text-xs font-bold ${
+                        className={`px-2.5 py-1 rounded-lg text-xs font-bold tabular-nums ${
                           result.isCorrect ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-800'
                         }`}
                       >
@@ -1215,7 +1308,7 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
                           className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3"
                         >
                           <div className="text-xs sm:text-sm text-slate-800 flex-1 min-w-0 leading-relaxed">
-                            <span className="font-bold text-purple-700 mr-2">{item.subKey})</span>
+                            <span className="font-bold text-teal-700 mr-2">{item.subKey})</span>
                             {item.text && <MathView math={item.text} />}
                             {item.latex && <MathView math={item.latex} block />}
                             {item.imageUrl && (
@@ -1313,6 +1406,159 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
                   )}
                 </>
               )}
+
+              {q.part === 'part_4_essay' && (
+                <>
+                  <div className="pt-2 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
+                        <PenTool size={14} className="text-emerald-600" />
+                        <span>Trình bày bài làm tự luận (hỗ trợ LaTeX hoặc dán/tải ảnh bài viết tay):</span>
+                      </label>
+                      {answers[q.id] && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEssayPreviewIds((prev) => ({ ...prev, [q.id]: !prev[q.id] }))
+                          }
+                          className="text-[11px] font-bold text-emerald-700 hover:text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-2.5 py-1 rounded-lg transition-colors cursor-pointer"
+                        >
+                          {essayPreviewIds[q.id] ? 'Ẩn xem trước công thức' : 'Xem trước công thức'}
+                        </button>
+                      )}
+                    </div>
+
+                    <textarea
+                      rows={5}
+                      disabled={isSubmitted || isMaxAttemptsReached || !isExamTimeActive}
+                      value={answers[q.id] || ''}
+                      onChange={(e) => setAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))}
+                      onPaste={(e) => {
+                        const file = Array.from(e.clipboardData?.files || []).find((f) =>
+                          f.type.startsWith('image/')
+                        );
+                        if (file) {
+                          e.preventDefault();
+                          handleAttachEssayImage(q.id, file);
+                        }
+                      }}
+                      placeholder="Nhập các bước lập luận, công thức toán học (VD: $\Delta = b^2 - 4ac$) hoặc dán/tải ảnh bài làm viết tay bên dưới..."
+                      className="w-full p-3.5 rounded-2xl border border-slate-300 bg-white text-sm text-slate-900 leading-relaxed focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/10 focus:outline-none disabled:bg-slate-50 disabled:text-slate-600"
+                    />
+
+                    {essayPreviewIds[q.id] && answers[q.id] && (
+                      <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 text-sm text-slate-800 space-y-1">
+                        <span className="text-[11px] font-bold text-slate-500 block">
+                          Xem trước nội dung bài làm:
+                        </span>
+                        <div className="leading-relaxed">
+                          <MathView math={String(answers[q.id])} />
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Tải ảnh chụp bài viết tay */}
+                    <div className="flex flex-wrap items-center gap-3">
+                      {!isSubmitted && isExamTimeActive && !isMaxAttemptsReached && (
+                        <label className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-bold text-xs transition-colors cursor-pointer whitespace-nowrap">
+                          <ImagePlus size={15} />
+                          <span>
+                            {answers[`${q.id}_essay_img`]
+                              ? 'Đổi ảnh bài làm viết tay'
+                              : 'Tải ảnh bài làm viết tay'}
+                          </span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            className="hidden"
+                            onChange={(e) => {
+                              const file = e.target.files?.[0];
+                              if (file) {
+                                handleAttachEssayImage(q.id, file);
+                              }
+                              e.target.value = '';
+                            }}
+                          />
+                        </label>
+                      )}
+
+                      {answers[`${q.id}_essay_img`] && !isSubmitted && isExamTimeActive && !isMaxAttemptsReached && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setAnswers((prev) => {
+                              const next = { ...prev };
+                              delete next[`${q.id}_essay_img`];
+                              return next;
+                            })
+                          }
+                          className="inline-flex items-center gap-1 px-3 py-2 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-xs transition-colors cursor-pointer"
+                        >
+                          <Trash2 size={14} />
+                          <span>Gỡ ảnh</span>
+                        </button>
+                      )}
+                    </div>
+
+                    {answers[`${q.id}_essay_img`] && (
+                      <div className="p-2.5 rounded-2xl bg-slate-50 border border-slate-200 inline-block max-w-full">
+                        <div
+                          className="relative group cursor-pointer"
+                          onClick={() => setZoomedImage(String(answers[`${q.id}_essay_img`]))}
+                        >
+                          <img
+                            src={String(answers[`${q.id}_essay_img`])}
+                            alt="Ảnh bài làm tự luận của bạn"
+                            className="max-h-64 max-w-full w-auto rounded-xl object-contain bg-white"
+                          />
+                          <div className="absolute inset-0 bg-slate-900/30 opacity-0 group-hover:opacity-100 rounded-xl flex items-center justify-center text-white text-xs font-bold transition-opacity">
+                            <ZoomIn size={16} className="mr-1" /> Phóng to ảnh bài làm
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {isSubmitted && (
+                    <div className="space-y-2.5">
+                      {!result?.isGraded && (
+                        <div className="p-3.5 rounded-2xl bg-teal-50 border border-teal-200 text-xs text-teal-900">
+                          <strong className="block">Trạng thái: Đang chờ giáo viên chấm điểm tự luận</strong>
+                          <span className="text-[11px] text-teal-700">
+                            Điểm phần tự luận sẽ được cập nhật vào Lịch sử học tập và Bảng điểm sau khi giáo viên chấm xong.
+                          </span>
+                        </div>
+                      )}
+
+                      {canViewScore &&
+                        exam.allowViewAnswersAfterSubmit !== false &&
+                        showDetailedAnswers &&
+                        (q.sampleAnswer || q.explanation) && (
+                          <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 text-xs text-slate-700 space-y-2">
+                            {q.sampleAnswer && (
+                              <div>
+                                <span className="font-bold text-emerald-700 block mb-0.5">
+                                  Đáp án gợi ý / Hướng dẫn chấm:
+                                </span>
+                                <div className="leading-relaxed whitespace-pre-wrap">
+                                  <MathView math={q.sampleAnswer} />
+                                </div>
+                              </div>
+                            )}
+                            {q.explanation && (
+                              <div>
+                                <span className="font-bold text-slate-900 block mb-0.5">Lời giải chi tiết:</span>
+                                <div className="leading-relaxed">
+                                  <MathView math={q.explanation} />
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                    </div>
+                  )}
+                </>
+              )}
             </div>
           );
         };
@@ -1320,9 +1566,11 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
         if (isOneByOneMode && activeOneByOneQuestion) {
           const activePartMeta =
             activeOneByOneQuestion.part === 'part_2_true_false'
-              ? { badge: 'Phần II · Đúng / Sai (4 ý)', badgeCls: 'bg-purple-600 text-white' }
+              ? { badge: 'Phần II · Đúng / Sai (4 ý)', badgeCls: 'bg-teal-600 text-white' }
               : activeOneByOneQuestion.part === 'part_3_short_answer'
               ? { badge: 'Phần III · Trả lời ngắn', badgeCls: 'bg-amber-600 text-white' }
+              : activeOneByOneQuestion.part === 'part_4_essay'
+              ? { badge: 'Phần IV · Tự luận', badgeCls: 'bg-emerald-600 text-white' }
               : { badge: 'Phần I · Trắc nghiệm 4 lựa chọn', badgeCls: 'bg-blue-600 text-white' };
           const stagePercent = Math.round(((safeActiveQuestionIndex + 1) / Math.max(1, orderedQuestions.length)) * 100);
           const isFirstQuestion = safeActiveQuestionIndex <= 0;
@@ -1456,12 +1704,12 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
               <div className="space-y-4">
                 <div className="flex items-center justify-between pb-2 border-b border-slate-200">
                   <div className="flex items-center gap-2">
-                    <span className="px-2.5 py-1 rounded-lg bg-purple-600 text-white font-extrabold text-xs">Phần II</span>
+                    <span className="px-2.5 py-1 rounded-lg bg-teal-600 text-white font-extrabold text-xs">Phần II</span>
                     <h3 className="font-extrabold text-base text-slate-900">
                       Câu Hỏi Trắc Nghiệm Đúng / Sai (Mỗi câu gồm 4 ý độc lập)
                     </h3>
                   </div>
-                  <span className="text-xs text-purple-600 font-bold bg-purple-50 px-2.5 py-1 rounded-full">
+                  <span className="text-xs text-teal-700 font-bold bg-teal-50 px-2.5 py-1 rounded-full tabular-nums">
                     Tổng:{' '}
                     {exam.questions
                       .filter((q) => q.part === 'part_2_true_false')
@@ -1487,7 +1735,7 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
                       Câu Hỏi Trả Lời Ngắn (Điền kết quả tối đa 4 ký tự)
                     </h3>
                   </div>
-                  <span className="text-xs text-amber-600 font-bold bg-amber-50 px-2.5 py-1 rounded-full">
+                  <span className="text-xs text-amber-600 font-bold bg-amber-50 px-2.5 py-1 rounded-full tabular-nums">
                     Tổng:{' '}
                     {exam.questions
                       .filter((q) => q.part === 'part_3_short_answer')
@@ -1499,6 +1747,32 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
 
                 {exam.questions
                   .filter((q) => q.part === 'part_3_short_answer')
+                  .map((q) => renderQuestionCard(q))}
+              </div>
+            )}
+
+            {/* PHẦN 4: CÂU HỎI TỰ LUẬN */}
+            {exam.questions.some((q) => q.part === 'part_4_essay') && (
+              <div className="space-y-4">
+                <div className="flex items-center justify-between pb-2 border-b border-slate-200">
+                  <div className="flex items-center gap-2">
+                    <span className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-extrabold text-xs">Phần IV</span>
+                    <h3 className="font-extrabold text-base text-slate-900">
+                      Câu Hỏi Tự Luận (Trình bày lời giải chi tiết hoặc chụp ảnh bài làm)
+                    </h3>
+                  </div>
+                  <span className="text-xs text-emerald-700 font-bold bg-emerald-50 px-2.5 py-1 rounded-full tabular-nums">
+                    Tổng:{' '}
+                    {exam.questions
+                      .filter((q) => q.part === 'part_4_essay')
+                      .reduce((sum, q) => sum + (q.points || 0), 0)
+                      .toFixed(2)}
+                    đ
+                  </span>
+                </div>
+
+                {exam.questions
+                  .filter((q) => q.part === 'part_4_essay')
                   .map((q) => renderQuestionCard(q))}
               </div>
             )}
@@ -1634,6 +1908,7 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
                 { part: 'part_1_mcq', label: 'Phần I · Trắc nghiệm' },
                 { part: 'part_2_true_false', label: 'Phần II · Đúng / Sai' },
                 { part: 'part_3_short_answer', label: 'Phần III · Trả lời ngắn' },
+                { part: 'part_4_essay', label: 'Phần IV · Tự luận' },
               ] as const
             ).map(({ part, label }) => {
               const partQuestions = exam.questions.filter((q) => {
@@ -1663,16 +1938,22 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
 
                       let btnStyle = 'bg-white text-slate-700 border-slate-300 hover:border-blue-400 hover:bg-blue-50';
                       if (isSubmitted && canViewScore && result) {
-                        const isFull =
-                          part === 'part_2_true_false' ? result.correctCount === 4 : Boolean(result.isCorrect);
-                        const isPartial =
-                          part === 'part_2_true_false' && result.correctCount > 0 && result.correctCount < 4;
-                        if (isFull) {
-                          btnStyle = 'bg-emerald-600 text-white border-emerald-600';
-                        } else if (isPartial) {
-                          btnStyle = 'bg-amber-500 text-white border-amber-500';
+                        if (part === 'part_4_essay' && !result.isGraded) {
+                          btnStyle = answered
+                            ? 'bg-teal-600 text-white border-teal-600'
+                            : 'bg-slate-200 text-slate-600 border-slate-300';
                         } else {
-                          btnStyle = 'bg-rose-500 text-white border-rose-500';
+                          const isFull =
+                            part === 'part_2_true_false' ? result.correctCount === 4 : Boolean(result.isCorrect);
+                          const isPartial =
+                            part === 'part_2_true_false' && result.correctCount > 0 && result.correctCount < 4;
+                          if (isFull) {
+                            btnStyle = 'bg-emerald-600 text-white border-emerald-600';
+                          } else if (isPartial) {
+                            btnStyle = 'bg-amber-500 text-white border-amber-500';
+                          } else {
+                            btnStyle = 'bg-rose-500 text-white border-rose-500';
+                          }
                         }
                       } else if (answered && flagged) {
                         btnStyle = 'bg-emerald-600 text-white border-amber-400 ring-2 ring-amber-300';
@@ -1702,7 +1983,7 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
                             </span>
                           )}
                           {!isSubmitted && part === 'part_2_true_false' && answered && subCount < 4 && (
-                            <span className="absolute -bottom-1 left-1/2 -translate-x-1/2 px-1 rounded bg-white text-[8px] leading-tight font-black text-purple-700 border border-purple-200">
+                            <span className="absolute -bottom-1 left-1/2 -translate-x-1/2 px-1 rounded bg-white text-[8px] leading-tight font-black text-teal-700 border border-teal-200">
                               {subCount}/4
                             </span>
                           )}

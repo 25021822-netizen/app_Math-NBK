@@ -1800,7 +1800,7 @@ export const FunctionGrapher: React.FC<FunctionGrapherProps> = ({
                     type="checkbox"
                     checked={showTangent}
                     onChange={(e) => setShowTangent(e.target.checked)}
-                    className="rounded text-purple-600"
+                    className="rounded text-teal-600"
                   />
                   <span>Tiếp tuyến</span>
                 </label>
@@ -1897,12 +1897,12 @@ export const FunctionGrapher: React.FC<FunctionGrapherProps> = ({
 
               {/* Tangent Slider for Selected Function */}
               {showTangent && activeFn && !activeFn.parsed.error && (
-                <div className="p-3.5 rounded-2xl bg-purple-50/50 border border-purple-200 space-y-2">
+                <div className="p-3.5 rounded-2xl bg-teal-50/50 border border-teal-200 space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-bold text-purple-900">
+                    <span className="font-bold text-teal-900">
                       Tiếp tuyến của {activeFn.label} tại M(x₀; y₀)
                     </span>
-                    <div className="flex items-center gap-3 font-mono text-[11px] tabular-nums text-purple-900 bg-white px-2.5 py-1 rounded-xl border border-purple-200">
+                    <div className="flex items-center gap-3 font-mono text-[11px] tabular-nums text-teal-900 bg-white px-2.5 py-1 rounded-xl border border-teal-200">
                       <span>x₀ = {tangentX.toFixed(2)}</span>
                       <span>y₀ = {formatNumberCompact(activeFn.parsed.evaluate(tangentX))}</span>
                       <span>k = {formatNumberCompact(activeFn.parsed.derivative(tangentX))}</span>
@@ -1915,7 +1915,7 @@ export const FunctionGrapher: React.FC<FunctionGrapherProps> = ({
                     step={0.1}
                     value={tangentX}
                     onChange={(e) => setTangentX(parseFloat(e.target.value))}
-                    className="w-full accent-purple-600 cursor-pointer"
+                    className="w-full accent-teal-600 cursor-pointer"
                   />
                 </div>
               )}
@@ -1960,7 +1960,7 @@ export const FunctionGrapher: React.FC<FunctionGrapherProps> = ({
                       </div>
                     </div>
                     <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200">
-                      <div className="font-bold text-purple-700 mb-0.5">Tiệm Cận Xiên (TCX)</div>
+                      <div className="font-bold text-sky-700 mb-0.5">Tiệm Cận Xiên (TCX)</div>
                       <div className="font-mono font-bold text-slate-900 tabular-nums">
                         {activeFn.parsed.asymptotes.slant
                           ? activeFn.parsed.asymptotes.slant.equation

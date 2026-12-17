@@ -62,7 +62,7 @@ const WHEEL_COLORS = [
   { fill: '#2563EB', text: '#FFFFFF' }, // blue-600
   { fill: '#F59E0B', text: '#1E293B' }, // amber-500
   { fill: '#10B981', text: '#FFFFFF' }, // emerald-500
-  { fill: '#7C3AED', text: '#FFFFFF' }, // violet-600
+  { fill: '#0D9488', text: '#FFFFFF' }, // teal-600
   { fill: '#EC4899', text: '#FFFFFF' }, // pink-500
   { fill: '#06B6D4', text: '#0F172A' }, // cyan-500
   { fill: '#EF4444', text: '#FFFFFF' }, // red-500
@@ -75,7 +75,7 @@ const DUCK_PALETTES = [
   { body: '#FACC15', hat: '#EF4444' },
   { body: '#FDE047', hat: '#2563EB' },
   { body: '#FB923C', hat: '#10B981' },
-  { body: '#FBBF24', hat: '#7C3AED' },
+  { body: '#FBBF24', hat: '#0D9488' },
   { body: '#FEF08A', hat: '#EC4899' },
   { body: '#F59E0B', hat: '#0EA5E9' },
   { body: '#FDE68A', hat: '#14B8A6' },

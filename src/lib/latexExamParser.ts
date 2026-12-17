@@ -1537,11 +1537,12 @@ export function parseExamFromLatexOrText(
     }
   }
 
-  let activeSectionPart: 'part_1_mcq' | 'part_2_true_false' | 'part_3_short_answer' = 'part_1_mcq';
+  let activeSectionPart: 'part_1_mcq' | 'part_2_true_false' | 'part_3_short_answer' | 'part_4_essay' = 'part_1_mcq';
   let activeSharedContext: SharedContextInfo | null = null;
   let part1LocalCount = 0;
   let part2LocalCount = 0;
   let part3LocalCount = 0;
+  let part4LocalCount = 0;
   let globalCount = 0;
 
   for (let bIdx = 0; bIdx < rawBlocks.length; bIdx++) {
@@ -1557,13 +1558,12 @@ export function parseExamFromLatexOrText(
       (!inQuestionCitation && block.length < 180 && !/(?:Câu|Bài|Question)\s*\d+|\\choice/i.test(block));
     if (looksLikeSectionHeader) {
       if (
-        headerScope.includes('phần ii') ||
-        headerScope.includes('phần 2') ||
-        headerScope.includes('đúng sai') ||
-        headerScope.includes('đúng/sai') ||
-        headerScope.includes('true/false')
+        headerScope.includes('phần iv') ||
+        headerScope.includes('phần 4') ||
+        headerScope.includes('tự luận') ||
+        headerScope.includes('essay')
       ) {
-        activeSectionPart = 'part_2_true_false';
+        activeSectionPart = 'part_4_essay';
         activeSharedContext = null;
       } else if (
         headerScope.includes('phần iii') ||
@@ -1573,6 +1573,15 @@ export function parseExamFromLatexOrText(
         headerScope.includes('short answer')
       ) {
         activeSectionPart = 'part_3_short_answer';
+        activeSharedContext = null;
+      } else if (
+        headerScope.includes('phần ii') ||
+        headerScope.includes('phần 2') ||
+        headerScope.includes('đúng sai') ||
+        headerScope.includes('đúng/sai') ||
+        headerScope.includes('true/false')
+      ) {
+        activeSectionPart = 'part_2_true_false';
         activeSharedContext = null;
       } else if (
         headerScope.includes('phần i') ||
@@ -1729,7 +1738,7 @@ export function parseExamFromLatexOrText(
       determinedPart = 'part_2_true_false';
     } else if (hasChoice || hasTasks || (hasMcqABCD && !hasSubABCD)) {
       determinedPart = 'part_1_mcq';
-    } else if (hasShortAns && !hasChoice && !hasSubABCD && !hasMcqABCD) {
+    } else if (hasShortAns && !hasChoice && !hasSubABCD && !hasMcqABCD && activeSectionPart !== 'part_4_essay') {
       determinedPart = 'part_3_short_answer';
     }
 
@@ -2107,7 +2116,28 @@ export function parseExamFromLatexOrText(
     }
 
     // ==========================================
-    // 3. XỬ LÝ PHẦN 3: TRẮC NGHIỆM TRẢ LỜI NGẮN
+    // 3. XỬ LÝ PHẦN 4: CÂU HỎI TỰ LUẬN
+    // ==========================================
+    if (determinedPart === 'part_4_essay' && !hasChoice && !hasSubABCD && !hasMcqABCD) {
+      part4LocalCount++;
+      globalCount++;
+      const formattedPrompt = formatFullPrompt(questionBody || 'Trình bày lời giải chi tiết cho bài toán sau:');
+      if (formattedPrompt.length > 5) {
+        questions.push({
+          id: `q_p4_${Date.now()}_${globalCount}`,
+          part: 'part_4_essay',
+          questionNumber: globalCount,
+          prompt: formattedPrompt,
+          sampleAnswer: explanationText,
+          explanation: explanationText,
+          points: 2.0,
+        });
+        continue;
+      }
+    }
+
+    // ==========================================
+    // 4. XỬ LÝ PHẦN 3: TRẮC NGHIỆM TRẢ LỜI NGẮN
     // ==========================================
     const isMathQuestionSentence =
       /(?:tính|tìm|bao\s+nhiêu|hỏi|giá\s+trị|đáp\s+án|đáp\s+số|kết\s+quả|bằng|nghiệm|cho|thể\s+tích|khoảng\s+cách|đạo\s+hàm|tích\s+phân|nguyên\s+hàm|tọa\s+độ|xác\s+suất|hàm\s+số|\?|\$)/i.test(questionBody);

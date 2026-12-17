@@ -223,7 +223,7 @@ export const ClassroomLeaderboardPanel: React.FC<ClassroomLeaderboardPanelProps>
             <FileCheck size={11} />
             <span>1 đề (lần đầu) +{summary.config.pointsPerExam}đ</span>
           </span>
-          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-amber-200 text-violet-700">
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-amber-200 text-teal-700">
             <TrendingUp size={11} />
             <span>Điểm cao tối đa +{summary.config.examScoreBonusMax}đ/đề</span>
           </span>
@@ -302,7 +302,7 @@ export const ClassroomLeaderboardPanel: React.FC<ClassroomLeaderboardPanelProps>
 
       {/* Compact Personal Highlight (Student) OR Compact Class Stats (Teacher) */}
       {userRole === 'student' && myEntry ? (
-        <div className="px-3.5 py-2.5 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 text-white flex flex-wrap items-center justify-between gap-2.5">
+        <div className="px-3.5 py-2.5 rounded-xl bg-gradient-to-r from-blue-600 to-sky-600 text-white flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex items-center gap-2.5 min-w-0">
             <span className="px-2.5 py-1 rounded-lg bg-white/15 border border-white/25 text-xs font-black tabular-nums shrink-0">
               Hạng #{myEntry.rank}
@@ -517,7 +517,7 @@ export const ClassroomLeaderboardPanel: React.FC<ClassroomLeaderboardPanelProps>
                             {entry.totalAssignedExams > 0 ? `/${entry.totalAssignedExams}` : ''} đề
                           </span>
                           {entry.averageVisibleScore10 !== null && (
-                            <span className="px-1 py-0.2 rounded bg-violet-100 text-violet-800 text-[10px] font-extrabold">
+                            <span className="px-1 py-0.2 rounded bg-teal-100 text-teal-800 text-[10px] font-extrabold">
                               TB {entry.averageVisibleScore10.toFixed(1)}
                             </span>
                           )}

@@ -2505,7 +2505,9 @@ export default function App() {
     // Kích hoạt thông báo đẩy điểm thi hoặc xác nhận đã nộp bài (tôn trọng scoreVisibility của giáo viên)
     const targetExam = examsListRef.current.find((e) => e.id === submission.examId);
     const canViewScore = targetExam ? canStudentViewExamScore(targetExam) : true;
-    const answersCount = Object.keys(submission.answers || {}).length;
+    const answersCount = Object.keys(submission.answers || {}).filter((k) => !k.endsWith('_essay_img')).length;
+    const hasEssay = Boolean(targetExam?.questions?.some((q) => q.part === 'part_4_essay'));
+    const essayPendingNote = hasEssay ? ' (Phần tự luận đang chờ GV chấm tay)' : '';
     const repeatNote = !isFirstAttemptForExam ? ' (Lần làm lại: điểm xếp hạng chỉ tính ở lần làm đầu tiên)' : '';
 
     if (canViewScore) {
@@ -2513,8 +2515,10 @@ export default function App() {
       const rankInfo = classifyScoreByScale(submission.score, examScale.totalPoints);
       const formattedScore = submission.score.toFixed(2);
       triggerPushNotification(`Kết quả chấm bài: ${submission.examTitle}`, {
-        message: `Điểm số của bạn: ${formattedScore}/${formatPointsNumber(examScale.totalPoints)} (${rankInfo.percent}% · ${answersCount} câu đã làm). ${
-          rankInfo.key === 'excellent'
+        message: `Điểm số của bạn: ${formattedScore}/${formatPointsNumber(examScale.totalPoints)} (${rankInfo.percent}% · ${answersCount} mục đã làm). ${
+          hasEssay
+            ? 'Đã lưu học bạ. Giáo viên sẽ chấm và cập nhật điểm phần tự luận.'
+            : rankInfo.key === 'excellent'
             ? 'Thành tích xuất sắc! 🎉'
             : 'Đã lưu học bạ. Nhấn để xem chi tiết lời giải.'
         }${repeatNote}`,
@@ -2525,16 +2529,28 @@ export default function App() {
       });
     } else {
       triggerPushNotification(`Đã nộp bài: ${submission.examTitle}`, {
-        message: `Bài làm của bạn (${answersCount} câu đã làm) đã được ghi nhận an toàn. ${
+        message: `Bài làm của bạn (${answersCount} mục đã làm) đã được ghi nhận an toàn. ${
           targetExam?.scoreVisibility === 'after_close'
             ? 'Điểm sẽ được công bố sau khi kết thúc đợt thi.'
             : 'Giáo viên đang ẩn điểm cho đề thi này.'
-        }${repeatNote}`,
+        }${essayPendingNote}${repeatNote}`,
         type: 'exam_graded',
         targetTab: 'student_history',
         examId: submission.examId,
       });
     }
+  };
+
+  // Cập nhật bài nộp (chấm điểm tự luận thủ công của giáo viên)
+  const handleUpdateSubmission = async (updatedSubmission: StudentExamSubmission) => {
+    if (!updatedSubmission || !updatedSubmission.id) return;
+    submissionsRef.current = submissionsRef.current.map((s) =>
+      s.id === updatedSubmission.id ? updatedSubmission : s
+    );
+    setSubmissions((prev) =>
+      prev.map((s) => (s.id === updatedSubmission.id ? updatedSubmission : s))
+    );
+    await dbSaveSubmission(updatedSubmission);
   };
 
   // Giáo viên xóa 1 hoặc nhiều bài nộp của học sinh trong Tổng Hợp Điểm Thi
@@ -2851,6 +2867,7 @@ export default function App() {
             onDeleteExam={handleDeleteExam}
             onDeleteSubmission={handleDeleteSubmission}
             onDeleteMultipleSubmissions={handleDeleteMultipleSubmissions}
+            onUpdateSubmission={handleUpdateSubmission}
           />
         );
       }

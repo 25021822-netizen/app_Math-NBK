@@ -1,9 +1,10 @@
-import React, { useState, useMemo, lazy, Suspense } from 'react';
+import React, { useState, useMemo, useEffect, lazy, Suspense } from 'react';
 import {
   Classroom,
   StudentExamSubmission,
   Exam,
   UserRole,
+  EssayQuestionGrade,
   isPracticeWrongBankSubmission,
 } from '../../types/math';
 import { MathView } from '../MathView';
@@ -16,6 +17,7 @@ import {
   formatPointsNumber,
   getExamScaleInfo,
   getSubmissionScalePoints,
+  gradeExamSubmissionAnswers,
   isAnswerEquivalent,
   type ScoreRankKey,
 } from '../../lib/scoringEngine';
@@ -50,6 +52,9 @@ import {
   User,
   ArrowDownAZ,
   ArrowUpZA,
+  PenTool,
+  Save,
+  ZoomIn,
 } from 'lucide-react';
 
 const GradebookPdfReportModal = lazy(() =>
@@ -67,6 +72,7 @@ interface TeacherGradebookViewProps {
   onDeleteExam?: (examId: string) => void;
   onDeleteSubmission?: (submissionId: string) => Promise<void> | void;
   onDeleteMultipleSubmissions?: (submissionIds: string[]) => Promise<void> | void;
+  onUpdateSubmission?: (updatedSubmission: StudentExamSubmission) => Promise<void> | void;
 }
 
 const formatSubmissionDateTime = (iso: string) => {
@@ -136,6 +142,7 @@ export const TeacherGradebookView: React.FC<TeacherGradebookViewProps> = ({
   onPreviewExam,
   onDeleteSubmission,
   onDeleteMultipleSubmissions,
+  onUpdateSubmission,
 }) => {
   // Bộ lọc & Điều hướng tab
   const [selectedClassId, setSelectedClassId] = useState<string>('all');
@@ -167,9 +174,14 @@ export const TeacherGradebookView: React.FC<TeacherGradebookViewProps> = ({
   const [showBulkDeleteModal, setShowBulkDeleteModal] = useState<boolean>(false);
   const [isDeletingSubmission, setIsDeletingSubmission] = useState<boolean>(false);
 
+  // Trạng thái chấm tay tự luận (Phần IV)
+  const [essayDrafts, setEssayDrafts] = useState<Record<string, { score: string; feedback: string }>>({});
+  const [savingEssayQuestionId, setSavingEssayQuestionId] = useState<string | null>(null);
+  const [zoomedEssayImageUrl, setZoomedEssayImageUrl] = useState<string | null>(null);
+
   // Bộ lọc bảng thống kê từng câu hỏi
   const [questionStatsFilter, setQuestionStatsFilter] = useState<
-    'all' | 'part_1_mcq' | 'part_2_true_false' | 'part_3_short_answer' | 'has_wrong'
+    'all' | 'part_1_mcq' | 'part_2_true_false' | 'part_3_short_answer' | 'part_4_essay' | 'has_wrong'
   >('all');
 
   const hasActiveFilters =
@@ -262,10 +274,24 @@ export const TeacherGradebookView: React.FC<TeacherGradebookViewProps> = ({
     [questionStatGroups]
   );
 
-  // Phân tích hiệu suất theo 3 phần thi (Phần I, II, III)
+  // Phân tích hiệu suất theo các phần thi (Phần I, II, III, IV)
   const partPerformance = useMemo(() => {
     if (filteredSubmissions.length === 0) {
-      return { part1Avg: 0, part1Max: 0, part1Pct: 0, part2Avg: 0, part2Max: 0, part2Pct: 0, part3Avg: 0, part3Max: 0, part3Pct: 0 };
+      return {
+        part1Avg: 0,
+        part1Max: 0,
+        part1Pct: 0,
+        part2Avg: 0,
+        part2Max: 0,
+        part2Pct: 0,
+        part3Avg: 0,
+        part3Max: 0,
+        part3Pct: 0,
+        part4Avg: 0,
+        part4Max: 0,
+        part4Pct: 0,
+        hasPart4: false,
+      };
     }
     let p1Earned = 0;
     let p1MaxSum = 0;
@@ -273,6 +299,9 @@ export const TeacherGradebookView: React.FC<TeacherGradebookViewProps> = ({
     let p2MaxSum = 0;
     let p3Earned = 0;
     let p3MaxSum = 0;
+    let p4Earned = 0;
+    let p4MaxSum = 0;
+    let p4SubCount = 0;
 
     filteredSubmissions.forEach((sub) => {
       const ex = examsList.find((e) => e.id === sub.examId) || null;
@@ -283,6 +312,11 @@ export const TeacherGradebookView: React.FC<TeacherGradebookViewProps> = ({
       p2MaxSum += scale.part2Max;
       p3Earned += sub.partScores.part3 || 0;
       p3MaxSum += scale.part3Max;
+      if (scale.part4Max > 0 || (sub.partScores.part4 ?? 0) > 0) {
+        p4Earned += sub.partScores.part4 || 0;
+        p4MaxSum += scale.part4Max;
+        p4SubCount += 1;
+      }
     });
 
     const n = filteredSubmissions.length;
@@ -292,6 +326,8 @@ export const TeacherGradebookView: React.FC<TeacherGradebookViewProps> = ({
     const part2Max = p2MaxSum / n;
     const part3Avg = p3Earned / n;
     const part3Max = p3MaxSum / n;
+    const part4Avg = p4SubCount > 0 ? p4Earned / p4SubCount : 0;
+    const part4Max = p4SubCount > 0 ? p4MaxSum / p4SubCount : 0;
 
     return {
       part1Avg,
@@ -303,6 +339,10 @@ export const TeacherGradebookView: React.FC<TeacherGradebookViewProps> = ({
       part3Avg,
       part3Max,
       part3Pct: part3Max > 0 ? Math.min(100, (part3Avg / part3Max) * 100) : 0,
+      part4Avg,
+      part4Max,
+      part4Pct: part4Max > 0 ? Math.min(100, (part4Avg / part4Max) * 100) : 0,
+      hasPart4: p4SubCount > 0,
     };
   }, [filteredSubmissions, examsList]);
 
@@ -342,6 +382,78 @@ export const TeacherGradebookView: React.FC<TeacherGradebookViewProps> = ({
     return getExamScaleInfo(currentViewingExam, viewingSubmission.score);
   }, [viewingSubmission, currentViewingExam]);
 
+  useEffect(() => {
+    if (!viewingSubmission) {
+      setEssayDrafts({});
+      return;
+    }
+    const nextDrafts: Record<string, { score: string; feedback: string }> = {};
+    (currentViewingExam?.questions || []).forEach((q) => {
+      if (q.part === 'part_4_essay') {
+        const entry = viewingSubmission.essayGrades?.[q.id];
+        nextDrafts[q.id] = {
+          score: typeof entry?.score === 'number' && !Number.isNaN(entry.score) ? String(entry.score) : '',
+          feedback: entry?.feedback || '',
+        };
+      }
+    });
+    setEssayDrafts(nextDrafts);
+  }, [viewingSubmission?.id, currentViewingExam]);
+
+  const handleSaveEssayGrade = async (questionId: string, maxPoints: number) => {
+    if (!viewingSubmission || !currentViewingExam || !onUpdateSubmission) return;
+    const draft = essayDrafts[questionId] || { score: '', feedback: '' };
+    const parsedScore = parseFloat(String(draft.score).replace(',', '.'));
+    if (Number.isNaN(parsedScore)) {
+      setExportNotice('Vui lòng nhập điểm số hợp lệ cho câu tự luận.');
+      setTimeout(() => setExportNotice(null), 3000);
+      return;
+    }
+    const clampedScore = Number(Math.max(0, Math.min(maxPoints, parsedScore)).toFixed(2));
+    const nextGrade: EssayQuestionGrade = {
+      score: clampedScore,
+      feedback: draft.feedback.trim() || undefined,
+      gradedAt: new Date().toISOString(),
+      gradedBy: teacherName || 'Giáo viên',
+    };
+    const nextEssayGrades: Record<string, EssayQuestionGrade> = {
+      ...(viewingSubmission.essayGrades || {}),
+      [questionId]: nextGrade,
+    };
+
+    const regraded = gradeExamSubmissionAnswers(
+      currentViewingExam,
+      viewingSubmission.answers,
+      nextEssayGrades
+    );
+
+    const updatedSubmission: StudentExamSubmission = {
+      ...viewingSubmission,
+      score: regraded.totalScore,
+      partScores: {
+        part1: regraded.part1Score,
+        part2: regraded.part2Score,
+        part3: regraded.part3Score,
+        part4: regraded.part4Score,
+      },
+      essayGrades: nextEssayGrades,
+    };
+
+    try {
+      setSavingEssayQuestionId(questionId);
+      await onUpdateSubmission(updatedSubmission);
+      setViewingSubmission(updatedSubmission);
+      setEssayDrafts((prev) => ({
+        ...prev,
+        [questionId]: { score: String(clampedScore), feedback: draft.feedback.trim() },
+      }));
+      setExportNotice(`Đã lưu điểm tự luận (${clampedScore}/${maxPoints}đ) và cập nhật tổng điểm bài thi.`);
+      setTimeout(() => setExportNotice(null), 4000);
+    } finally {
+      setSavingEssayQuestionId(null);
+    }
+  };
+
   // Context text cho tiêu đề
   const selectedClassName =
     selectedClassId === 'all'
@@ -353,7 +465,7 @@ export const TeacherGradebookView: React.FC<TeacherGradebookViewProps> = ({
   const handleExportCSV = () => {
     const escapeCsvCell = (val: unknown) => `"${String(val ?? '').replace(/"/g, '""')}"`;
     const headers =
-      'Hạng,Họ và tên,Email,Lớp,Đề thi,Giáo viên,Điểm tổng,Thang điểm đề,Tỷ lệ (%),Phần 1,Phần 2,Phần 3,Thời gian làm bài,Thời gian nộp bài,Vi phạm\n';
+      'Hạng,Họ và tên,Email,Lớp,Đề thi,Giáo viên,Điểm tổng,Thang điểm đề,Tỷ lệ (%),Phần 1,Phần 2,Phần 3,Phần 4,Thời gian làm bài,Thời gian nộp bài,Vi phạm\n';
     const rows = filteredSubmissions
       .map((sub, idx) => {
         const clsObj = classrooms.find((c) => c.id === sub.classId);
@@ -377,6 +489,7 @@ export const TeacherGradebookView: React.FC<TeacherGradebookViewProps> = ({
           sub.partScores.part1,
           sub.partScores.part2,
           sub.partScores.part3,
+          sub.partScores.part4 ?? 0,
           escapeCsvCell(durationText),
           escapeCsvCell(submittedText),
           sub.infractionCount,
@@ -900,6 +1013,7 @@ export const TeacherGradebookView: React.FC<TeacherGradebookViewProps> = ({
                     <th className="py-3 px-3 text-right hidden lg:table-cell">P.I</th>
                     <th className="py-3 px-3 text-right hidden lg:table-cell">P.II</th>
                     <th className="py-3 px-3 text-right hidden lg:table-cell">P.III</th>
+                    <th className="py-3 px-3 text-right hidden xl:table-cell">P.IV</th>
                     <th className="py-3 px-4 hidden md:table-cell">Thời Gian Nộp</th>
                     <th className="py-3 px-4">Giám Sát</th>
                     <th className="py-3 px-4 text-right">Thao Tác</th>
@@ -908,6 +1022,9 @@ export const TeacherGradebookView: React.FC<TeacherGradebookViewProps> = ({
                 <tbody className="divide-y divide-slate-100">
                   {filteredSubmissions.map((sub, idx) => {
                     const cls = classrooms.find((c) => c.id === sub.classId);
+                    const ex = examById.get(sub.examId);
+                    const essayQs = (ex?.questions || []).filter((q) => q.part === 'part_4_essay');
+                    const ungradedEssays = essayQs.filter((q) => typeof sub.essayGrades?.[q.id]?.score !== 'number').length;
                     const subScale = getSubmissionScalePoints(sub, examsList);
                     const rankInfo = classifyScoreByScale(sub.score, subScale);
                     const rankStyle = RANK_STYLE_MAP[rankInfo.key];
@@ -1001,7 +1118,7 @@ export const TeacherGradebookView: React.FC<TeacherGradebookViewProps> = ({
                           </div>
                         </td>
 
-                        {/* Điểm 3 phần */}
+                        {/* Điểm 4 phần */}
                         <td className="py-3 px-3 text-right font-mono font-semibold text-slate-700 tabular-nums hidden lg:table-cell">
                           {sub.partScores.part1.toFixed(2)}
                         </td>
@@ -1010,6 +1127,20 @@ export const TeacherGradebookView: React.FC<TeacherGradebookViewProps> = ({
                         </td>
                         <td className="py-3 px-3 text-right font-mono font-semibold text-slate-700 tabular-nums hidden lg:table-cell">
                           {sub.partScores.part3.toFixed(2)}
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono font-semibold text-slate-700 tabular-nums hidden xl:table-cell">
+                          {essayQs.length > 0 || (sub.partScores.part4 ?? 0) > 0 ? (
+                            <span className="inline-flex flex-col items-end">
+                              <span>{(sub.partScores.part4 ?? 0).toFixed(2)}</span>
+                              {ungradedEssays > 0 && (
+                                <span className="text-[10px] font-sans font-bold text-teal-700">
+                                  Chờ chấm ({ungradedEssays})
+                                </span>
+                              )}
+                            </span>
+                          ) : (
+                            <span className="text-slate-300">—</span>
+                          )}
                         </td>
 
                         {/* Thời gian nộp */}
@@ -1214,7 +1345,7 @@ export const TeacherGradebookView: React.FC<TeacherGradebookViewProps> = ({
           <div className="space-y-5">
             <div className="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200 space-y-4">
               <div>
-                <h3 className="font-extrabold text-sm text-slate-900">Điểm Trung Bình Theo 3 Phần Thi</h3>
+                <h3 className="font-extrabold text-sm text-slate-900">Điểm Trung Bình Theo Phần Thi</h3>
                 <p className="text-[11px] text-slate-500 mt-0.5">
                   So sánh mức độ hoàn thành trung bình trên từng cấu phần đề thi
                 </p>
@@ -1234,7 +1365,7 @@ export const TeacherGradebookView: React.FC<TeacherGradebookViewProps> = ({
                     avg: partPerformance.part2Avg,
                     max: partPerformance.part2Max,
                     pct: partPerformance.part2Pct,
-                    bar: 'bg-indigo-600',
+                    bar: 'bg-teal-600',
                   },
                   {
                     label: 'Phần III · Trả lời ngắn',
@@ -1243,6 +1374,17 @@ export const TeacherGradebookView: React.FC<TeacherGradebookViewProps> = ({
                     pct: partPerformance.part3Pct,
                     bar: 'bg-amber-500',
                   },
+                  ...(partPerformance.hasPart4
+                    ? [
+                        {
+                          label: 'Phần IV · Tự luận',
+                          avg: partPerformance.part4Avg,
+                          max: partPerformance.part4Max,
+                          pct: partPerformance.part4Pct,
+                          bar: 'bg-emerald-600',
+                        },
+                      ]
+                    : []),
                 ].map((part) => (
                   <div key={part.label} className="space-y-1">
                     <div className="flex items-center justify-between font-semibold text-slate-700">
@@ -1365,6 +1507,7 @@ export const TeacherGradebookView: React.FC<TeacherGradebookViewProps> = ({
                       { id: 'part_1_mcq', label: 'Phần I (MCQ)' },
                       { id: 'part_2_true_false', label: 'Phần II (Đ/S)' },
                       { id: 'part_3_short_answer', label: 'Phần III (Ngắn)' },
+                      { id: 'part_4_essay', label: 'Phần IV (Tự luận)' },
                       { id: 'has_wrong', label: 'Có HS làm sai' },
                     ] as const
                   ).map((tab) => (
@@ -1630,7 +1773,13 @@ export const TeacherGradebookView: React.FC<TeacherGradebookViewProps> = ({
             </div>
 
             {/* Score Breakdown Strip */}
-            <div className="rounded-xl border border-slate-200 grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 text-center">
+            <div
+              className={`rounded-xl border border-slate-200 grid grid-cols-1 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 text-center ${
+                currentViewingScaleInfo.part4Max > 0 || (viewingSubmission.partScores.part4 ?? 0) > 0
+                  ? 'sm:grid-cols-4'
+                  : 'sm:grid-cols-3'
+              }`}
+            >
               <div className="p-3">
                 <span className="text-[11px] font-semibold text-slate-500 block">Phần I (MCQ)</span>
                 <span className="text-lg font-extrabold font-mono text-slate-900 tabular-nums">
@@ -1664,6 +1813,19 @@ export const TeacherGradebookView: React.FC<TeacherGradebookViewProps> = ({
                   )}
                 </span>
               </div>
+              {(currentViewingScaleInfo.part4Max > 0 || (viewingSubmission.partScores.part4 ?? 0) > 0) && (
+                <div className="p-3 bg-emerald-50/40">
+                  <span className="text-[11px] font-semibold text-emerald-700 block">Phần IV (Tự luận)</span>
+                  <span className="text-lg font-extrabold font-mono text-emerald-900 tabular-nums">
+                    {viewingSubmission.partScores.part4 ?? 0}đ
+                    {currentViewingExam && (
+                      <span className="text-xs font-semibold text-emerald-600/80">
+                        /{formatPointsNumber(currentViewingScaleInfo.part4Max)}đ
+                      </span>
+                    )}
+                  </span>
+                </div>
+              )}
             </div>
 
             {/* Metadata strip */}
@@ -1704,7 +1866,7 @@ export const TeacherGradebookView: React.FC<TeacherGradebookViewProps> = ({
                 <h4 className="font-extrabold text-sm text-slate-900">Chi Tiết Từng Câu Hỏi</h4>
 
                 {currentViewingExam.questions.map((q) => {
-                  let status: 'correct' | 'partial' | 'wrong' | 'unanswered' = 'wrong';
+                  let status: 'correct' | 'partial' | 'wrong' | 'unanswered' | 'pending_essay' = 'wrong';
                   let studentDisplayAns = '';
                   let correctDisplayAns = '';
 
@@ -1754,7 +1916,36 @@ export const TeacherGradebookView: React.FC<TeacherGradebookViewProps> = ({
                       : isAnswerEquivalent(clean, q.correctAnswer)
                       ? 'correct'
                       : 'wrong';
+                  } else if (q.part === 'part_4_essay') {
+                    const rawText = viewingSubmission.answers[q.id];
+                    const rawImg = viewingSubmission.answers[`${q.id}_essay_img`];
+                    const clean = rawText !== undefined && rawText !== null ? String(rawText).trim() : '';
+                    studentDisplayAns = clean;
+                    correctDisplayAns = q.sampleAnswer || '';
+                    const essayGrade = viewingSubmission.essayGrades?.[q.id];
+                    if (typeof essayGrade?.score === 'number' && !Number.isNaN(essayGrade.score)) {
+                      status =
+                        essayGrade.score >= (q.points || 0) - 1e-6
+                          ? 'correct'
+                          : essayGrade.score > 0
+                          ? 'partial'
+                          : 'wrong';
+                    } else if (!clean && !rawImg) {
+                      status = 'unanswered';
+                    } else {
+                      status = 'pending_essay';
+                    }
                   }
+
+                  const essayImgUrl =
+                    q.part === 'part_4_essay' && typeof viewingSubmission.answers[`${q.id}_essay_img`] === 'string'
+                      ? String(viewingSubmission.answers[`${q.id}_essay_img`])
+                      : '';
+                  const essayGradeEntry = q.part === 'part_4_essay' ? viewingSubmission.essayGrades?.[q.id] : undefined;
+                  const essayDraft = essayDrafts[q.id] || {
+                    score: typeof essayGradeEntry?.score === 'number' ? String(essayGradeEntry.score) : '',
+                    feedback: essayGradeEntry?.feedback || '',
+                  };
 
                   return (
                     <div key={q.id} className="p-4 rounded-xl border border-slate-200 bg-white space-y-2.5 text-xs">
@@ -1768,13 +1959,25 @@ export const TeacherGradebookView: React.FC<TeacherGradebookViewProps> = ({
                               ? 'Trắc nghiệm 4 lựa chọn'
                               : q.part === 'part_2_true_false'
                               ? 'Đúng / Sai 4 ý'
-                              : 'Trả lời ngắn'}
+                              : q.part === 'part_3_short_answer'
+                              ? 'Trả lời ngắn'
+                              : 'Tự luận'}
                           </span>
                         </div>
 
                         <div className="flex items-center gap-3">
                           <span className="font-mono text-slate-500 tabular-nums">{q.points}đ</span>
-                          {status === 'correct' ? (
+                          {q.part === 'part_4_essay' && essayGradeEntry ? (
+                            <span className="inline-flex items-center gap-1 text-emerald-700 font-bold tabular-nums">
+                              <CheckCircle2 size={13} />
+                              <span>Đã chấm: {essayGradeEntry.score}/{q.points}đ</span>
+                            </span>
+                          ) : status === 'pending_essay' ? (
+                            <span className="inline-flex items-center gap-1 text-teal-700 font-bold">
+                              <PenTool size={13} />
+                              <span>Chờ GV chấm</span>
+                            </span>
+                          ) : status === 'correct' ? (
                             <span className="inline-flex items-center gap-1 text-emerald-700 font-bold">
                               <CheckCircle2 size={13} />
                               <span>Đúng</span>
@@ -1798,7 +2001,9 @@ export const TeacherGradebookView: React.FC<TeacherGradebookViewProps> = ({
                         </div>
                       </div>
 
-                      <p className="font-semibold text-slate-900">{q.prompt}</p>
+                      <div className="font-semibold text-slate-900">
+                        <MathView math={q.prompt} />
+                      </div>
 
                       {(q.pdfAttachmentUrl || q.imageAttachment) && (
                         <div className="p-2 bg-slate-50 rounded-lg border border-slate-200 inline-block max-w-full">
@@ -1816,21 +2021,138 @@ export const TeacherGradebookView: React.FC<TeacherGradebookViewProps> = ({
                         </div>
                       )}
 
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 font-mono text-[11px]">
-                        <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200">
-                          <span className="text-slate-500 block text-[10px]">Học sinh chọn:</span>
-                          <strong className="text-slate-900">{studentDisplayAns}</strong>
+                      {q.part === 'part_4_essay' ? (
+                        <div className="space-y-3 pt-1">
+                          <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+                            <span className="text-[10px] font-bold text-slate-500 uppercase block">
+                              Bài làm tự luận của học sinh:
+                            </span>
+                            {studentDisplayAns ? (
+                              <div className="text-xs text-slate-900 leading-relaxed whitespace-pre-wrap">
+                                <MathView math={studentDisplayAns} />
+                              </div>
+                            ) : !essayImgUrl ? (
+                              <p className="text-slate-400 italic">Học sinh bỏ trống bài làm.</p>
+                            ) : null}
+
+                            {essayImgUrl && (
+                              <div
+                                className="relative group inline-block max-w-full cursor-pointer"
+                                onClick={() => setZoomedEssayImageUrl(essayImgUrl)}
+                              >
+                                <img
+                                  src={essayImgUrl}
+                                  alt="Bài làm viết tay của học sinh"
+                                  className="max-h-60 max-w-full w-auto rounded-lg border border-slate-200 bg-white object-contain"
+                                />
+                                <div className="absolute inset-0 bg-slate-900/30 opacity-0 group-hover:opacity-100 rounded-lg flex items-center justify-center text-white text-xs font-bold transition-opacity">
+                                  <ZoomIn size={15} className="mr-1" /> Phóng to ảnh
+                                </div>
+                              </div>
+                            )}
+                          </div>
+
+                          {q.sampleAnswer && (
+                            <div className="p-3 rounded-xl bg-emerald-50/70 border border-emerald-200 text-emerald-950 text-[11px] space-y-1">
+                              <span className="font-bold text-emerald-800 block">
+                                Đáp án gợi ý / Hướng dẫn chấm:
+                              </span>
+                              <div className="leading-relaxed whitespace-pre-wrap">
+                                <MathView math={q.sampleAnswer} />
+                              </div>
+                            </div>
+                          )}
+
+                          {onUpdateSubmission && (
+                            <div className="p-3.5 rounded-xl bg-blue-50/60 border border-blue-200 space-y-2.5">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="font-bold text-blue-900 text-xs flex items-center gap-1.5">
+                                  <PenTool size={13} className="text-blue-600" />
+                                  <span>Chấm điểm tự luận thủ công (Tối đa {q.points}đ)</span>
+                                </span>
+                                {essayGradeEntry?.gradedAt && (
+                                  <span className="text-[10px] text-slate-500 font-medium">
+                                    Đã lưu: {new Date(essayGradeEntry.gradedAt).toLocaleString('vi-VN')}
+                                  </span>
+                                )}
+                              </div>
+
+                              <div className="grid grid-cols-1 sm:grid-cols-[140px_minmax(0,1fr)] gap-2.5 items-start">
+                                <div>
+                                  <label className="text-[10px] font-bold text-slate-600 block mb-1">
+                                    Điểm đạt được:
+                                  </label>
+                                  <input
+                                    type="number"
+                                    step="0.25"
+                                    min="0"
+                                    max={q.points}
+                                    value={essayDraft.score}
+                                    onChange={(e) =>
+                                      setEssayDrafts((prev) => ({
+                                        ...prev,
+                                        [q.id]: { ...essayDraft, score: e.target.value },
+                                      }))
+                                    }
+                                    placeholder={`0 - ${q.points}`}
+                                    className="w-full h-9 px-3 rounded-lg border border-slate-300 bg-white font-mono font-bold text-xs text-slate-900 tabular-nums focus:border-blue-600 focus:outline-none"
+                                  />
+                                </div>
+
+                                <div>
+                                  <label className="text-[10px] font-bold text-slate-600 block mb-1">
+                                    Nhận xét / Góp ý cho học sinh:
+                                  </label>
+                                  <textarea
+                                    rows={2}
+                                    value={essayDraft.feedback}
+                                    onChange={(e) =>
+                                      setEssayDrafts((prev) => ({
+                                        ...prev,
+                                        [q.id]: { ...essayDraft, feedback: e.target.value },
+                                      }))
+                                    }
+                                    placeholder="Nhận xét chi tiết ưu/nhược điểm bài làm..."
+                                    className="w-full p-2 rounded-lg border border-slate-300 bg-white text-xs text-slate-800 focus:border-blue-600 focus:outline-none"
+                                  />
+                                </div>
+                              </div>
+
+                              <div className="flex justify-end">
+                                <button
+                                  type="button"
+                                  disabled={savingEssayQuestionId === q.id}
+                                  onClick={() => handleSaveEssayGrade(q.id, q.points || 2)}
+                                  className="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white font-bold text-xs inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                                >
+                                  <Save size={13} />
+                                  <span>
+                                    {savingEssayQuestionId === q.id
+                                      ? 'Đang lưu...'
+                                      : 'Lưu điểm tự luận'}
+                                  </span>
+                                </button>
+                              </div>
+                            </div>
+                          )}
                         </div>
-                        <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200">
-                          <span className="text-emerald-700 block text-[10px]">Đáp án chuẩn:</span>
-                          <strong className="text-emerald-900">{correctDisplayAns}</strong>
+                      ) : (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 font-mono text-[11px]">
+                          <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200">
+                            <span className="text-slate-500 block text-[10px]">Học sinh chọn:</span>
+                            <strong className="text-slate-900">{studentDisplayAns}</strong>
+                          </div>
+                          <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200">
+                            <span className="text-emerald-700 block text-[10px]">Đáp án chuẩn:</span>
+                            <strong className="text-emerald-900">{correctDisplayAns}</strong>
+                          </div>
                         </div>
-                      </div>
+                      )}
 
                       {q.explanation && (
                         <div className="p-2.5 rounded-lg bg-blue-50/60 border border-blue-100 text-slate-700 text-[11px]">
                           <span className="font-bold text-blue-700 block mb-0.5">Lời giải:</span>
-                          <p>{q.explanation}</p>
+                          <MathView math={q.explanation} />
                         </div>
                       )}
                     </div>
@@ -1941,6 +2263,28 @@ export const TeacherGradebookView: React.FC<TeacherGradebookViewProps> = ({
             initialStudentSubmission={pdfPreselectedStudent}
           />
         </Suspense>
+      )}
+      {/* MODAL PHÓNG TO ẢNH BÀI LÀM TỰ LUẬN */}
+      {zoomedEssayImageUrl && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-900/80 backdrop-blur-xs"
+          onClick={() => setZoomedEssayImageUrl(null)}
+        >
+          <div className="relative max-w-4xl max-h-[90vh] bg-white p-3 rounded-3xl shadow-2xl">
+            <button
+              type="button"
+              onClick={() => setZoomedEssayImageUrl(null)}
+              className="absolute top-4 right-4 p-2 rounded-full bg-slate-900/70 hover:bg-slate-900 text-white transition-colors cursor-pointer"
+            >
+              <X size={18} />
+            </button>
+            <img
+              src={zoomedEssayImageUrl}
+              alt="Phóng to bài làm tự luận"
+              className="max-h-[85vh] max-w-full w-auto rounded-2xl object-contain"
+            />
+          </div>
+        </div>
       )}
     </div>
   );

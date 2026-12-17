@@ -3,7 +3,7 @@ import { renderAsync } from 'docx-preview';
 import * as mammoth from 'mammoth';
 import html2canvas from 'html2canvas';
 import katex from 'katex';
-import { Question, QuestionPart1MCQ, QuestionPart2TrueFalse, QuestionPart3ShortAnswer } from '../types/math';
+import { Question, QuestionPart1MCQ, QuestionPart2TrueFalse, QuestionPart3ShortAnswer, QuestionPart4Essay } from '../types/math';
 import {
   extractAnswerKeysFromTable,
   extractExamMetadataFromHeader,
@@ -1069,11 +1069,17 @@ function matchWordQuestionStart(text: string): RegExpMatchArray | null {
   return trimmed.match(WORD_QUESTION_START_RE);
 }
 
-function detectPartFromHeading(text: string): 'part_1_mcq' | 'part_2_true_false' | 'part_3_short_answer' | null {
+function detectPartFromHeading(text: string): 'part_1_mcq' | 'part_2_true_false' | 'part_3_short_answer' | 'part_4_essay' | null {
   const lower = text.toLowerCase();
   // Tránh nhận nhầm khi chữ "phần" xuất hiện trong câu đề bài dài
-  if (text.length > 260 && !/^(?:phần\s+[i123v])/i.test(text.trim())) return null;
+  if (text.length > 260 && !/^(?:phần\s+[i1234v])/i.test(text.trim())) return null;
 
+  if (
+    /\bphần\s*(?:iv|4)\b/i.test(lower) ||
+    (/(?:^|\b)(?:tự\s+luận|bài\s+tập\s+tự\s+luận)(?:\b|$)/i.test(lower) && text.length < 220)
+  ) {
+    return 'part_4_essay';
+  }
   if (
     /\bphần\s*(?:iii|3)\b/i.test(lower) ||
     (/trả\s+lời\s+ngắn|điền\s+đáp\s+số|điền\s+kết\s+quả/i.test(lower) && text.length < 220)
@@ -1340,7 +1346,7 @@ export async function autoCropWordDocxToQuestions(
     const useAltNumbering = cauMarkerCount < 2;
 
     interface GroupedWordQuestion {
-      part: 'part_1_mcq' | 'part_2_true_false' | 'part_3_short_answer';
+      part: 'part_1_mcq' | 'part_2_true_false' | 'part_3_short_answer' | 'part_4_essay';
       declaredNumber: number;
       localPartNumber: number;
       nodes: HTMLElement[];
@@ -1350,14 +1356,14 @@ export async function autoCropWordDocxToQuestions(
 
     const grouped: GroupedWordQuestion[] = [];
     const answerKeyLines: string[] = [];
-    let currentPart: 'part_1_mcq' | 'part_2_true_false' | 'part_3_short_answer' = 'part_1_mcq';
+    let currentPart: 'part_1_mcq' | 'part_2_true_false' | 'part_3_short_answer' | 'part_4_essay' = 'part_1_mcq';
     let inAnswerSection = false;
     let inQuestionSolution = false;
     let currentGroup: GroupedWordQuestion | null = null;
     let pendingSharedNodes: HTMLElement[] = [];
     let pendingSharedLines: string[] = [];
     let sharedRemainingCount = 0;
-    const partLocalCounters = { part_1_mcq: 0, part_2_true_false: 0, part_3_short_answer: 0 };
+    const partLocalCounters = { part_1_mcq: 0, part_2_true_false: 0, part_3_short_answer: 0, part_4_essay: 0 };
 
     const flushCurrentGroup = () => {
       if (!currentGroup) return;
@@ -1822,6 +1828,21 @@ export async function autoCropWordDocxToQuestions(
           correctAnswer: shortAns,
           explanation: fullExplText || '',
           points: 0.5,
+        };
+        questions.push(qObj);
+      } else if (finalPart === 'part_4_essay') {
+        const qObj: QuestionPart4Essay = {
+          id: `q_word_${baseTs}_${seqNum}`,
+          part: 'part_4_essay',
+          questionNumber: seqNum,
+          prompt: isImageOnlyMode
+            ? `Câu ${seqNum}. Trình bày lời giải chi tiết cho bài toán:`
+            : extractedStem || `Câu ${seqNum}. Trình bày lời giải chi tiết cho bài toán:`,
+          pdfAttachmentUrl: croppedDataUrl || undefined,
+          imageAttachment: croppedDataUrl || undefined,
+          sampleAnswer: fullExplText || '',
+          explanation: fullExplText || '',
+          points: 2.0,
         };
         questions.push(qObj);
       } else {

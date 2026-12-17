@@ -122,7 +122,8 @@ export interface SkillNode {
 export type ExamPartType = 
   | 'part_1_mcq' 
   | 'part_2_true_false' 
-  | 'part_3_short_answer';
+  | 'part_3_short_answer'
+  | 'part_4_essay';
 
 export type QuestionDifficulty = 'nb' | 'th' | 'vd' | 'vdc';
 
@@ -204,11 +205,30 @@ export interface QuestionPart3ShortAnswer {
   interactiveEmbed?: InteractiveEmbedConfig;
 }
 
-// Chỉ gồm 3 phần thi trắc nghiệm khách quan chuẩn BGD (đã loại bỏ hoàn toàn tự luận)
+export interface QuestionPart4Essay {
+  id: string;
+  part: 'part_4_essay';
+  questionNumber: number;
+  prompt: string;
+  latex?: string;
+  sampleAnswer?: string; // Đáp án gợi ý / Hướng dẫn chấm tự luận
+  explanation: string;
+  points: number;
+  imageAttachment?: string;
+  pdfAttachmentName?: string;
+  pdfAttachmentUrl?: string;
+  optionsAttachmentUrl?: string;
+  topic?: string;
+  difficulty?: QuestionDifficulty;
+  grade?: 10 | 11 | 12;
+  interactiveEmbed?: InteractiveEmbedConfig;
+}
+
 export type Question = 
   | QuestionPart1MCQ 
   | QuestionPart2TrueFalse 
-  | QuestionPart3ShortAnswer;
+  | QuestionPart3ShortAnswer
+  | QuestionPart4Essay;
 
 export type ExamGrade = 10 | 11 | 12 | 'tong_hop';
 
@@ -442,6 +462,13 @@ export interface ClassroomLesson {
   interactiveEmbed?: InteractiveEmbedConfig;
 }
 
+export interface EssayQuestionGrade {
+  score: number;
+  feedback?: string;
+  gradedAt?: string;
+  gradedBy?: string;
+}
+
 export interface StudentExamSubmission {
   id: string;
   examId: string;
@@ -459,6 +486,7 @@ export interface StudentExamSubmission {
     part4?: number;
   };
   answers: Record<string, any>;
+  essayGrades?: Record<string, EssayQuestionGrade>;
   infractionCount: number;
   isDisqualified: boolean;
   timeSpentSeconds: number;
@@ -580,12 +608,12 @@ export const BROADCAST_CATEGORY_META: Record<
   exam: {
     label: 'Lịch thi & Kiểm tra',
     shortLabel: 'Lịch thi',
-    cardBg: 'bg-violet-50/70',
-    cardBorder: 'border-violet-200',
-    badgeClass: 'bg-violet-600 text-white',
-    textClass: 'text-violet-700',
-    selectActiveClass: 'bg-violet-50 border-violet-500 text-violet-900 ring-2 ring-violet-100',
-    iconBgActiveClass: 'bg-violet-600 text-white',
+    cardBg: 'bg-sky-50/70',
+    cardBorder: 'border-sky-200',
+    badgeClass: 'bg-sky-600 text-white',
+    textClass: 'text-sky-700',
+    selectActiveClass: 'bg-sky-50 border-sky-500 text-sky-900 ring-2 ring-sky-100',
+    iconBgActiveClass: 'bg-sky-600 text-white',
   },
   urgent: {
     label: 'Khẩn cấp / Quan trọng',

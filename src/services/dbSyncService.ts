@@ -2545,7 +2545,7 @@ function sanitizeExamForFirestore(exam: Exam): any {
         part: q.part,
         questionNumber: q.questionNumber || idx + 1,
         prompt: q.prompt || '',
-        points: typeof q.points === 'number' ? q.points : q.part === 'part_2_true_false' ? 1.0 : q.part === 'part_3_short_answer' ? 0.5 : 0.25,
+        points: typeof q.points === 'number' ? q.points : q.part === 'part_2_true_false' ? 1.0 : q.part === 'part_3_short_answer' ? 0.5 : q.part === 'part_4_essay' ? 2.0 : 0.25,
       };
 
       if (q.latex) cleanQ.latex = q.latex;
@@ -2587,6 +2587,10 @@ function sanitizeExamForFirestore(exam: Exam): any {
         }));
       } else if (q.part === 'part_3_short_answer') {
         cleanQ.correctAnswer = String(q.correctAnswer || '').trim().slice(0, 4);
+      } else if (q.part === 'part_4_essay') {
+        if (typeof q.sampleAnswer === 'string' && q.sampleAnswer.trim()) {
+          cleanQ.sampleAnswer = q.sampleAnswer;
+        }
       }
 
       return cleanQ;

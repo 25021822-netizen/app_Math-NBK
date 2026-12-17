@@ -5,10 +5,11 @@ import {
   QuestionPart2TrueFalse,
   QuestionPart2TrueFalseItem,
   QuestionPart3ShortAnswer,
+  QuestionPart4Essay,
 } from '../types/math';
 
 const DEFAULT_PROMPT_REGEX =
-  /^Câu\s+\d+\.?\s*(Chọn một phương án đúng nhất:|Xét tính đúng\/sai của các mệnh đề sau:|Điền đáp số của bài toán:)$/i;
+  /^Câu\s+\d+\.?\s*(Chọn một phương án đúng nhất:|Xét tính đúng\/sai của các mệnh đề sau:|Điền đáp số của bài toán:|Trình bày lời giải chi tiết cho bài toán sau:)$/i;
 
 export function getDefaultPromptForPart(questionNumber: number, part: ExamPartType): string {
   if (part === 'part_2_true_false') {
@@ -17,23 +18,28 @@ export function getDefaultPromptForPart(questionNumber: number, part: ExamPartTy
   if (part === 'part_3_short_answer') {
     return `Câu ${questionNumber}. Điền đáp số của bài toán:`;
   }
+  if (part === 'part_4_essay') {
+    return `Câu ${questionNumber}. Trình bày lời giải chi tiết cho bài toán sau:`;
+  }
   return `Câu ${questionNumber}. Chọn một phương án đúng nhất:`;
 }
 
 export function getDefaultPointsForPart(part: ExamPartType): number {
   if (part === 'part_2_true_false') return 1.0;
   if (part === 'part_3_short_answer') return 0.5;
+  if (part === 'part_4_essay') return 2.0;
   return 0.25;
 }
 
 export function getExamPartShortLabel(part: ExamPartType): string {
   if (part === 'part_2_true_false') return 'Phần II (Đúng / Sai)';
   if (part === 'part_3_short_answer') return 'Phần III (Trả lời ngắn)';
+  if (part === 'part_4_essay') return 'Phần IV (Tự luận)';
   return 'Phần I (Trắc nghiệm)';
 }
 
 /**
- * Chuyển đổi loại câu hỏi giữa Trắc nghiệm (MCQ), Đúng/Sai (ĐS) và Trả lời ngắn (TLN)
+ * Chuyển đổi loại câu hỏi giữa Trắc nghiệm (MCQ), Đúng/Sai (ĐS), Trả lời ngắn (TLN) và Tự luận (TL)
  * mà vẫn giữ nguyên toàn bộ ảnh cắt đề bài, khối đáp án, nội dung đề bài và lời giải.
  */
 export function convertQuestionPart(question: Question, targetPart: ExamPartType): Question {
@@ -129,10 +135,26 @@ export function convertQuestionPart(question: Question, targetPart: ExamPartType
     return converted;
   }
 
+  if (targetPart === 'part_4_essay') {
+    const sampleAnswer =
+      question.part === 'part_3_short_answer'
+        ? question.correctAnswer
+        : question.part === 'part_1_mcq'
+        ? `Đáp án ${question.correctAnswer}`
+        : '';
+    const converted: QuestionPart4Essay = {
+      ...baseFields,
+      part: 'part_4_essay',
+      sampleAnswer,
+      points: getDefaultPointsForPart('part_4_essay'),
+    };
+    return converted;
+  }
+
   const converted: QuestionPart3ShortAnswer = {
     ...baseFields,
     part: 'part_3_short_answer',
-    correctAnswer: '',
+    correctAnswer: question.part === 'part_4_essay' ? (question.sampleAnswer || '').slice(0, 4) : '',
     points: getDefaultPointsForPart('part_3_short_answer'),
   };
   return converted;

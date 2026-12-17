@@ -3,6 +3,7 @@ import {
   Exam,
   ExamGrade,
   Question,
+  QuestionPart4Essay,
   ExamPartType,
   Classroom,
   ScoreVisibilityMode,
@@ -184,7 +185,7 @@ export const TeacherPortalView: React.FC<TeacherPortalViewProps> = ({
   const [editQuestionDisplayMode, setEditQuestionDisplayMode] = useState<ExamQuestionDisplayMode>('all');
   const [editQuestions, setEditQuestions] = useState<Question[]>([]);
   const [editExpandedQuestionIds, setEditExpandedQuestionIds] = useState<Record<string, boolean>>({});
-  const [editFilterPart, setEditFilterPart] = useState<'all' | 'part_1_mcq' | 'part_2_true_false' | 'part_3_short_answer'>('all');
+  const [editFilterPart, setEditFilterPart] = useState<'all' | ExamPartType>('all');
   const [editExamError, setEditExamError] = useState<string | null>(null);
   const [isSavingEditedExam, setIsSavingEditedExam] = useState<boolean>(false);
 
@@ -245,8 +246,8 @@ export const TeacherPortalView: React.FC<TeacherPortalViewProps> = ({
   const [editingQuestionId, setEditingQuestionId] = useState<string | null>(null);
   const [questionModalError, setQuestionModalError] = useState<string | null>(null);
 
-  // Form state cho câu hỏi đang tạo/sửa (CHỈ GỒM: part_1_mcq, part_2_true_false, part_3_short_answer)
-  const [modalPart, setModalPart] = useState<'part_1_mcq' | 'part_2_true_false' | 'part_3_short_answer'>('part_1_mcq');
+  // Form state cho câu hỏi đang tạo/sửa (gồm: part_1_mcq, part_2_true_false, part_3_short_answer, part_4_essay)
+  const [modalPart, setModalPart] = useState<ExamPartType>('part_1_mcq');
   const [modalPrompt, setModalPrompt] = useState('');
   const [modalLatex, setModalLatex] = useState('');
   const [modalExplanation, setModalExplanation] = useState('');
@@ -272,8 +273,9 @@ export const TeacherPortalView: React.FC<TeacherPortalViewProps> = ({
   const [modalTfC, setModalTfC] = useState({ text: '', isCorrect: true });
   const [modalTfD, setModalTfD] = useState({ text: '', isCorrect: true });
 
-  // State riêng cho Phần 3 (Trả lời ngắn <= 4 ký tự)
+  // State riêng cho Phần 3 (Trả lời ngắn <= 4 ký tự) & Phần 4 (Tự luận)
   const [modalShortAnswer, setModalShortAnswer] = useState('');
+  const [modalSampleAnswer, setModalSampleAnswer] = useState('');
 
   // Chủ đề, mức độ & mô phỏng 3D/Thí nghiệm đính kèm cho câu hỏi
   const [modalTopic, setModalTopic] = useState('');
@@ -284,6 +286,7 @@ export const TeacherPortalView: React.FC<TeacherPortalViewProps> = ({
   const promptInputRef = useRef<HTMLTextAreaElement>(null);
   const latexInputRef = useRef<HTMLInputElement>(null);
   const explanationInputRef = useRef<HTMLTextAreaElement>(null);
+  const sampleAnswerInputRef = useRef<HTMLTextAreaElement>(null);
   const aiLatexTextareaRef = useRef<HTMLTextAreaElement>(null);
   const optionInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const [focusedMcqKey, setFocusedMcqKey] = useState<'A' | 'B' | 'C' | 'D'>('A');
@@ -413,7 +416,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
   // Phân tích nhanh cấu trúc, thống kê câu hỏi & lỗi cú pháp ngay khi giáo viên nhập mã LaTeX
   const latexLiveDiag = useMemo(() => {
     if (aiInputMethod !== 'latex' || !aiLatexText.trim()) {
-      return { total: 0, p1: 0, p2: 0, p3: 0, issues: [] as string[], previewQuestions: [] as Question[] };
+      return { total: 0, p1: 0, p2: 0, p3: 0, p4: 0, issues: [] as string[], previewQuestions: [] as Question[] };
     }
     const issues = validateLatexSyntax(aiLatexText);
     try {
@@ -421,9 +424,10 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
       const p1 = quick.questions.filter((q) => q.part === 'part_1_mcq').length;
       const p2 = quick.questions.filter((q) => q.part === 'part_2_true_false').length;
       const p3 = quick.questions.filter((q) => q.part === 'part_3_short_answer').length;
-      return { total: quick.questions.length, p1, p2, p3, issues, previewQuestions: quick.questions };
+      const p4 = quick.questions.filter((q) => q.part === 'part_4_essay').length;
+      return { total: quick.questions.length, p1, p2, p3, p4, issues, previewQuestions: quick.questions };
     } catch {
-      return { total: 0, p1: 0, p2: 0, p3: 0, issues, previewQuestions: [] as Question[] };
+      return { total: 0, p1: 0, p2: 0, p3: 0, p4: 0, issues, previewQuestions: [] as Question[] };
     }
   }, [aiInputMethod, aiLatexText, aiGrade, aiDuration]);
 
@@ -1087,7 +1091,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
           explanation: '',
           points: 1.0,
         };
-      } else {
+      } else if (partType === 'part_3_short_answer') {
         newQuestion = {
           id: newId,
           part: 'part_3_short_answer',
@@ -1096,6 +1100,16 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
           correctAnswer: '0',
           explanation: '',
           points: 0.5,
+        };
+      } else {
+        newQuestion = {
+          id: newId,
+          part: 'part_4_essay',
+          questionNumber: nextNum,
+          prompt: 'Nhập câu hỏi tự luận (trình bày chi tiết lời giải, hỗ trợ $...$)...',
+          sampleAnswer: '',
+          explanation: '',
+          points: 2.0,
         };
       }
       const nextQuestions = [...prev.questions, newQuestion];
@@ -1165,7 +1179,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
   };
 
   // Mở modal để tạo câu hỏi mới
-  const handleOpenAddQuestion = (partType: 'part_1_mcq' | 'part_2_true_false' | 'part_3_short_answer' = 'part_1_mcq') => {
+  const handleOpenAddQuestion = (partType: ExamPartType = 'part_1_mcq') => {
     setEditingQuestionId(null);
     setModalPart(partType);
     setModalPrompt('');
@@ -1194,6 +1208,9 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
     } else if (partType === 'part_3_short_answer') {
       setModalPoints(0.5);
       setModalShortAnswer('');
+    } else {
+      setModalPoints(2.0);
+      setModalSampleAnswer('');
     }
 
     setQuestionModalError(null);
@@ -1223,8 +1240,10 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
       setModalTfB({ text: '', isCorrect: false });
       setModalTfC({ text: '', isCorrect: true });
       setModalTfD({ text: '', isCorrect: false });
-    } else {
+    } else if (modalPart === 'part_3_short_answer') {
       setModalShortAnswer('');
+    } else {
+      setModalSampleAnswer('');
     }
   };
 
@@ -1262,6 +1281,8 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
       setModalTfD({ text: d?.text || '', isCorrect: d?.isCorrect ?? false });
     } else if (q.part === 'part_3_short_answer') {
       setModalShortAnswer(q.correctAnswer);
+    } else if (q.part === 'part_4_essay') {
+      setModalSampleAnswer(q.sampleAnswer || '');
     }
 
     setShowQuestionModal(true);
@@ -1402,7 +1423,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
         difficulty: modalDifficulty,
         interactiveEmbed: modalInteractiveEmbed,
       };
-    } else {
+    } else if (modalPart === 'part_3_short_answer') {
       const sanitized = modalShortAnswer.trim().replace(/\s+/g, '');
       if (!sanitized) {
         setQuestionModalError('Vui lòng nhập đáp án cho câu hỏi trả lời ngắn!');
@@ -1429,6 +1450,25 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
         difficulty: modalDifficulty,
         interactiveEmbed: modalInteractiveEmbed,
       };
+    } else {
+      const essayQ: QuestionPart4Essay = {
+        id: editingQuestionId || `q_${Date.now()}`,
+        part: 'part_4_essay',
+        questionNumber,
+        prompt: modalPrompt.trim() || `Câu ${questionNumber}. Trình bày lời giải chi tiết bài toán:`,
+        latex: modalLatex.trim() || undefined,
+        sampleAnswer: modalSampleAnswer.trim() || undefined,
+        explanation: modalExplanation.trim() || modalSampleAnswer.trim(),
+        points: modalPoints || 2.0,
+        imageAttachment: modalImageAttachment || undefined,
+        pdfAttachmentUrl: modalImageAttachment || undefined,
+        optionsAttachmentUrl: modalOptionsAttachmentUrl || undefined,
+        pdfAttachmentName: modalPdfName || undefined,
+        topic: modalTopic.trim() || undefined,
+        difficulty: modalDifficulty,
+        interactiveEmbed: modalInteractiveEmbed,
+      };
+      newQuestion = essayQ;
     }
 
     const applyUpdate = (prev: Question[]) =>
@@ -1674,15 +1714,16 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
     }
   };
 
-  // Tự động phân bổ lại điểm số chuẩn 10.0đ của Bộ GD&ĐT
+  // Tự động phân bổ lại điểm số chuẩn Bộ GD&ĐT (bảo toàn điểm câu tự luận)
   const handleAutoNormalizePoints = () => {
     const updated = manualQuestions.map((q) => {
       if (q.part === 'part_1_mcq') return { ...q, points: 0.25 };
       if (q.part === 'part_2_true_false') return { ...q, points: 1.0 };
-      return { ...q, points: 0.5 };
+      if (q.part === 'part_3_short_answer') return { ...q, points: 0.5 };
+      return { ...q, points: q.points > 0 ? q.points : 2.0 };
     });
     setManualQuestions(updated);
-    setPublishSuccessMessage('Đã phân bổ lại điểm số chuẩn Bộ GD: Phần 1 (0.25đ), Phần 2 (1.0đ), Phần 3 (0.5đ)!');
+    setPublishSuccessMessage('Đã phân bổ lại điểm số: Phần 1 (0.25đ), Phần 2 (1.0đ), Phần 3 (0.5đ), Phần 4 tự luận giữ nguyên!');
     setTimeout(() => setPublishSuccessMessage(null), 3000);
   };
 
@@ -1796,6 +1837,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
     part1: manualQuestions.filter((q) => q.part === 'part_1_mcq').length,
     part2: manualQuestions.filter((q) => q.part === 'part_2_true_false').length,
     part3: manualQuestions.filter((q) => q.part === 'part_3_short_answer').length,
+    part4: manualQuestions.filter((q) => q.part === 'part_4_essay').length,
   };
 
   return (
@@ -2266,8 +2308,8 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
             </div>
           </div>
 
-          {/* Statistics Bar: Chỉ hiển thị 3 phần (Phần 4 tự luận đã xóa) */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          {/* Statistics Bar: 4 phần thi chuẩn */}
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 tabular-nums">
             <div className="p-4 rounded-2xl bg-white border border-slate-200 text-center shadow-xs">
               <span className="text-[11px] text-slate-500 font-semibold block uppercase">Tổng Câu Hỏi</span>
               <span className="text-2xl font-black text-slate-900 font-mono mt-0.5 block">
@@ -2286,12 +2328,12 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
               <span className="text-[10px] text-blue-600 font-bold">4 phương án</span>
             </div>
 
-            <div className="p-4 rounded-2xl bg-purple-50 border border-purple-200 text-center shadow-xs">
-              <span className="text-[11px] text-purple-700 font-semibold block uppercase">Phần 2: Đúng / Sai</span>
-              <span className="text-2xl font-black text-purple-900 font-mono mt-0.5 block">
+            <div className="p-4 rounded-2xl bg-teal-50 border border-teal-200 text-center shadow-xs">
+              <span className="text-[11px] text-teal-700 font-semibold block uppercase">Phần 2: Đúng / Sai</span>
+              <span className="text-2xl font-black text-teal-900 font-mono mt-0.5 block">
                 {partCounts.part2}
               </span>
-              <span className="text-[10px] text-purple-600 font-bold">4 ý độc lập</span>
+              <span className="text-[10px] text-teal-600 font-bold">4 ý độc lập</span>
             </div>
 
             <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-center shadow-xs">
@@ -2301,40 +2343,55 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
               </span>
               <span className="text-[10px] text-amber-600 font-bold">≤ 4 ký tự</span>
             </div>
+
+            <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 text-center shadow-xs col-span-2 sm:col-span-1">
+              <span className="text-[11px] text-emerald-700 font-semibold block uppercase">Phần 4: Tự Luận</span>
+              <span className="text-2xl font-black text-emerald-900 font-mono mt-0.5 block">
+                {partCounts.part4}
+              </span>
+              <span className="text-[10px] text-emerald-600 font-bold">Chấm tự luận</span>
+            </div>
           </div>
 
-          {/* Quick Action Strip (Bỏ Phần 4 Tự Luận) */}
+          {/* Quick Action Strip */}
           <div className="bg-white p-4 rounded-3xl border border-slate-200 flex flex-wrap items-center justify-between gap-3 shadow-xs">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs font-bold text-slate-500 mr-1">Thêm câu hỏi:</span>
               <button
                 onClick={() => handleOpenAddQuestion('part_1_mcq')}
-                className="px-3.5 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 font-bold text-xs border border-blue-200 flex items-center gap-1.5 transition-colors"
+                className="px-3.5 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 font-bold text-xs border border-blue-200 flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Plus size={14} />
                 <span>+ Phần 1 (MCQ)</span>
               </button>
               <button
                 onClick={() => handleOpenAddQuestion('part_2_true_false')}
-                className="px-3.5 py-1.5 rounded-xl bg-purple-50 hover:bg-purple-100 text-purple-700 font-bold text-xs border border-purple-200 flex items-center gap-1.5 transition-colors"
+                className="px-3.5 py-1.5 rounded-xl bg-teal-50 hover:bg-teal-100 text-teal-700 font-bold text-xs border border-teal-200 flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Plus size={14} />
                 <span>+ Phần 2 (Đúng/Sai)</span>
               </button>
               <button
                 onClick={() => handleOpenAddQuestion('part_3_short_answer')}
-                className="px-3.5 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-700 font-bold text-xs border border-amber-200 flex items-center gap-1.5 transition-colors"
+                className="px-3.5 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-700 font-bold text-xs border border-amber-200 flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Plus size={14} />
                 <span>+ Phần 3 (Trả lời ngắn)</span>
               </button>
+              <button
+                onClick={() => handleOpenAddQuestion('part_4_essay')}
+                className="px-3.5 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-bold text-xs border border-emerald-200 flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Plus size={14} />
+                <span>+ Phần 4 (Tự luận)</span>
+              </button>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
               <button
                 type="button"
                 onClick={() => setShowClearAllModal(true)}
-                className="px-3.5 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-xs border border-rose-200 transition-colors flex items-center gap-1.5"
+                className="px-3.5 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-xs border border-rose-200 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
                 title="Xóa toàn bộ câu hỏi để làm lại từ đầu"
               >
                 <Trash2 size={14} />
@@ -2344,14 +2401,14 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
               <button
                 type="button"
                 onClick={handleAutoNormalizePoints}
-                className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs border border-slate-200 transition-colors"
+                className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs border border-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 Chuẩn Hóa Điểm Bộ GD
               </button>
 
               <button
                 onClick={handleRequestPublishExam}
-                className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-xs flex items-center gap-1.5 transition-all"
+                className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-xs flex items-center gap-1.5 transition-all whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <CheckCircle2 size={16} />
                 <span>
@@ -2379,7 +2436,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                   <button
                     type="button"
                     onClick={() => handleOpenAddQuestion('part_1_mcq')}
-                    className="px-4 py-2 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 font-bold text-xs border border-blue-200 flex items-center gap-1.5 transition-colors shadow-2xs"
+                    className="px-4 py-2 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 font-bold text-xs border border-blue-200 flex items-center gap-1.5 transition-colors shadow-2xs cursor-pointer"
                   >
                     <Plus size={14} />
                     <span>+ Phần 1: Trắc Nghiệm 4 Chọn 1 (0.25đ)</span>
@@ -2387,7 +2444,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                   <button
                     type="button"
                     onClick={() => handleOpenAddQuestion('part_2_true_false')}
-                    className="px-4 py-2 rounded-xl bg-purple-50 hover:bg-purple-100 text-purple-700 font-bold text-xs border border-purple-200 flex items-center gap-1.5 transition-colors shadow-2xs"
+                    className="px-4 py-2 rounded-xl bg-teal-50 hover:bg-teal-100 text-teal-700 font-bold text-xs border border-teal-200 flex items-center gap-1.5 transition-colors shadow-2xs cursor-pointer"
                   >
                     <Plus size={14} />
                     <span>+ Phần 2: Đúng / Sai 4 Ý (1.0đ)</span>
@@ -2395,10 +2452,18 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                   <button
                     type="button"
                     onClick={() => handleOpenAddQuestion('part_3_short_answer')}
-                    className="px-4 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-700 font-bold text-xs border border-amber-200 flex items-center gap-1.5 transition-colors shadow-2xs"
+                    className="px-4 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-700 font-bold text-xs border border-amber-200 flex items-center gap-1.5 transition-colors shadow-2xs cursor-pointer"
                   >
                     <Plus size={14} />
                     <span>+ Phần 3: Trả Lời Ngắn (0.5đ)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleOpenAddQuestion('part_4_essay')}
+                    className="px-4 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-bold text-xs border border-emerald-200 flex items-center gap-1.5 transition-colors shadow-2xs cursor-pointer"
+                  >
+                    <Plus size={14} />
+                    <span>+ Phần 4: Tự Luận (2.0đ)</span>
                   </button>
                 </div>
               </div>
@@ -2417,7 +2482,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                     <span className="w-7 h-7 rounded-lg bg-blue-600 text-white font-bold flex items-center justify-center text-xs">
                       {idx + 1}
                     </span>
-                    <div className="inline-flex items-center bg-slate-100 p-0.5 rounded-lg border border-slate-200 text-[10px] font-bold">
+                    <div className="inline-flex flex-wrap items-center bg-slate-100 p-0.5 rounded-lg border border-slate-200 text-[10px] font-bold">
                       <button
                         type="button"
                         onClick={() =>
@@ -2442,7 +2507,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                         }
                         className={`px-2 py-0.5 rounded-md transition-all cursor-pointer ${
                           q.part === 'part_2_true_false'
-                            ? 'bg-purple-600 text-white shadow-2xs'
+                            ? 'bg-teal-600 text-white shadow-2xs'
                             : 'text-slate-600 hover:text-slate-900 hover:bg-white/70'
                         }`}
                       >
@@ -2462,6 +2527,21 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                         }`}
                       >
                         Trả lời ngắn
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setManualQuestions((prev) =>
+                            prev.map((item) => (item.id === q.id ? convertQuestionPart(item, 'part_4_essay') : item))
+                          )
+                        }
+                        className={`px-2 py-0.5 rounded-md transition-all cursor-pointer ${
+                          q.part === 'part_4_essay'
+                            ? 'bg-emerald-600 text-white shadow-2xs'
+                            : 'text-slate-600 hover:text-slate-900 hover:bg-white/70'
+                        }`}
+                      >
+                        Tự luận
                       </button>
                     </div>
                     <span className="text-slate-400 font-mono">({q.points} điểm)</span>
@@ -2580,7 +2660,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                       >
                         <div className="flex items-center justify-between gap-3">
                           <div className="flex items-center gap-2 flex-1 min-w-0 text-xs">
-                            <span className="font-bold text-purple-700 shrink-0">{item.subKey})</span>
+                            <span className="font-bold text-teal-700 shrink-0">{item.subKey})</span>
                             {item.text && (
                               <div className="flex-1 min-w-0">
                                 <MathView math={item.text} />
@@ -2612,6 +2692,22 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                     <span className="font-mono font-black text-amber-800 text-sm bg-white px-3 py-1 rounded-lg border border-amber-300">
                       {q.correctAnswer}
                     </span>
+                  </div>
+                )}
+
+                {/* Render Summary for Part 4 (Tự luận) */}
+                {q.part === 'part_4_essay' && (
+                  <div className="p-3 bg-emerald-50/70 rounded-xl border border-emerald-200 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-emerald-900 text-xs">Bài tập tự luận (Chấm thủ công bởi giáo viên)</span>
+                      <span className="text-[11px] font-mono font-bold text-emerald-700">Tối đa {q.points}đ</span>
+                    </div>
+                    {q.sampleAnswer && (
+                      <div className="text-[11px] text-emerald-950 bg-white/90 rounded-lg border border-emerald-200 px-2.5 py-2 leading-relaxed">
+                        <span className="font-bold text-emerald-800">Hướng dẫn chấm / Đáp án mẫu: </span>
+                        <MathView math={q.sampleAnswer} />
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -2938,12 +3034,12 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                       {latexLiveDiag.total > 0 && (
                         <>
                           <span className="px-2 py-0.5 rounded-lg bg-blue-50 text-blue-800 border border-blue-200 font-bold">
-                            Nhận diện sơ bộ: {latexLiveDiag.total} câu (P1: {latexLiveDiag.p1} · P2: {latexLiveDiag.p2} · P3: {latexLiveDiag.p3})
+                            Nhận diện sơ bộ: {latexLiveDiag.total} câu (P1: {latexLiveDiag.p1} · P2: {latexLiveDiag.p2} · P3: {latexLiveDiag.p3}{latexLiveDiag.p4 > 0 ? ` · P4: ${latexLiveDiag.p4}` : ''})
                           </span>
                           <button
                             type="button"
                             onClick={() => setShowLatexQuickPreview((prev) => !prev)}
-                            className="px-2.5 py-0.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 font-bold flex items-center gap-1 transition-colors cursor-pointer"
+                            className="px-2.5 py-0.5 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200 font-bold flex items-center gap-1 transition-colors cursor-pointer"
                           >
                             <Eye size={12} />
                             <span>{showLatexQuickPreview ? 'Ẩn xem trước' : 'Xem trước hiển thị'}</span>
@@ -2960,10 +3056,10 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                 </div>
 
                 {showLatexQuickPreview && latexLiveDiag.previewQuestions.length > 0 && (
-                  <div className="mt-2 rounded-2xl border border-indigo-200 bg-indigo-50/40 p-4 space-y-3 max-h-80 overflow-y-auto">
-                    <div className="flex items-center justify-between text-xs font-extrabold text-indigo-950">
+                  <div className="mt-2 rounded-2xl border border-sky-200 bg-sky-50/40 p-4 space-y-3 max-h-80 overflow-y-auto">
+                    <div className="flex items-center justify-between text-xs font-extrabold text-slate-900">
                       <span>Xem trước {Math.min(5, latexLiveDiag.previewQuestions.length)}/{latexLiveDiag.previewQuestions.length} câu nhận diện từ mã LaTeX</span>
-                      <span className="text-[11px] font-semibold text-indigo-700">Nhấn "Phân Tích & Bóc Tách Mã LaTeX" bên dưới để tạo đề hoàn chỉnh</span>
+                      <span className="text-[11px] font-semibold text-blue-700">Nhấn "Phân Tích & Bóc Tách Mã LaTeX" bên dưới để tạo đề hoàn chỉnh</span>
                     </div>
                     <div className="space-y-2.5">
                       {latexLiveDiag.previewQuestions.slice(0, 5).map((q, idx) => (
@@ -2971,7 +3067,13 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                           <div className="flex items-center justify-between gap-2">
                             <span className="font-extrabold text-blue-700">Câu {idx + 1}</span>
                             <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-600 font-bold text-[10px]">
-                              {q.part === 'part_1_mcq' ? 'Phần I · Trắc nghiệm' : q.part === 'part_2_true_false' ? 'Phần II · Đúng/Sai' : 'Phần III · Trả lời ngắn'}
+                              {q.part === 'part_1_mcq'
+                                ? 'Phần I · Trắc nghiệm'
+                                : q.part === 'part_2_true_false'
+                                ? 'Phần II · Đúng/Sai'
+                                : q.part === 'part_3_short_answer'
+                                ? 'Phần III · Trả lời ngắn'
+                                : 'Phần IV · Tự luận'}
                             </span>
                           </div>
                           <div className="text-slate-900 leading-relaxed">
@@ -3012,6 +3114,11 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                           {q.part === 'part_3_short_answer' && (
                             <div className="text-[11px] font-bold text-emerald-700">
                               Đáp số: <span className="font-mono px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200">{q.correctAnswer}</span>
+                            </div>
+                          )}
+                          {q.part === 'part_4_essay' && (
+                            <div className="text-[11px] font-semibold text-emerald-700 bg-emerald-50/60 px-2.5 py-1 rounded-lg border border-emerald-200">
+                              Câu hỏi tự luận · {q.points}đ
                             </div>
                           )}
                         </div>
@@ -3240,6 +3347,12 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                     <span>Phần II: <strong>{aiParsedExam.questions.filter(q => q.part === 'part_2_true_false').length} câu</strong></span>
                     <span>·</span>
                     <span>Phần III: <strong>{aiParsedExam.questions.filter(q => q.part === 'part_3_short_answer').length} câu</strong></span>
+                    {aiParsedExam.questions.some(q => q.part === 'part_4_essay') && (
+                      <>
+                        <span>·</span>
+                        <span>Phần IV (Tự luận): <strong>{aiParsedExam.questions.filter(q => q.part === 'part_4_essay').length} câu</strong></span>
+                      </>
+                    )}
                     <span>·</span>
                     <span className="font-mono text-emerald-900 font-extrabold text-sm">
                       Tổng điểm: {aiParsedExam.totalPoints.toFixed(2)}đ
@@ -3466,7 +3579,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                     <button
                       type="button"
                       onClick={() => handleAddAiQuestion('part_2_true_false')}
-                      className="px-3 py-1.5 rounded-xl bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-200 font-bold inline-flex items-center gap-1 cursor-pointer"
+                      className="px-3 py-1.5 rounded-xl bg-white hover:bg-teal-50 text-teal-700 border border-teal-200 font-bold inline-flex items-center gap-1 cursor-pointer"
                     >
                       <Plus size={13} />
                       <span>Phần II (Đúng/Sai)</span>
@@ -3474,10 +3587,18 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                     <button
                       type="button"
                       onClick={() => handleAddAiQuestion('part_3_short_answer')}
-                      className="px-3 py-1.5 rounded-xl bg-white hover:bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold inline-flex items-center gap-1 cursor-pointer"
+                      className="px-3 py-1.5 rounded-xl bg-white hover:bg-amber-50 text-amber-700 border border-amber-200 font-bold inline-flex items-center gap-1 cursor-pointer"
                     >
                       <Plus size={13} />
                       <span>Phần III (Trả lời ngắn)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleAddAiQuestion('part_4_essay')}
+                      className="px-3 py-1.5 rounded-xl bg-white hover:bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Plus size={13} />
+                      <span>Phần IV (Tự luận)</span>
                     </button>
                   </div>
                 </div>
@@ -3550,42 +3671,65 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
               </div>
             </div>
 
-            {/* Chọn Loại Câu Hỏi (ĐÃ LOẠI BỎ PHẦN 4 TỰ LUẬN) */}
+            {/* Chọn Loại Câu Hỏi (4 phần thi chuẩn) */}
             <div className="space-y-1 text-xs">
               <label className="font-bold text-slate-700">Chọn cấu trúc phần thi:</label>
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                 <button
                   type="button"
-                  onClick={() => setModalPart('part_1_mcq')}
-                  className={`p-2.5 rounded-xl border font-bold text-xs transition-all ${
+                  onClick={() => {
+                    setModalPart('part_1_mcq');
+                    if (!editingQuestionId) setModalPoints(0.25);
+                  }}
+                  className={`p-2.5 rounded-xl border font-bold text-xs transition-all cursor-pointer ${
                     modalPart === 'part_1_mcq'
                       ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
-                      : 'bg-slate-50 text-slate-700 border-slate-200'
+                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
                   }`}
                 >
                   Phần 1: MCQ (0.25đ)
                 </button>
                 <button
                   type="button"
-                  onClick={() => setModalPart('part_2_true_false')}
-                  className={`p-2.5 rounded-xl border font-bold text-xs transition-all ${
+                  onClick={() => {
+                    setModalPart('part_2_true_false');
+                    if (!editingQuestionId) setModalPoints(1.0);
+                  }}
+                  className={`p-2.5 rounded-xl border font-bold text-xs transition-all cursor-pointer ${
                     modalPart === 'part_2_true_false'
-                      ? 'bg-purple-600 text-white border-purple-600 shadow-xs'
-                      : 'bg-slate-50 text-slate-700 border-slate-200'
+                      ? 'bg-teal-600 text-white border-teal-600 shadow-xs'
+                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
                   }`}
                 >
-                  Phần 2: Đúng / Sai (1.0đ)
+                  Phần 2: Đúng/Sai (1.0đ)
                 </button>
                 <button
                   type="button"
-                  onClick={() => setModalPart('part_3_short_answer')}
-                  className={`p-2.5 rounded-xl border font-bold text-xs transition-all ${
+                  onClick={() => {
+                    setModalPart('part_3_short_answer');
+                    if (!editingQuestionId) setModalPoints(0.5);
+                  }}
+                  className={`p-2.5 rounded-xl border font-bold text-xs transition-all cursor-pointer ${
                     modalPart === 'part_3_short_answer'
                       ? 'bg-amber-600 text-white border-amber-600 shadow-xs'
-                      : 'bg-slate-50 text-slate-700 border-slate-200'
+                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
                   }`}
                 >
-                  Phần 3: Trả Lời Ngắn (0.5đ)
+                  Phần 3: Ngắn (0.5đ)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setModalPart('part_4_essay');
+                    if (!editingQuestionId) setModalPoints(2.0);
+                  }}
+                  className={`p-2.5 rounded-xl border font-bold text-xs transition-all cursor-pointer ${
+                    modalPart === 'part_4_essay'
+                      ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  Phần 4: Tự Luận (2.0đ)
                 </button>
               </div>
             </div>
@@ -3827,9 +3971,9 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
             )}
 
             {modalPart === 'part_2_true_false' && (
-              <div className="space-y-2.5 p-3.5 rounded-2xl bg-purple-50/40 border border-purple-200 text-xs">
+              <div className="space-y-2.5 p-3.5 rounded-2xl bg-teal-50/40 border border-teal-200 text-xs">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <span className="font-bold text-purple-900">4 Mệnh đề Đúng / Sai (a, b, c, d) — đang chèn vào ý: {focusedTfKey})</span>
+                  <span className="font-bold text-teal-900">4 Mệnh đề Đúng / Sai (a, b, c, d) — đang chèn vào ý: {focusedTfKey})</span>
                 </div>
                 <LatexSymbolToolbar
                   targetRef={{ current: optionInputRefs.current[`tf_${focusedTfKey}`] || null }}
@@ -3858,7 +4002,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                 ].map((item) => (
                   <div key={item.key} className="space-y-1">
                     <div className="flex items-center gap-2">
-                      <span className="font-bold text-purple-800 w-4 shrink-0">{item.key})</span>
+                      <span className="font-bold text-teal-800 w-4 shrink-0">{item.key})</span>
                       <input
                         ref={(el) => {
                           optionInputRefs.current[`tf_${item.key}`] = el;
@@ -3868,7 +4012,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                         onFocus={() => setFocusedTfKey(item.key)}
                         onChange={(e) => item.set({ ...item.st, text: e.target.value })}
                         placeholder={`Mệnh đề ${item.key} (VD: $f'(1) = 0$)`}
-                        className="flex-1 h-9 px-3 rounded-xl border border-slate-300 bg-white font-mono text-xs focus:border-purple-600 focus:outline-none"
+                        className="flex-1 h-9 px-3 rounded-xl border border-slate-300 bg-white font-mono text-xs focus:border-teal-600 focus:outline-none"
                       />
                       <button
                         type="button"
@@ -3901,6 +4045,36 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                   placeholder="VD: 4 hoặc 1/2 hoặc -3.5"
                   className="w-full h-10 px-3 rounded-xl border border-slate-300 font-mono font-bold"
                 />
+              </div>
+            )}
+
+            {modalPart === 'part_4_essay' && (
+              <div className="space-y-2 p-3.5 rounded-2xl bg-emerald-50/50 border border-emerald-200 text-xs">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <label className="font-bold text-emerald-900">
+                    Đáp án mẫu / Biểu điểm hướng dẫn chấm tự luận (Tùy chọn)
+                  </label>
+                  <span className="text-[11px] text-emerald-700 font-medium">
+                    Giáo viên sẽ chấm điểm trực tiếp bài làm học sinh
+                  </span>
+                </div>
+                <LatexSymbolToolbar
+                  targetRef={sampleAnswerInputRef}
+                  value={modalSampleAnswer}
+                  onChange={setModalSampleAnswer}
+                  mode="inline"
+                />
+                <textarea
+                  ref={sampleAnswerInputRef}
+                  rows={3}
+                  value={modalSampleAnswer}
+                  onChange={(e) => setModalSampleAnswer(e.target.value)}
+                  placeholder="VD: Bước 1 (0.5đ): Tính đạo hàm $f'(x) = 3x^2 - 6x$. Bước 2 (1.0đ): Lập bảng biến thiên..."
+                  className="w-full p-2.5 rounded-xl border border-emerald-300 bg-white text-xs focus:border-emerald-600 focus:outline-none"
+                />
+                {modalSampleAnswer && /[$\\^_=<>]/.test(modalSampleAnswer) && (
+                  <LatexLivePreview value={modalSampleAnswer} label="Xem trước đáp án mẫu" />
+                )}
               </div>
             )}
 
@@ -4101,7 +4275,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
               <div className="flex items-center justify-between gap-2">
                 <span className="text-slate-500 font-semibold">Số lượng câu hỏi:</span>
                 <span className="font-bold text-slate-800">
-                  {manualQuestions.length} câu (P1: {partCounts.part1}, P2: {partCounts.part2}, P3: {partCounts.part3})
+                  {manualQuestions.length} câu (P1: {partCounts.part1}, P2: {partCounts.part2}, P3: {partCounts.part3}{partCounts.part4 > 0 ? `, P4: ${partCounts.part4}` : ''})
                 </span>
               </div>
 
@@ -4281,13 +4455,13 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
               title: 'Kho đề tổng hợp',
               shortCode: 'TH',
               subtitle: 'Đề tổng hợp, chuyên đề & thi thử',
-              cardSurfaceClass: 'bg-gradient-to-br from-violet-50 to-purple-50/70 border-violet-200 hover:border-violet-400',
-              activeCardClass: 'bg-gradient-to-br from-violet-50 to-purple-50 border-violet-600 ring-2 ring-violet-500/30',
-              badgeBgClass: 'bg-violet-600 text-white',
-              countTextClass: 'text-violet-700',
-              sectionBorderClass: 'border-violet-200',
-              sectionHeaderClass: 'bg-violet-50/85 hover:bg-violet-100/75 border-violet-200/80',
-              sectionCountClass: 'text-violet-700',
+              cardSurfaceClass: 'bg-gradient-to-br from-sky-50 to-cyan-50/70 border-sky-200 hover:border-sky-400',
+              activeCardClass: 'bg-gradient-to-br from-sky-50 to-cyan-50 border-sky-600 ring-2 ring-sky-500/30',
+              badgeBgClass: 'bg-sky-600 text-white',
+              countTextClass: 'text-sky-700',
+              sectionBorderClass: 'border-sky-200',
+              sectionHeaderClass: 'bg-sky-50/85 hover:bg-sky-100/75 border-sky-200/80',
+              sectionCountClass: 'text-sky-700',
               rawExams: sortExamsByTitle(examsList.filter((ex) => normalizeExamGrade(ex.grade) === 'tong_hop')),
             },
           ] as const
@@ -4336,7 +4510,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                       <span aria-hidden="true">·</span>
                       <span className="text-indigo-700 font-semibold">{totalAssignedAll} đã giao lớp</span>
                       <span aria-hidden="true">·</span>
-                      <span className="text-purple-700 font-semibold">{totalRepoOnlyAll} lưu trong kho</span>
+                      <span className="text-teal-700 font-semibold">{totalRepoOnlyAll} lưu trong kho</span>
                     </p>
                   </div>
                 </div>
@@ -4603,7 +4777,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                                           </span>
                                         </span>
                                       ) : (
-                                        <span className="inline-flex items-center text-[11px] font-semibold text-purple-700 bg-purple-50 border border-purple-200 px-2 py-0.5 rounded-md whitespace-nowrap">
+                                        <span className="inline-flex items-center text-[11px] font-semibold text-teal-700 bg-teal-50 border border-teal-200 px-2 py-0.5 rounded-md whitespace-nowrap">
                                           Lưu trong kho
                                         </span>
                                       )}
@@ -4816,7 +4990,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                                         setExamToShuffle(exam);
                                         setShuffleCount(4);
                                       }}
-                                      className="px-2.5 py-1.5 rounded-lg bg-violet-50 hover:bg-violet-100 text-violet-700 border border-violet-200 font-semibold text-xs flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                                      className="px-2.5 py-1.5 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 font-semibold text-xs flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
                                       title="Nhân bản và xáo trộn thứ tự câu hỏi/đáp án thành nhiều mã đề (101, 102...)"
                                     >
                                       <Shuffle size={13} />
@@ -5203,6 +5377,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
         const editPart1Count = editQuestions.filter((q) => q.part === 'part_1_mcq').length;
         const editPart2Count = editQuestions.filter((q) => q.part === 'part_2_true_false').length;
         const editPart3Count = editQuestions.filter((q) => q.part === 'part_3_short_answer').length;
+        const editPart4Count = editQuestions.filter((q) => q.part === 'part_4_essay').length;
         const filteredWithIndices = editQuestions
           .map((q, idx) => ({ q, idx }))
           .filter(({ q }) => editFilterPart === 'all' || q.part === editFilterPart);
@@ -5381,15 +5556,16 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                         { id: 'part_1_mcq', label: `Phần 1: MCQ (${editPart1Count})` },
                         { id: 'part_2_true_false', label: `Phần 2: Đúng/Sai (${editPart2Count})` },
                         { id: 'part_3_short_answer', label: `Phần 3: Trả lời ngắn (${editPart3Count})` },
+                        { id: 'part_4_essay', label: `Phần 4: Tự luận (${editPart4Count})` },
                       ] as const
                     ).map((tab) => (
                       <button
                         key={tab.id}
                         type="button"
                         onClick={() => setEditFilterPart(tab.id)}
-                        className={`px-3 py-1.5 rounded-xl font-bold transition-colors ${
+                        className={`px-3 py-1.5 rounded-xl font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                           editFilterPart === tab.id
-                            ? 'bg-indigo-600 text-white shadow-2xs'
+                            ? 'bg-blue-600 text-white shadow-2xs'
                             : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                         }`}
                       >
@@ -5402,7 +5578,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                     <button
                       type="button"
                       onClick={() => handleOpenAddQuestion('part_1_mcq')}
-                      className="px-2.5 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 font-bold flex items-center gap-1"
+                      className="px-2.5 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 font-bold flex items-center gap-1 cursor-pointer"
                     >
                       <Plus size={13} />
                       <span>P1 (MCQ)</span>
@@ -5410,7 +5586,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                     <button
                       type="button"
                       onClick={() => handleOpenAddQuestion('part_2_true_false')}
-                      className="px-2.5 py-1.5 rounded-xl bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200 font-bold flex items-center gap-1"
+                      className="px-2.5 py-1.5 rounded-xl bg-teal-50 hover:bg-teal-100 text-teal-700 border border-teal-200 font-bold flex items-center gap-1 cursor-pointer"
                     >
                       <Plus size={13} />
                       <span>P2 (Đ/S)</span>
@@ -5418,10 +5594,18 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                     <button
                       type="button"
                       onClick={() => handleOpenAddQuestion('part_3_short_answer')}
-                      className="px-2.5 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200 font-bold flex items-center gap-1"
+                      className="px-2.5 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200 font-bold flex items-center gap-1 cursor-pointer"
                     >
                       <Plus size={13} />
                       <span>P3 (Ngắn)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleOpenAddQuestion('part_4_essay')}
+                      className="px-2.5 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 font-bold flex items-center gap-1 cursor-pointer"
+                    >
+                      <Plus size={13} />
+                      <span>P4 (TL)</span>
                     </button>
                     <button
                       type="button"
@@ -5429,11 +5613,20 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                         setEditQuestions((prev) =>
                           prev.map((q) => ({
                             ...q,
-                            points: q.part === 'part_1_mcq' ? 0.25 : q.part === 'part_2_true_false' ? 1.0 : 0.5,
+                            points:
+                              q.part === 'part_1_mcq'
+                                ? 0.25
+                                : q.part === 'part_2_true_false'
+                                ? 1.0
+                                : q.part === 'part_3_short_answer'
+                                ? 0.5
+                                : q.points > 0
+                                ? q.points
+                                : 2.0,
                           }))
                         );
                       }}
-                      className="px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 font-bold"
+                      className="px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 font-bold cursor-pointer"
                     >
                       Chuẩn Hóa Điểm
                     </button>
@@ -5460,7 +5653,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                               <span className="w-7 h-7 rounded-lg bg-indigo-600 text-white font-black flex items-center justify-center text-xs shrink-0">
                                 {idx + 1}
                               </span>
-                              <div className="inline-flex items-center bg-slate-100 p-0.5 rounded-lg border border-slate-200 text-[10px] font-bold">
+                              <div className="inline-flex flex-wrap items-center bg-slate-100 p-0.5 rounded-lg border border-slate-200 text-[10px] font-bold">
                                 <button
                                   type="button"
                                   onClick={() => {
@@ -5483,7 +5676,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                                   }}
                                   className={`px-2 py-0.5 rounded-md transition-all cursor-pointer ${
                                     q.part === 'part_2_true_false'
-                                      ? 'bg-purple-600 text-white shadow-2xs'
+                                      ? 'bg-teal-600 text-white shadow-2xs'
                                       : 'text-slate-600 hover:text-slate-900 hover:bg-white/70'
                                   }`}
                                 >
@@ -5502,6 +5695,20 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                                   }`}
                                 >
                                   Trả lời ngắn
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    updateQuestionAt(idx, (prev) => convertQuestionPart(prev, 'part_4_essay'));
+                                    if (editFilterPart !== 'all' && editFilterPart !== 'part_4_essay') setEditFilterPart('all');
+                                  }}
+                                  className={`px-2 py-0.5 rounded-md transition-all cursor-pointer ${
+                                    q.part === 'part_4_essay'
+                                      ? 'bg-emerald-600 text-white shadow-2xs'
+                                      : 'text-slate-600 hover:text-slate-900 hover:bg-white/70'
+                                  }`}
+                                >
+                                  Tự luận
                                 </button>
                               </div>
 
@@ -5794,7 +6001,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                                 >
                                   <div className="flex items-center justify-between gap-2.5">
                                     <div className="flex items-center gap-2 flex-1 min-w-0">
-                                      <span className="font-black text-purple-700 shrink-0">{item.subKey})</span>
+                                      <span className="font-black text-teal-700 shrink-0">{item.subKey})</span>
                                       {isExpanded ? (
                                         <div className="flex-1 min-w-0 space-y-1">
                                           <input
@@ -5814,7 +6021,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                                               );
                                             }}
                                             placeholder={`Nội dung mệnh đề ${item.subKey})...`}
-                                            className="w-full h-8 px-2.5 rounded-lg border border-slate-300 bg-white font-mono text-xs focus:border-purple-600 focus:outline-none"
+                                            className="w-full h-8 px-2.5 rounded-lg border border-slate-300 bg-white font-mono text-xs focus:border-teal-600 focus:outline-none"
                                           />
                                           {item.text && /[$\\^_=<>]/.test(item.text) && (
                                             <div className="px-2 py-0.5 rounded bg-white border border-slate-200 text-xs">
@@ -5914,12 +6121,43 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                                     );
                                   }}
                                   placeholder="VD: -3.5"
-                                  className="w-28 h-9 px-3 rounded-xl border-2 border-amber-300 bg-white font-mono font-black text-sm text-center text-amber-900 focus:border-indigo-600 focus:outline-none"
+                                  className="w-28 h-9 px-3 rounded-xl border-2 border-amber-300 bg-white font-mono font-black text-sm text-center text-amber-900 focus:border-blue-600 focus:outline-none"
                                 />
                                 <span className="text-[11px] font-mono text-amber-800 font-semibold">
                                   {(q.correctAnswer || '').length}/4
                                 </span>
                               </div>
+                            </div>
+                          )}
+
+                          {/* PART 4: ESSAY SAMPLE ANSWER / GRADING GUIDE */}
+                          {q.part === 'part_4_essay' && (
+                            <div className="p-3 rounded-xl bg-emerald-50/70 border border-emerald-200 space-y-2">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-bold text-emerald-900 text-xs">
+                                  Phần IV · Tự luận — Đáp án mẫu / Biểu điểm hướng dẫn chấm:
+                                </span>
+                                <span className="text-[11px] font-mono font-bold text-emerald-700">
+                                  Tối đa {q.points}đ
+                                </span>
+                              </div>
+                              <textarea
+                                rows={2}
+                                value={q.sampleAnswer || ''}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  updateQuestionAt(idx, (prev) =>
+                                    prev.part === 'part_4_essay'
+                                      ? { ...prev, sampleAnswer: val }
+                                      : prev
+                                  );
+                                }}
+                                placeholder="Nhập hướng dẫn chấm hoặc đáp án mẫu (hỗ trợ $...$)..."
+                                className="w-full p-2.5 rounded-xl border border-emerald-300 bg-white text-xs focus:border-emerald-600 focus:outline-none"
+                              />
+                              {q.sampleAnswer && /[$\\^_=<>]/.test(q.sampleAnswer) && (
+                                <LatexLivePreview value={q.sampleAnswer} label="Xem trước đáp án mẫu" />
+                              )}
                             </div>
                           )}
                         </div>
@@ -5981,7 +6219,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
           <div className="bg-white rounded-3xl max-w-md w-full p-6 space-y-5 shadow-2xl border border-slate-200 animate-in zoom-in-95">
             <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
               <div>
-                <span className="text-[11px] font-black uppercase tracking-wider text-violet-600 block">
+                <span className="text-[11px] font-black uppercase tracking-wider text-sky-600 block">
                   Xáo Trộn Mã Đề Chuẩn BGD
                 </span>
                 <h3 className="font-extrabold text-base text-slate-900 mt-0.5">
@@ -6002,7 +6240,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
 
             <div className="space-y-3 text-xs">
               <p className="text-slate-600 leading-relaxed">
-                Hệ thống sẽ giữ nguyên 3 phần thi, tự động xáo trộn thứ tự câu hỏi và đảo đáp án A/B/C/D (kèm cập nhật lại đáp án đúng và các ý Đúng/Sai a, b, c, d).
+                Hệ thống sẽ giữ nguyên các phần thi, tự động xáo trộn thứ tự câu hỏi và đảo đáp án A/B/C/D (kèm cập nhật lại đáp án đúng và các ý Đúng/Sai a, b, c, d).
               </p>
 
               <div className="space-y-1">
@@ -6015,7 +6253,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                       onClick={() => setShuffleCount(cnt)}
                       className={`py-2.5 rounded-xl border font-bold text-xs transition-all cursor-pointer ${
                         shuffleCount === cnt
-                          ? 'bg-violet-600 text-white border-violet-600 shadow-xs'
+                          ? 'bg-sky-600 text-white border-sky-600 shadow-xs'
                           : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
                       }`}
                     >
@@ -6062,7 +6300,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                     setIsShufflingVariants(false);
                   }
                 }}
-                className="flex-1 py-2.5 rounded-xl bg-violet-600 hover:bg-violet-700 disabled:opacity-50 text-white font-bold text-xs shadow-xs flex items-center justify-center gap-1.5 cursor-pointer"
+                className="flex-1 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white font-bold text-xs shadow-xs flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <Shuffle size={14} />
                 <span>{isShufflingVariants ? 'Đang trộn đề...' : `Tạo ${shuffleCount} Mã Đề`}</span>

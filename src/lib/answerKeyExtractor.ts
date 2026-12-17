@@ -37,6 +37,7 @@ export function buildQuestionsSummary(questions: Question[]) {
     part_1_mcq: 0,
     part_2_true_false: 0,
     part_3_short_answer: 0,
+    part_4_essay: 0,
   };
   return questions.map((q, idx) => {
     partCounters[q.part] = (partCounters[q.part] || 0) + 1;
@@ -899,6 +900,7 @@ export function applyAnswerKeysToQuestions(
     part_1_mcq: 0,
     part_2_true_false: 0,
     part_3_short_answer: 0,
+    part_4_essay: 0,
   };
 
   const qMeta = questions.map((q, idx) => {
@@ -930,6 +932,7 @@ export function applyAnswerKeysToQuestions(
     part_1_mcq: detectPreferLocalForPart('part_1_mcq'),
     part_2_true_false: detectPreferLocalForPart('part_2_true_false'),
     part_3_short_answer: detectPreferLocalForPart('part_3_short_answer'),
+    part_4_essay: detectPreferLocalForPart('part_4_essay'),
   };
 
   const matchedEntryIndices = new Set<number>();

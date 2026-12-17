@@ -17,6 +17,9 @@ import {
 import {
   signInWithGooglePopup,
   mapFirebaseGoogleAuthError,
+  isFirebaseUnauthorizedDomainError,
+  resolvedFirebaseProjectId,
+  firebaseAuthorizedDomainsConsoleUrl,
 } from '../../lib/firebase';
 import { UserGuideModal } from '../common/UserGuideModal';
 import { AuthHeroVisualModel } from './AuthHeroVisualModel';
@@ -45,6 +48,9 @@ import {
   RefreshCw,
   Clock,
   ArrowLeft,
+  Copy,
+  Check,
+  ExternalLink,
 } from 'lucide-react';
 
 interface AuthLoginViewProps {
@@ -109,6 +115,8 @@ export const AuthLoginView: React.FC<AuthLoginViewProps> = ({
 
   // Google Sign-Up / Sign-In state
   const [isGoogleLoading, setIsGoogleLoading] = useState<boolean>(false);
+  const [unauthorizedDomainHost, setUnauthorizedDomainHost] = useState<string | null>(null);
+  const [copiedDomain, setCopiedDomain] = useState<boolean>(false);
   const [googlePendingData, setGooglePendingData] = useState<{
     idToken: string;
     email: string;
@@ -123,6 +131,15 @@ export const AuthLoginView: React.FC<AuthLoginViewProps> = ({
   const [googleRegSchool, setGoogleRegSchool] = useState<string>('Toán Học LIKI');
   const [googleRegError, setGoogleRegError] = useState<string | null>(null);
   const [isGoogleSubmitting, setIsGoogleSubmitting] = useState<boolean>(false);
+
+  const handleCopyUnauthorizedHost = async () => {
+    if (!unauthorizedDomainHost || typeof navigator === 'undefined' || !navigator.clipboard) return;
+    try {
+      await navigator.clipboard.writeText(unauthorizedDomainHost);
+      setCopiedDomain(true);
+      setTimeout(() => setCopiedDomain(false), 2000);
+    } catch {}
+  };
 
   const resetForgotModalState = (prefillIden = '') => {
     setForgotStep('request');
@@ -405,6 +422,8 @@ export const AuthLoginView: React.FC<AuthLoginViewProps> = ({
     setLoginError(null);
     setRegError(null);
     setRegPendingNotice(null);
+    setUnauthorizedDomainHost(null);
+    setCopiedDomain(false);
     setIsGoogleLoading(true);
     try {
       const popupRes = await signInWithGooglePopup();
@@ -451,6 +470,10 @@ export const AuthLoginView: React.FC<AuthLoginViewProps> = ({
         setGoogleRegError(null);
       }
     } catch (err: any) {
+      if (isFirebaseUnauthorizedDomainError(err)) {
+        const host = typeof window !== 'undefined' ? window.location.hostname : '';
+        setUnauthorizedDomainHost(host || 'domain-hien-tai');
+      }
       const friendlyMsg = mapFirebaseGoogleAuthError(err);
       if (source === 'login') setLoginError(friendlyMsg);
       else setRegError(friendlyMsg);
@@ -604,6 +627,7 @@ export const AuthLoginView: React.FC<AuthLoginViewProps> = ({
                   onClick={() => {
                     setAuthMode('login');
                     setLoginError(null);
+                    setUnauthorizedDomainHost(null);
                   }}
                   className={`flex-1 py-2.5 rounded-xl transition-all ${
                     authMode === 'login'
@@ -619,6 +643,7 @@ export const AuthLoginView: React.FC<AuthLoginViewProps> = ({
                     setAuthMode('register');
                     setRegError(null);
                     setRegPendingNotice(null);
+                    setUnauthorizedDomainHost(null);
                   }}
                   className={`flex-1 py-2.5 rounded-xl transition-all ${
                     authMode === 'register'
@@ -664,9 +689,51 @@ export const AuthLoginView: React.FC<AuthLoginViewProps> = ({
                   )}
 
                   {loginError && (
-                    <div className="p-3 rounded-2xl bg-rose-500/20 border border-rose-500/40 text-rose-200 text-xs font-semibold flex items-center gap-2 animate-in fade-in">
-                      <AlertCircle size={16} className="shrink-0 text-rose-400" />
-                      <span>{loginError}</span>
+                    <div className="p-3.5 rounded-2xl bg-rose-950/75 border border-rose-400/50 text-rose-100 text-xs font-semibold space-y-2.5 animate-in fade-in">
+                      <div className="flex items-start gap-2">
+                        <AlertCircle size={16} className="shrink-0 text-rose-400 mt-0.5" />
+                        <span className="leading-relaxed">{loginError}</span>
+                      </div>
+                      {unauthorizedDomainHost && (
+                        <div className="pt-2 border-t border-rose-400/25 space-y-2 text-[11px] font-medium text-slate-200">
+                          <p className="text-amber-200 font-bold">Cách khắc phục (dành cho Quản trị viên triển khai):</p>
+                          <ol className="list-decimal pl-4 space-y-1 text-slate-200 leading-relaxed">
+                            <li>
+                              Mở <strong>Firebase Console</strong> → Project{' '}
+                              <code className="px-1.5 py-0.5 rounded bg-black/40 text-cyan-300 font-mono">
+                                {resolvedFirebaseProjectId || 'Firebase'}
+                              </code>
+                            </li>
+                            <li>
+                              Vào <strong>Authentication → Settings → Authorized domains</strong> → nhấn{' '}
+                              <strong>Add domain</strong>
+                            </li>
+                            <li>Dán tên miền này và lưu lại:</li>
+                          </ol>
+                          <div className="flex items-center gap-2">
+                            <code className="flex-1 px-2.5 py-1.5 rounded-xl bg-black/50 border border-white/15 font-mono text-cyan-300 truncate">
+                              {unauthorizedDomainHost}
+                            </code>
+                            <button
+                              type="button"
+                              onClick={handleCopyUnauthorizedHost}
+                              className="px-2.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold flex items-center gap-1 shrink-0 cursor-pointer"
+                            >
+                              {copiedDomain ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
+                              <span>{copiedDomain ? 'Đã chép' : 'Sao chép'}</span>
+                            </button>
+                          </div>
+                          <a
+                            href={firebaseAuthorizedDomainsConsoleUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 text-cyan-300 hover:text-cyan-200 hover:underline font-bold"
+                          >
+                            <span>Mở Firebase Authorized Domains</span>
+                            <ExternalLink size={12} />
+                          </a>
+                        </div>
+                      )}
                     </div>
                   )}
 
@@ -865,20 +932,62 @@ export const AuthLoginView: React.FC<AuthLoginViewProps> = ({
                         onClick={() => setRegRole('teacher')}
                         className={`h-10 rounded-xl border text-xs font-bold transition-all flex items-center justify-center gap-1.5 ${
                           regRole === 'teacher'
-                            ? 'bg-purple-600/30 border-purple-400 text-purple-200 shadow-xs'
+                            ? 'bg-sky-600/30 border-sky-400 text-sky-200 shadow-xs'
                             : 'bg-black/30 border-white/10 text-slate-400 hover:text-white'
                         }`}
                       >
-                        <GraduationCap size={14} className={regRole === 'teacher' ? 'text-purple-400' : ''} />
+                        <GraduationCap size={14} className={regRole === 'teacher' ? 'text-sky-400' : ''} />
                         <span>Giáo Viên</span>
                       </button>
                     </div>
                   </div>
 
                   {regError && (
-                    <div className="p-3 rounded-2xl bg-rose-500/20 border border-rose-500/40 text-rose-200 text-xs font-semibold flex items-center gap-2">
-                      <AlertCircle size={15} className="shrink-0 text-rose-400" />
-                      <span>{regError}</span>
+                    <div className="p-3.5 rounded-2xl bg-rose-950/75 border border-rose-400/50 text-rose-100 text-xs font-semibold space-y-2.5">
+                      <div className="flex items-start gap-2">
+                        <AlertCircle size={15} className="shrink-0 text-rose-400 mt-0.5" />
+                        <span className="leading-relaxed">{regError}</span>
+                      </div>
+                      {unauthorizedDomainHost && (
+                        <div className="pt-2 border-t border-rose-400/25 space-y-2 text-[11px] font-medium text-slate-200">
+                          <p className="text-amber-200 font-bold">Cách khắc phục (dành cho Quản trị viên triển khai):</p>
+                          <ol className="list-decimal pl-4 space-y-1 text-slate-200 leading-relaxed">
+                            <li>
+                              Mở <strong>Firebase Console</strong> → Project{' '}
+                              <code className="px-1.5 py-0.5 rounded bg-black/40 text-cyan-300 font-mono">
+                                {resolvedFirebaseProjectId || 'Firebase'}
+                              </code>
+                            </li>
+                            <li>
+                              Vào <strong>Authentication → Settings → Authorized domains</strong> → nhấn{' '}
+                              <strong>Add domain</strong>
+                            </li>
+                            <li>Dán tên miền này và lưu lại:</li>
+                          </ol>
+                          <div className="flex items-center gap-2">
+                            <code className="flex-1 px-2.5 py-1.5 rounded-xl bg-black/50 border border-white/15 font-mono text-cyan-300 truncate">
+                              {unauthorizedDomainHost}
+                            </code>
+                            <button
+                              type="button"
+                              onClick={handleCopyUnauthorizedHost}
+                              className="px-2.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold flex items-center gap-1 shrink-0 cursor-pointer"
+                            >
+                              {copiedDomain ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
+                              <span>{copiedDomain ? 'Đã chép' : 'Sao chép'}</span>
+                            </button>
+                          </div>
+                          <a
+                            href={firebaseAuthorizedDomainsConsoleUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 text-cyan-300 hover:text-cyan-200 hover:underline font-bold"
+                          >
+                            <span>Mở Firebase Authorized Domains</span>
+                            <ExternalLink size={12} />
+                          </a>
+                        </div>
+                      )}
                     </div>
                   )}
 
@@ -1520,11 +1629,11 @@ export const AuthLoginView: React.FC<AuthLoginViewProps> = ({
                     }}
                     className={`h-10 rounded-xl border text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
                       googleRegRole === 'teacher'
-                        ? 'bg-purple-600/30 border-purple-400 text-purple-200'
+                        ? 'bg-sky-600/30 border-sky-400 text-sky-200'
                         : 'bg-black/30 border-white/10 text-slate-400 hover:text-white'
                     }`}
                   >
-                    <GraduationCap size={14} className={googleRegRole === 'teacher' ? 'text-purple-400' : ''} />
+                    <GraduationCap size={14} className={googleRegRole === 'teacher' ? 'text-sky-400' : ''} />
                     <span>Giáo Viên</span>
                   </button>
                 </div>

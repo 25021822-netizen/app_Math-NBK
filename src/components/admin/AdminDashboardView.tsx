@@ -833,7 +833,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                 <button
                   onClick={() => setUserRoleFilter('teacher')}
                   className={`px-3 py-1 rounded-lg transition-all ${
-                    userRoleFilter === 'teacher' ? 'bg-white text-purple-700 font-bold shadow-xs' : 'text-slate-600'
+                    userRoleFilter === 'teacher' ? 'bg-white text-sky-700 font-bold shadow-xs' : 'text-slate-600'
                   }`}
                 >
                   Giáo viên ({usersList.filter((u) => u.role === 'teacher').length})
@@ -921,7 +921,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                             <span
                               className={`font-bold ${
                                 u.role === 'teacher'
-                                  ? 'text-purple-700'
+                                  ? 'text-sky-700'
                                   : u.role === 'admin'
                                   ? 'text-rose-700'
                                   : 'text-blue-700'
@@ -951,7 +951,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                             <button
                               type="button"
                               onClick={() => handleOpenEditPassword(u)}
-                              className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-purple-50 text-slate-700 hover:text-purple-700 font-bold text-[11px] inline-flex items-center gap-1 transition-colors cursor-pointer"
+                              className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-blue-50 text-slate-700 hover:text-blue-700 font-bold text-[11px] inline-flex items-center gap-1 transition-colors cursor-pointer"
                               title="Cấp mật khẩu mới cho người dùng này"
                             >
                               <Key size={12} />
@@ -1188,7 +1188,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                     <span
                       className={`px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider ${
                         u.role === 'teacher'
-                          ? 'bg-purple-100 text-purple-700'
+                          ? 'bg-sky-100 text-sky-700'
                           : 'bg-blue-100 text-blue-700'
                       }`}
                     >
@@ -1200,7 +1200,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                     {u.role === 'teacher' && (
                       <div className="flex items-center justify-between text-[11px]">
                         <span className="text-slate-500">Môn giảng dạy:</span>
-                        <span className="font-bold text-purple-700">{u.subject || 'Toán Học'}</span>
+                        <span className="font-bold text-sky-700">{u.subject || 'Toán Học'}</span>
                       </div>
                     )}
                     <div className="flex items-center justify-between text-[11px]">
@@ -1435,7 +1435,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                             type="button"
                             disabled={isBusy}
                             onClick={() => handleOpenDirectResetModal(reqItem)}
-                            className="flex-1 py-2 px-3 rounded-xl bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                            className="flex-1 py-2 px-3 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:opacity-50 text-white font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
                           >
                             <Key size={13} />
                             <span>Đặt Mật Khẩu Mới</span>
@@ -1865,7 +1865,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                     }}
                     className={`py-2.5 px-3 rounded-xl border font-bold text-xs flex items-center justify-center gap-2 transition-all ${
                       newUserRole === 'teacher'
-                        ? 'bg-purple-600 text-white border-purple-600 shadow-xs'
+                        ? 'bg-sky-600 text-white border-sky-600 shadow-xs'
                         : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
                     }`}
                   >
@@ -2049,7 +2049,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           <div className="bg-white rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl border border-slate-200 animate-in fade-in zoom-in-95 duration-150">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100">
               <div className="flex items-center gap-2.5">
-                <div className="w-10 h-10 rounded-2xl bg-purple-50 text-purple-600 flex items-center justify-center">
+                <div className="w-10 h-10 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center">
                   <Key size={20} />
                 </div>
                 <div>
@@ -2103,7 +2103,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                     value={editNewPassword}
                     onChange={(e) => setEditNewPassword(e.target.value)}
                     placeholder="Nhập mật khẩu mới..."
-                    className="w-full h-10 px-3 pr-10 rounded-xl border border-slate-300 font-mono text-xs font-bold text-slate-900 focus:border-purple-600 focus:outline-none"
+                    className="w-full h-10 px-3 pr-10 rounded-xl border border-slate-300 font-mono text-xs font-bold text-slate-900 focus:border-blue-600 focus:outline-none"
                     required
                   />
                   <button
@@ -2133,7 +2133,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                 </button>
                 <button
                   type="submit"
-                  className="flex-1 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs shadow-xs"
+                  className="flex-1 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs shadow-xs"
                 >
                   Lưu Mật Khẩu
                 </button>
@@ -2197,7 +2197,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           <div className="bg-white rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl border border-slate-200 animate-in fade-in zoom-in-95 duration-150">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100">
               <div className="flex items-center gap-2.5">
-                <div className="w-10 h-10 rounded-2xl bg-purple-50 text-purple-600 flex items-center justify-center">
+                <div className="w-10 h-10 rounded-2xl bg-teal-50 text-teal-600 flex items-center justify-center">
                   <Key size={20} />
                 </div>
                 <div>
@@ -2244,7 +2244,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                     value={directResetNewPass}
                     onChange={(e) => setDirectResetNewPass(e.target.value)}
                     placeholder="Nhập mật khẩu mới..."
-                    className="w-full h-10 px-3 pr-10 rounded-xl border border-slate-300 font-mono text-xs font-bold text-slate-900 focus:border-purple-600 focus:outline-none"
+                    className="w-full h-10 px-3 pr-10 rounded-xl border border-slate-300 font-mono text-xs font-bold text-slate-900 focus:border-teal-600 focus:outline-none"
                     required
                   />
                   <button
@@ -2271,7 +2271,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                 <button
                   type="submit"
                   disabled={busyResetReqId === directResetTarget.id}
-                  className="flex-1 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white font-bold text-xs shadow-xs cursor-pointer"
+                  className="flex-1 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:opacity-50 text-white font-bold text-xs shadow-xs cursor-pointer"
                 >
                   Lưu &amp; Hoàn Tất
                 </button>

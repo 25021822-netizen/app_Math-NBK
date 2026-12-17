@@ -865,7 +865,7 @@ export const ChemistryExperimentLabView: React.FC<{ initialModule?: ChemModuleId
                     ) : (
                       <>
                         <span className="text-rose-600">pH &lt; 5,5: Đỏ</span>
-                        <span className="text-violet-600">5,5–8,0: Tím</span>
+                        <span className="text-fuchsia-700">5,5–8,0: Tím</span>
                         <span className="text-blue-600">&gt; 8,0: Xanh</span>
                       </>
                     )}

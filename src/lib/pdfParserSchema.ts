@@ -55,10 +55,22 @@ export const QuestionPart3Schema = z.object({
   points: z.number().positive().default(0.5),
 });
 
+export const QuestionPart4Schema = z.object({
+  id: z.string().default(() => Math.random().toString(36).substring(2, 9)),
+  part: z.literal('part_4_essay'),
+  questionNumber: z.number().int().positive(),
+  prompt: z.string().min(1, 'Nội dung câu hỏi không được để trống'),
+  latex: z.string().optional(),
+  sampleAnswer: z.string().optional().default(''),
+  explanation: z.string().default(''),
+  points: z.number().positive().default(2.0),
+});
+
 export const ExamQuestionSchema = z.discriminatedUnion('part', [
   QuestionPart1Schema,
   QuestionPart2Schema,
   QuestionPart3Schema,
+  QuestionPart4Schema,
 ]);
 
 export const ExamMetadataSchema = z.object({
@@ -95,8 +107,8 @@ Nhiệm vụ của bạn là đọc nội dung văn bản đề thi (từ file P
    - Thí sinh điền tối đa 4 ký tự/chữ số (chỉ gồm [0-9], '-', ',', '.', '/').
    - Ví dụ correctAnswer: "-2/3", "3.14", "12", "-0.5".
 
-4. PHẦN 4 (part_4_essay): Tự luận ngắn hoặc kết quả số học dạng phân số/thập phân.
-   - correctAnswer là kết quả chuẩn, acceptedVariants chứa các dạng tương đương (ví dụ ["1/2", "0.5"]).
+4. PHẦN 4 (part_4_essay): Câu hỏi tự luận trình bày lời giải chi tiết.
+   - sampleAnswer là đáp án gợi ý / đáp số chuẩn (nếu có), explanation là hướng dẫn giải chi tiết.
 
 Quy tắc bắt buộc:
 - Mọi công thức toán học phải được bọc trong cú pháp LaTeX chuẩn (ví dụ: \\frac{a}{b}, \\sqrt{x}, \\int_{0}^{1} x dx).

@@ -997,7 +997,7 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
     >
       <div className={isFullViewportStage ? 'max-w-6xl mx-auto space-y-5' : 'space-y-5'}>
       {/* Header */}
-      <div className="p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-indigo-50 via-violet-50/70 to-blue-50 border border-indigo-200/80 flex flex-wrap items-center justify-between gap-3">
+      <div className="p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-blue-50 via-sky-50/70 to-teal-50/60 border border-blue-200/80 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
           <div className="w-10 h-10 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0 shadow-2xs">
             <Zap size={20} />

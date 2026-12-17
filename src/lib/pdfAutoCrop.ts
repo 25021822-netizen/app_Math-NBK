@@ -1,4 +1,4 @@
-import { Question, QuestionPart1MCQ, QuestionPart2TrueFalse, QuestionPart3ShortAnswer } from '../types/math';
+import { ExamPartType, Question, QuestionPart1MCQ, QuestionPart2TrueFalse, QuestionPart3ShortAnswer, QuestionPart4Essay } from '../types/math';
 import {
   extractAnswerKeysFromTable,
   extractExamMetadataFromHeader,
@@ -47,7 +47,7 @@ interface ColumnSlice {
 }
 
 interface RawCroppedQuestion {
-  part: 'part_1_mcq' | 'part_2_true_false' | 'part_3_short_answer';
+  part: ExamPartType;
   declaredNumber: number;
   localPartNumber: number;
   canvases: HTMLCanvasElement[];
@@ -73,9 +73,12 @@ function matchPdfQuestionStart(text: string): RegExpMatchArray | null {
   return trimmed.match(PDF_QUESTION_START_RE);
 }
 
-function detectPartFromLine(text: string): 'part_1_mcq' | 'part_2_true_false' | 'part_3_short_answer' | null {
+function detectPartFromLine(text: string): ExamPartType | null {
   const lower = text.toLowerCase();
-  if (text.length > 260 && !/^(?:phần|phÇn)\s+[i123v]/i.test(text.trim())) return null;
+  if (text.length > 260 && !/^(?:phần|phÇn)\s+[ivx1234]/i.test(text.trim())) return null;
+  if (/\b(?:phần|phÇn)\s*(?:iv|4)\b/i.test(lower) || (/^(?:phần\s*(?:iv|4)\b[\.\:\-]?\s*)?tự\s+luận\b/i.test(lower) && text.length < 220)) {
+    return 'part_4_essay';
+  }
   if (/\b(?:phần|phÇn)\s*(?:iii|3)\b/i.test(lower) || (/trả\s+lời\s+ngắn|điền\s+đáp\s+số|điền\s+kết\s+quả/i.test(lower) && text.length < 220)) {
     return 'part_3_short_answer';
   }
@@ -1188,12 +1191,14 @@ function finalizeQuestionsFromRaw(
     if (cur.part === 'part_2_true_false') sawTfBlock = true;
     if (cur.part === 'part_3_short_answer') inTailShortAnswer = true;
 
-    if (!cur.hasUpper && !cur.hasLower) {
+    if (!cur.hasUpper && !cur.hasLower && cur.part !== 'part_4_essay') {
       // Kẹp giữa 2 câu Đúng/Sai -> Đúng/Sai
       if (prev?.part === 'part_2_true_false' && next?.part === 'part_2_true_false') {
         cur.part = 'part_2_true_false';
       } else if (prev?.part === 'part_3_short_answer' && next?.part === 'part_3_short_answer') {
         cur.part = 'part_3_short_answer';
+      } else if (prev?.part === 'part_4_essay' && next?.part === 'part_4_essay') {
+        cur.part = 'part_4_essay';
       } else if (
         cur.part === 'part_1_mcq' &&
         sawTfBlock &&
@@ -1391,6 +1396,21 @@ function finalizeQuestionsFromRaw(
         correctAnswer: ans,
         explanation: fullExpl,
         points: 0.5,
+      };
+      questions.push(qObj);
+    } else if (finalPart === 'part_4_essay') {
+      const qObj: QuestionPart4Essay = {
+        id: `${idPrefix}_${baseTs}_${seqNum}`,
+        part: 'part_4_essay',
+        questionNumber: seqNum,
+        prompt: isImageOnlyMode
+          ? `Câu ${seqNum}. Trình bày lời giải chi tiết:`
+          : extractedStem || `Câu ${seqNum}. Trình bày lời giải chi tiết:`,
+        pdfAttachmentUrl: croppedDataUrl || undefined,
+        imageAttachment: croppedDataUrl || undefined,
+        sampleAnswer: fullExpl || undefined,
+        explanation: fullExpl,
+        points: 2.0,
       };
       questions.push(qObj);
     } else {
@@ -2146,8 +2166,8 @@ export async function autoCropPageCanvasesWithVision(
     pageIdx: number;
   }> = [];
 
-  let activePartHint: 'part_1_mcq' | 'part_2_true_false' | 'part_3_short_answer' = 'part_1_mcq';
-  const partCounters = { part_1_mcq: 0, part_2_true_false: 0, part_3_short_answer: 0 };
+  let activePartHint: ExamPartType = 'part_1_mcq';
+  const partCounters: Record<ExamPartType, number> = { part_1_mcq: 0, part_2_true_false: 0, part_3_short_answer: 0, part_4_essay: 0 };
   let lastErrorMsg = '';
   let lastErrorCode = '';
   let usedHybridFallbackPages = 0;
@@ -2481,8 +2501,10 @@ export async function autoCropPageCanvasesWithVision(
 
       for (const nb of normBoxes) {
         const box = nb.raw;
-        let part: 'part_1_mcq' | 'part_2_true_false' | 'part_3_short_answer' =
-          box.optionStyle === 'abcd_lowercase_tf'
+        let part: ExamPartType =
+          box.part === 'part_4_essay' || box.optionStyle === 'essay_open' || box.optionStyle === 'essay'
+            ? 'part_4_essay'
+            : box.optionStyle === 'abcd_lowercase_tf'
             ? 'part_2_true_false'
             : box.optionStyle === 'short_answer_no_options'
             ? 'part_3_short_answer'
@@ -2685,6 +2707,7 @@ export async function autoCropPageCanvasesWithVision(
       if (
         res.sectionPartHint === 'part_2_true_false' ||
         res.sectionPartHint === 'part_3_short_answer' ||
+        res.sectionPartHint === 'part_4_essay' ||
         res.sectionPartHint === 'part_1_mcq'
       ) {
         activePartHint = res.sectionPartHint;
@@ -2808,17 +2831,17 @@ function runPdfCoordinateCrop(
   const useAltNumbering = cauHits < 2;
   const rawQuestions: RawCroppedQuestion[] = [];
   const answerKeyLines: string[] = [];
-  let activePart: 'part_1_mcq' | 'part_2_true_false' | 'part_3_short_answer' = 'part_1_mcq';
+  let activePart: ExamPartType = 'part_1_mcq';
   let inAnswerSection = false;
   let lastDeclaredNum = 0;
-  const partCounters = { part_1_mcq: 0, part_2_true_false: 0, part_3_short_answer: 0 };
+  const partCounters: Record<ExamPartType, number> = { part_1_mcq: 0, part_2_true_false: 0, part_3_short_answer: 0, part_4_essay: 0 };
 
   interface ColAnchor {
     kind: 'question' | 'part' | 'answer' | 'solution' | 'end_exam' | 'skip_banner';
     segIdx: number;
     seg: PdfTextSegment;
     qNumber?: number;
-    part?: 'part_1_mcq' | 'part_2_true_false' | 'part_3_short_answer';
+    part?: ExamPartType;
   }
 
   for (let cIdx = 0; cIdx < allColumns.length; cIdx++) {
@@ -2991,6 +3014,7 @@ function runPdfCoordinateCrop(
           // Nếu tiêu đề PHẦN bị vẽ bằng ảnh nên không đọc được trong text nhưng số câu reset về 1
           if (activePart === 'part_1_mcq') activePart = 'part_2_true_false';
           else if (activePart === 'part_2_true_false') activePart = 'part_3_short_answer';
+          else if (activePart === 'part_3_short_answer') activePart = 'part_4_essay';
         }
         lastDeclaredNum = qNum;
         partCounters[activePart] += 1;

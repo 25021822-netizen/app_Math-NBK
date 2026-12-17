@@ -120,9 +120,9 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
   const [viewMode, setViewMode] = useState<'canvas' | 'pdf_document'>('canvas');
 
   // Phân loại câu hỏi đang thao tác / tạo mới
-  const [selectedPartType, setSelectedPartType] = useState<'part_1_mcq' | 'part_2_true_false' | 'part_3_short_answer'>('part_1_mcq');
+  const [selectedPartType, setSelectedPartType] = useState<'part_1_mcq' | 'part_2_true_false' | 'part_3_short_answer' | 'part_4_essay'>('part_1_mcq');
   // Bộ lọc hiển thị danh sách câu hỏi bên phải
-  const [filterPart, setFilterPart] = useState<'all' | 'part_1_mcq' | 'part_2_true_false' | 'part_3_short_answer'>('all');
+  const [filterPart, setFilterPart] = useState<'all' | 'part_1_mcq' | 'part_2_true_false' | 'part_3_short_answer' | 'part_4_essay'>('all');
   // Khoảng câu chuyển loại hàng loạt (Từ câu ... đến câu ...)
   const [bulkConvertFrom, setBulkConvertFrom] = useState<number>(1);
   const [bulkConvertTo, setBulkConvertTo] = useState<number>(1);
@@ -574,7 +574,7 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
   // LẦN 1: CẮT ĐỀ BÀI (TẠO CÂU MỚI HOẶC GẮN VÀO CÂU ĐANG CHỌN)
   // =========================================================
   const handleCropNewQuestion = (
-    part: 'part_1_mcq' | 'part_2_true_false' | 'part_3_short_answer' = selectedPartType,
+    part: 'part_1_mcq' | 'part_2_true_false' | 'part_3_short_answer' | 'part_4_essay' = selectedPartType,
     allowEmpty: boolean = false
   ) => {
     const snippetDataUrl = getCroppedDataUrl();
@@ -615,6 +615,18 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
         correctAnswer: '',
         explanation: '',
         points: 0.5,
+      };
+    } else if (part === 'part_4_essay') {
+      newQuestion = {
+        id: `q_crop_${Date.now()}_${newQNumber}`,
+        part: 'part_4_essay',
+        questionNumber: newQNumber,
+        prompt: `Câu ${newQNumber}. Trình bày lời giải chi tiết cho bài toán:`,
+        pdfAttachmentUrl: snippetDataUrl || undefined,
+        imageAttachment: snippetDataUrl || undefined,
+        sampleAnswer: '',
+        explanation: '',
+        points: 2.0,
       };
     } else {
       newQuestion = {
@@ -986,11 +998,13 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
         const p1 = croppedQuestions.filter((q) => q.part === 'part_1_mcq').length;
         const p2 = croppedQuestions.filter((q) => q.part === 'part_2_true_false').length;
         const p3 = croppedQuestions.filter((q) => q.part === 'part_3_short_answer').length;
+        const p4 = croppedQuestions.filter((q) => q.part === 'part_4_essay').length;
+        const p4Label = p4 > 0 ? `, ${p4} Tự luận` : '';
         const withImg = croppedQuestions.filter((q) => Boolean(q.pdfAttachmentUrl || q.imageAttachment)).length;
         if (cropMode === 'image_crop') {
           setStatusMessage(
             noticeMsg ||
-              `Đã cắt ảnh ${croppedQuestions.length} câu hỏi (${p1} MCQ, ${p2} Đúng/Sai, ${p3} Trả lời ngắn) bằng ${usedVisualMethodLabel}!`
+              `Đã cắt ảnh ${croppedQuestions.length} câu hỏi (${p1} MCQ, ${p2} Đúng/Sai, ${p3} Trả lời ngắn${p4Label}) bằng ${usedVisualMethodLabel}!`
           );
         } else {
           const imgNote =
@@ -999,7 +1013,7 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
               : ', toàn bộ ở dạng chữ & công thức';
           setStatusMessage(
             noticeMsg ||
-              `Đã trích xuất ${croppedQuestions.length} câu hỏi (${p1} MCQ, ${p2} Đúng/Sai, ${p3} Trả lời ngắn${imgNote}) bằng ${usedVisualMethodLabel}!`
+              `Đã trích xuất ${croppedQuestions.length} câu hỏi (${p1} MCQ, ${p2} Đúng/Sai, ${p3} Trả lời ngắn${p4Label}${imgNote}) bằng ${usedVisualMethodLabel}!`
           );
         }
         return;
@@ -1169,6 +1183,7 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
   const p1Count = questions.filter((q) => q.part === 'part_1_mcq').length;
   const p2Count = questions.filter((q) => q.part === 'part_2_true_false').length;
   const p3Count = questions.filter((q) => q.part === 'part_3_short_answer').length;
+  const p4Count = questions.filter((q) => q.part === 'part_4_essay').length;
 
   // Lọc câu hỏi theo tab
   const filteredQuestions = questions.filter((q) => {
@@ -1487,7 +1502,7 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
                 onClick={() => handleAutoCropAllQuestions('extract_text')}
                 disabled={isAiCroppingAll}
                 title="Nhận diện nội dung câu hỏi, đáp án A/B/C/D, mệnh đề a/b/c/d và chỉ cắt riêng hình minh họa"
-                className="px-3 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 shadow-xs"
+                className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 shadow-xs"
               >
                 <Sparkles size={14} className={isAiCroppingAll && activeAiCropMode === 'extract_text' ? 'animate-spin' : ''} />
                 <span>{isAiCroppingAll && activeAiCropMode === 'extract_text' ? 'Đang Trích Xuất...' : 'AI Cắt Trích Xuất'}</span>
@@ -2006,6 +2021,7 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
                             { part: 'part_1_mcq', label: 'P1' },
                             { part: 'part_2_true_false', label: 'P2' },
                             { part: 'part_3_short_answer', label: 'P3' },
+                            { part: 'part_4_essay', label: 'P4' },
                           ] as const
                         ).map((opt) => (
                           <button
@@ -2013,7 +2029,7 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
                             type="button"
                             onClick={() => setSelectedPartType(opt.part)}
                             className={`px-2 py-1 rounded-md cursor-pointer transition-colors ${
-                              selectedPartType === opt.part ? 'bg-indigo-600 text-white' : 'text-slate-300 hover:text-white'
+                              selectedPartType === opt.part ? 'bg-blue-600 text-white' : 'text-slate-300 hover:text-white'
                             }`}
                           >
                             {opt.label}
@@ -2170,8 +2186,8 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
                     )}
                   </div>
 
-                  {/* Nút phân loại câu hỏi (Phần I, II, III) */}
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  {/* Nút phân loại câu hỏi (Phần I, II, III, IV) */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                     <button
                       type="button"
                       onClick={() => setSelectedPartType('part_1_mcq')}
@@ -2182,7 +2198,7 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
                       }`}
                     >
                       <span className="font-black text-xs text-blue-900 block">Phần I. Trắc Nghiệm</span>
-                      <span className="text-[10px] text-blue-700 block mt-0.5">4 Lựa chọn (A, B, C, D) • 0.25đ</span>
+                      <span className="text-[10px] text-blue-700 block mt-0.5">4 Lựa chọn (A-D) • 0.25đ</span>
                     </button>
 
                     <button
@@ -2190,12 +2206,12 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
                       onClick={() => setSelectedPartType('part_2_true_false')}
                       className={`p-2.5 rounded-2xl border text-left transition-all cursor-pointer ${
                         selectedPartType === 'part_2_true_false'
-                          ? 'border-indigo-500 bg-indigo-50 ring-2 ring-indigo-200'
+                          ? 'border-teal-500 bg-teal-50 ring-2 ring-teal-200'
                           : 'border-slate-200 bg-white hover:bg-slate-50'
                       }`}
                     >
-                      <span className="font-black text-xs text-indigo-900 block">Phần II. Đúng / Sai</span>
-                      <span className="text-[10px] text-indigo-700 block mt-0.5">4 Ý (a, b, c, d) • Tối đa 1.0đ</span>
+                      <span className="font-black text-xs text-teal-900 block">Phần II. Đúng / Sai</span>
+                      <span className="text-[10px] text-teal-700 block mt-0.5">4 Ý (a, b, c, d) • 1.0đ</span>
                     </button>
 
                     <button
@@ -2203,12 +2219,25 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
                       onClick={() => setSelectedPartType('part_3_short_answer')}
                       className={`p-2.5 rounded-2xl border text-left transition-all cursor-pointer ${
                         selectedPartType === 'part_3_short_answer'
-                          ? 'border-purple-500 bg-purple-50 ring-2 ring-purple-200'
+                          ? 'border-amber-500 bg-amber-50 ring-2 ring-amber-200'
                           : 'border-slate-200 bg-white hover:bg-slate-50'
                       }`}
                     >
-                      <span className="font-black text-xs text-purple-900 block">Phần III. Điền Số</span>
-                      <span className="text-[10px] text-purple-700 block mt-0.5">Trả lời ngắn • 0.5đ/câu</span>
+                      <span className="font-black text-xs text-amber-900 block">Phần III. Điền Số</span>
+                      <span className="text-[10px] text-amber-700 block mt-0.5">Trả lời ngắn • 0.5đ/câu</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setSelectedPartType('part_4_essay')}
+                      className={`p-2.5 rounded-2xl border text-left transition-all cursor-pointer ${
+                        selectedPartType === 'part_4_essay'
+                          ? 'border-emerald-500 bg-emerald-50 ring-2 ring-emerald-200'
+                          : 'border-slate-200 bg-white hover:bg-slate-50'
+                      }`}
+                    >
+                      <span className="font-black text-xs text-emerald-900 block">Phần IV. Tự Luận</span>
+                      <span className="text-[10px] text-emerald-700 block mt-0.5">GV chấm điểm • 2.0đ</span>
                     </button>
                   </div>
 
@@ -2217,11 +2246,11 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
                     <button
                       type="button"
                       onClick={() => handleCropNewQuestion(selectedPartType)}
-                      className="py-3 px-4 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black shadow-sm transition-all cursor-pointer flex items-center justify-center gap-2"
+                      className="py-3 px-4 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-black shadow-sm transition-all cursor-pointer flex items-center justify-center gap-2"
                     >
                       <Plus size={15} />
                       <span>
-                        Cắt Vùng Đề Bài & Tạo Câu Mới ({selectedPartType === 'part_1_mcq' ? 'Phần I' : selectedPartType === 'part_2_true_false' ? 'Phần II' : 'Phần III'})
+                        Cắt Vùng Đề Bài & Tạo Câu Mới ({selectedPartType === 'part_1_mcq' ? 'Phần I' : selectedPartType === 'part_2_true_false' ? 'Phần II' : selectedPartType === 'part_4_essay' ? 'Phần IV' : 'Phần III'})
                       </span>
                     </button>
 
@@ -2260,6 +2289,8 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
                               ? 'Trắc Nghiệm 4 Lựa Chọn'
                               : activeQuestion.part === 'part_2_true_false'
                               ? 'Đúng / Sai 4 Ý'
+                              : activeQuestion.part === 'part_4_essay'
+                              ? 'Tự Luận'
                               : 'Trả Lời Ngắn'}
                             )
                           </span>
@@ -2344,16 +2375,24 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
                         </div>
                       )}
 
-                      {/* 3. Nếu là Phần III: Trả lời ngắn */}
-                      {activeQuestion.part === 'part_3_short_answer' && (
+                      {/* 3. Nếu là Phần III: Trả lời ngắn hoặc Phần IV: Tự luận */}
+                      {(activeQuestion.part === 'part_3_short_answer' || activeQuestion.part === 'part_4_essay') && (
                         <div className="pt-1">
                           <button
                             type="button"
                             onClick={handleCropShortAnswerForActiveQuestion}
-                            className="w-full py-2.5 px-3 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold shadow-xs transition-colors cursor-pointer flex items-center justify-center gap-1.5"
+                            className={`w-full py-2.5 px-3 rounded-xl text-white text-xs font-bold shadow-xs transition-colors cursor-pointer flex items-center justify-center gap-1.5 ${
+                              activeQuestion.part === 'part_4_essay'
+                                ? 'bg-emerald-600 hover:bg-emerald-700'
+                                : 'bg-amber-600 hover:bg-amber-700'
+                            }`}
                           >
                             <Crop size={14} />
-                            <span>Cắt Vùng Đáp Số / Hướng Dẫn Giải Ngắn</span>
+                            <span>
+                              {activeQuestion.part === 'part_4_essay'
+                                ? 'Cắt Vùng Hướng Dẫn Chấm / Lời Giải Mẫu'
+                                : 'Cắt Vùng Đáp Số / Hướng Dẫn Giải Ngắn'}
+                            </span>
                           </button>
                         </div>
                       )}
@@ -2411,7 +2450,7 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
                 type="button"
                 onClick={() => setFilterPart('all')}
                 className={`px-3 py-1.5 rounded-xl transition-all cursor-pointer ${
-                  filterPart === 'all' ? 'bg-white text-indigo-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                  filterPart === 'all' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
                 Tất cả ({questions.length})
@@ -2429,7 +2468,7 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
                 type="button"
                 onClick={() => setFilterPart('part_2_true_false')}
                 className={`px-3 py-1.5 rounded-xl transition-all cursor-pointer ${
-                  filterPart === 'part_2_true_false' ? 'bg-indigo-600 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                  filterPart === 'part_2_true_false' ? 'bg-teal-600 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
                 Phần II ({p2Count})
@@ -2438,10 +2477,19 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
                 type="button"
                 onClick={() => setFilterPart('part_3_short_answer')}
                 className={`px-3 py-1.5 rounded-xl transition-all cursor-pointer ${
-                  filterPart === 'part_3_short_answer' ? 'bg-purple-600 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                  filterPart === 'part_3_short_answer' ? 'bg-amber-600 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
                 Phần III ({p3Count})
+              </button>
+              <button
+                type="button"
+                onClick={() => setFilterPart('part_4_essay')}
+                className={`px-3 py-1.5 rounded-xl transition-all cursor-pointer ${
+                  filterPart === 'part_4_essay' ? 'bg-emerald-600 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Phần IV ({p4Count})
               </button>
             </div>
 
@@ -2460,7 +2508,7 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
                       const val = parseInt(e.target.value, 10);
                       setBulkConvertFrom(Number.isFinite(val) ? Math.max(1, Math.min(questions.length, val)) : 1);
                     }}
-                    className="w-12 h-7 px-1.5 rounded-lg border border-slate-300 bg-white text-center font-mono font-bold text-slate-900 focus:border-indigo-600 focus:outline-none"
+                    className="w-12 h-7 px-1.5 rounded-lg border border-slate-300 bg-white text-center font-mono font-bold text-slate-900 focus:border-blue-600 focus:outline-none"
                   />
                   <span>đến</span>
                   <input
@@ -2472,7 +2520,7 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
                       const val = parseInt(e.target.value, 10);
                       setBulkConvertTo(Number.isFinite(val) ? Math.max(1, Math.min(questions.length, val)) : questions.length);
                     }}
-                    className="w-12 h-7 px-1.5 rounded-lg border border-slate-300 bg-white text-center font-mono font-bold text-slate-900 focus:border-indigo-600 focus:outline-none"
+                    className="w-12 h-7 px-1.5 rounded-lg border border-slate-300 bg-white text-center font-mono font-bold text-slate-900 focus:border-blue-600 focus:outline-none"
                   />
                 </div>
                 <div className="flex items-center gap-1 flex-wrap">
@@ -2487,7 +2535,7 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
                   <button
                     type="button"
                     onClick={() => handleBulkConvertQuestionsPart('part_2_true_false')}
-                    className="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-bold transition-colors cursor-pointer"
+                    className="px-2.5 py-1 rounded-lg bg-teal-50 hover:bg-teal-100 text-teal-700 border border-teal-200 font-bold transition-colors cursor-pointer"
                     title="Chuyển khoảng câu đã chọn sang Đúng / Sai 4 ý (1.0đ)"
                   >
                     → Đúng / Sai (ĐS)
@@ -2495,10 +2543,18 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
                   <button
                     type="button"
                     onClick={() => handleBulkConvertQuestionsPart('part_3_short_answer')}
-                    className="px-2.5 py-1 rounded-lg bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200 font-bold transition-colors cursor-pointer"
+                    className="px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200 font-bold transition-colors cursor-pointer"
                     title="Chuyển khoảng câu đã chọn sang Trả lời ngắn (0.5đ)"
                   >
                     → Trả lời ngắn (TLN)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleBulkConvertQuestionsPart('part_4_essay')}
+                    className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 font-bold transition-colors cursor-pointer"
+                    title="Chuyển khoảng câu đã chọn sang Tự luận (2.0đ)"
+                  >
+                    → Tự luận (TL)
                   </button>
                   <button
                     type="button"
@@ -2553,9 +2609,9 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
                             Câu {q.questionNumber || idx + 1}
                           </span>
 
-                          {/* Bộ chuyển đổi trực tiếp loại câu hỏi: Trắc nghiệm / Đúng-Sai / Trả lời ngắn */}
+                          {/* Bộ chuyển đổi trực tiếp loại câu hỏi: Trắc nghiệm / Đúng-Sai / Trả lời ngắn / Tự luận */}
                           <div
-                            className="inline-flex items-center bg-slate-100 p-0.5 rounded-lg border border-slate-200 text-[10px] font-bold"
+                            className="inline-flex items-center flex-wrap bg-slate-100 p-0.5 rounded-lg border border-slate-200 text-[10px] font-bold"
                             onClick={(e) => e.stopPropagation()}
                           >
                             <button
@@ -2575,7 +2631,7 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
                               onClick={() => handleChangeQuestionPart(q.id, 'part_2_true_false')}
                               className={`px-2 py-0.5 rounded-md transition-all cursor-pointer ${
                                 q.part === 'part_2_true_false'
-                                  ? 'bg-indigo-600 text-white shadow-2xs'
+                                  ? 'bg-teal-600 text-white shadow-2xs'
                                   : 'text-slate-600 hover:text-slate-900 hover:bg-white/70'
                               }`}
                               title="Chuyển sang Đúng / Sai 4 ý a, b, c, d (1.0đ)"
@@ -2587,17 +2643,29 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
                               onClick={() => handleChangeQuestionPart(q.id, 'part_3_short_answer')}
                               className={`px-2 py-0.5 rounded-md transition-all cursor-pointer ${
                                 q.part === 'part_3_short_answer'
-                                  ? 'bg-purple-600 text-white shadow-2xs'
+                                  ? 'bg-amber-600 text-white shadow-2xs'
                                   : 'text-slate-600 hover:text-slate-900 hover:bg-white/70'
                               }`}
                               title="Chuyển sang Trả lời ngắn (0.5đ)"
                             >
                               Trả lời ngắn
                             </button>
+                            <button
+                              type="button"
+                              onClick={() => handleChangeQuestionPart(q.id, 'part_4_essay')}
+                              className={`px-2 py-0.5 rounded-md transition-all cursor-pointer ${
+                                q.part === 'part_4_essay'
+                                  ? 'bg-emerald-600 text-white shadow-2xs'
+                                  : 'text-slate-600 hover:text-slate-900 hover:bg-white/70'
+                              }`}
+                              title="Chuyển sang Tự luận (2.0đ)"
+                            >
+                              Tự luận
+                            </button>
                           </div>
 
                           <span className="text-[10px] font-mono text-slate-400">
-                            {q.points || (q.part === 'part_2_true_false' ? 1.0 : q.part === 'part_3_short_answer' ? 0.5 : 0.25)} đ
+                            {q.points || (q.part === 'part_2_true_false' ? 1.0 : q.part === 'part_3_short_answer' ? 0.5 : q.part === 'part_4_essay' ? 2.0 : 0.25)} đ
                           </span>
                         </div>
 
@@ -2898,8 +2966,41 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
                             type="text"
                             value={q.correctAnswer || ''}
                             onChange={(e) => handleUpdateQuestion(q.id, { correctAnswer: e.target.value.slice(0, 10) })}
-                            className="w-32 h-8 px-2.5 rounded-lg border border-slate-300 font-mono font-bold text-indigo-700 text-center focus:border-indigo-600 focus:outline-none"
+                            className="w-32 h-8 px-2.5 rounded-lg border border-slate-300 font-mono font-bold text-blue-700 text-center focus:border-blue-600 focus:outline-none"
                             placeholder="VD: 15 hoặc -3.5"
+                          />
+                        </div>
+                      )}
+
+                      {/* ===================================== */}
+                      {/* PHẦN 4: TỰ LUẬN */}
+                      {/* ===================================== */}
+                      {q.part === 'part_4_essay' && (
+                        <div className="mt-3 pt-2 border-t border-slate-100 space-y-1.5 text-xs" onClick={(e) => e.stopPropagation()}>
+                          <div className="flex items-center justify-between gap-2">
+                            <label className="font-bold text-emerald-800">Hướng dẫn chấm / Đáp án mẫu tự luận:</label>
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-[10px] text-slate-500 font-semibold">Điểm:</span>
+                              <input
+                                type="number"
+                                step="0.25"
+                                min="0.25"
+                                max="10"
+                                value={q.points || 2.0}
+                                onChange={(e) => {
+                                  const v = parseFloat(e.target.value);
+                                  handleUpdateQuestion(q.id, { points: Number.isFinite(v) && v >= 0 ? v : 0 });
+                                }}
+                                className="w-16 h-7 px-1.5 rounded-lg border border-slate-300 font-mono font-bold text-emerald-700 text-center focus:border-emerald-600 focus:outline-none"
+                              />
+                            </div>
+                          </div>
+                          <textarea
+                            rows={2}
+                            value={q.sampleAnswer || ''}
+                            onChange={(e) => handleUpdateQuestion(q.id, { sampleAnswer: e.target.value, explanation: e.target.value })}
+                            className="w-full p-2 rounded-lg border border-slate-300 font-mono text-[11px] text-slate-800 bg-slate-50 focus:bg-white focus:border-emerald-600 focus:outline-none"
+                            placeholder="Nhập đáp án mẫu / barem chấm điểm (hỗ trợ LaTeX $...$)..."
                           />
                         </div>
                       )}
@@ -3228,11 +3329,11 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
                               entry.part === 'part_1_mcq'
                                 ? 'bg-blue-100 text-blue-800'
                                 : entry.part === 'part_2_true_false'
-                                ? 'bg-indigo-100 text-indigo-800'
-                                : 'bg-purple-100 text-purple-800'
+                                ? 'bg-teal-100 text-teal-800'
+                                : 'bg-amber-100 text-amber-800'
                             }`}
                           >
-                            {entry.part === 'part_1_mcq' ? 'Phần I' : entry.part === 'part_2_true_false' ? 'Phần II' : 'Phần III'}
+                            {entry.part === 'part_1_mcq' ? 'Phần I' : entry.part === 'part_2_true_false' ? 'Phần II' : entry.part === 'part_4_essay' ? 'Phần IV' : 'Phần III'}
                           </span>
                           <span className="font-extrabold text-slate-800">Câu {entry.questionNumber}</span>
                         </div>

@@ -52,7 +52,7 @@ interface ExtractedAnswerRow {
   key: string;
   questionNumber: number | null;
   label: string;
-  partType: 'part_1_mcq' | 'part_2_true_false' | 'part_3_short_answer' | 'unknown';
+  partType: 'part_1_mcq' | 'part_2_true_false' | 'part_3_short_answer' | 'part_4_essay' | 'unknown';
   partShort: string;
   studentAnswer: string;
   correctAnswer: string;
@@ -149,6 +149,43 @@ const extractStudentQuestionAnswers = (
         };
       }
 
+      if (q.part === 'part_4_essay') {
+        const rawText = ansMap[q.id];
+        const hasText = rawText !== undefined && rawText !== null && String(rawText).trim() !== '';
+        const hasImg = typeof ansMap[`${q.id}_essay_img`] === 'string' && Boolean(ansMap[`${q.id}_essay_img`]);
+        const gradeEntry = sub.essayGrades?.[q.id];
+        const studentAnswer = hasText
+          ? String(rawText).trim()
+          : hasImg
+          ? '[Bài làm ảnh viết tay]'
+          : 'Bỏ trống';
+        const correctAnswer =
+          typeof gradeEntry?.score === 'number'
+            ? `GV chấm: ${gradeEntry.score}/${q.points}đ`
+            : 'Chờ GV chấm';
+        const status: ExtractedAnswerRow['status'] =
+          !hasText && !hasImg
+            ? 'unanswered'
+            : typeof gradeEntry?.score === 'number'
+            ? gradeEntry.score >= (q.points || 0) - 1e-6
+              ? 'correct'
+              : gradeEntry.score > 0
+              ? 'partial'
+              : 'wrong'
+            : 'unknown';
+
+        return {
+          key: q.id,
+          questionNumber: q.questionNumber,
+          label: `Câu ${q.questionNumber}`,
+          partType: 'part_4_essay',
+          partShort: 'P.IV (Tự luận)',
+          studentAnswer: hasText && hasImg ? `${studentAnswer} [+Ảnh]` : studentAnswer,
+          correctAnswer,
+          status,
+        };
+      }
+
       const raw = ansMap[q.id];
       const hasVal = raw !== undefined && raw !== null && String(raw).trim() !== '';
       const studentAnswer = hasVal ? String(raw).trim() : 'Bỏ trống';
@@ -174,7 +211,7 @@ const extractStudentQuestionAnswers = (
   }
 
   // Fallback khi đề thi gốc không còn trong hệ thống: nhóm theo key trong sub.answers
-  const entries = Object.entries(ansMap);
+  const entries = Object.entries(ansMap).filter(([k]) => !k.endsWith('_essay_img'));
   if (entries.length === 0) return [];
 
   const groupedTF = new Map<string, Record<string, unknown>>();
@@ -765,6 +802,7 @@ export const GradebookPdfReportModal: React.FC<GradebookPdfReportModalProps> = (
             'Phần I (MCQ)',
             'Phần II (Đ/S)',
             'Phần III (Ngắn)',
+            'Phần IV (Tự luận)',
             'Tổng Thời Gian Đã Làm',
             'Thời Gian Nộp Bài',
             'Vi Phạm Tab',
@@ -800,6 +838,7 @@ export const GradebookPdfReportModal: React.FC<GradebookPdfReportModalProps> = (
             Number(sub.partScores.part1.toFixed(2)),
             Number(sub.partScores.part2.toFixed(2)),
             Number(sub.partScores.part3.toFixed(2)),
+            Number((sub.partScores.part4 ?? 0).toFixed(2)),
             formatDurationSpent(sub.timeSpentSeconds),
             submittedStr,
             sub.infractionCount,
@@ -832,6 +871,7 @@ export const GradebookPdfReportModal: React.FC<GradebookPdfReportModalProps> = (
           { wch: 14 }, // Phần I
           { wch: 14 }, // Phần II
           { wch: 14 }, // Phần III
+          { wch: 16 }, // Phần IV
           { wch: 22 }, // Tổng thời gian làm
           { wch: 22 }, // Thời gian nộp
           { wch: 14 }, // Vi phạm
@@ -934,6 +974,14 @@ export const GradebookPdfReportModal: React.FC<GradebookPdfReportModalProps> = (
             'Phần III (Trả lời ngắn):',
             `${sub.partScores.part3.toFixed(2)} / ${formatPointsNumber(individualScaleInfo.part3Max)} điểm`,
           ],
+          ...(individualScaleInfo.part4Max > 0 || (sub.partScores.part4 ?? 0) > 0
+            ? [
+                [
+                  'Phần IV (Tự luận):',
+                  `${(sub.partScores.part4 ?? 0).toFixed(2)} / ${formatPointsNumber(individualScaleInfo.part4Max)} điểm`,
+                ],
+              ]
+            : []),
           [''],
           ['CHI TIẾT ĐÁP ÁN TỪNG CÂU ĐÃ CHỌN', '', '', ''],
           ['Câu', 'Phần', 'Đáp Án Thí Sinh Chọn', 'Đáp Án Đúng'],
@@ -1129,6 +1177,7 @@ export const GradebookPdfReportModal: React.FC<GradebookPdfReportModalProps> = (
               new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: 'Phần I (MCQ)', bold: true })] })], shading: { fill: 'E2E8F0' }, borders: borderConfig }),
               new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: 'Phần II (Đ/S)', bold: true })] })], shading: { fill: 'E2E8F0' }, borders: borderConfig }),
               new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: 'Phần III (Ngắn)', bold: true })] })], shading: { fill: 'E2E8F0' }, borders: borderConfig }),
+              new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: 'Phần IV (TL)', bold: true })] })], shading: { fill: 'E2E8F0' }, borders: borderConfig }),
               new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: 'Tổng TG Làm', bold: true })] })], shading: { fill: 'E2E8F0' }, borders: borderConfig }),
               new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: 'Thời Gian Nộp', bold: true })] })], shading: { fill: 'E2E8F0' }, borders: borderConfig }),
               new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: 'Xếp Loại', bold: true })] })], shading: { fill: 'E2E8F0' }, borders: borderConfig }),
@@ -1160,6 +1209,7 @@ export const GradebookPdfReportModal: React.FC<GradebookPdfReportModalProps> = (
                 new TableCell({ children: [new Paragraph(`${sub.partScores.part1.toFixed(2)}đ`)], borders: borderConfig }),
                 new TableCell({ children: [new Paragraph(`${sub.partScores.part2.toFixed(2)}đ`)], borders: borderConfig }),
                 new TableCell({ children: [new Paragraph(`${sub.partScores.part3.toFixed(2)}đ`)], borders: borderConfig }),
+                new TableCell({ children: [new Paragraph(`${(sub.partScores.part4 ?? 0).toFixed(2)}đ`)], borders: borderConfig }),
                 new TableCell({ children: [new Paragraph(formatDurationSpent(sub.timeSpentSeconds))], borders: borderConfig }),
                 new TableCell({ children: [new Paragraph(submittedStr)], borders: borderConfig }),
                 new TableCell({ children: [new Paragraph(rankInfo.label)], borders: borderConfig }),
@@ -1430,6 +1480,18 @@ export const GradebookPdfReportModal: React.FC<GradebookPdfReportModalProps> = (
                 new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: `${sub.partScores.part3.toFixed(2)}đ`, bold: true })] })], borders: borderConfig }),
               ],
             }),
+            ...(individualScaleInfo.part4Max > 0 || (sub.partScores.part4 ?? 0) > 0
+              ? [
+                  new TableRow({
+                    children: [
+                      new TableCell({ children: [new Paragraph('Phần IV')], borders: borderConfig }),
+                      new TableCell({ children: [new Paragraph('Tự luận')], borders: borderConfig }),
+                      new TableCell({ children: [new Paragraph(`${formatPointsNumber(individualScaleInfo.part4Max)} điểm`)], borders: borderConfig }),
+                      new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: `${(sub.partScores.part4 ?? 0).toFixed(2)}đ`, bold: true })] })], borders: borderConfig }),
+                    ],
+                  }),
+                ]
+              : []),
             new TableRow({
               children: [
                 new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: 'TỔNG CỘNG', bold: true })] })], shading: { fill: 'EFF6FF' }, borders: borderConfig }),
@@ -2166,6 +2228,7 @@ export const GradebookPdfReportModal: React.FC<GradebookPdfReportModalProps> = (
                         <th className="py-2 px-2 border-r border-slate-300 text-center text-[11px]">P.I (MCQ)</th>
                         <th className="py-2 px-2 border-r border-slate-300 text-center text-[11px]">P.II (Đ/S)</th>
                         <th className="py-2 px-2 border-r border-slate-300 text-center text-[11px]">P.III (Ngắn)</th>
+                        <th className="py-2 px-2 border-r border-slate-300 text-center text-[11px]">P.IV (TL)</th>
                         <th className="py-2 px-2 border-r border-slate-300 text-center text-[11px] whitespace-nowrap">Tổng TG Làm</th>
                         <th className="py-2 px-2.5 border-r border-slate-300 text-center text-[11px]">Thời Gian Nộp</th>
                         <th className="py-2 px-2.5 border-r border-slate-300 text-center text-[11px]">Giám Sát</th>
@@ -2216,6 +2279,9 @@ export const GradebookPdfReportModal: React.FC<GradebookPdfReportModalProps> = (
                             </td>
                             <td className="py-1.5 px-2 border-r border-slate-300 text-center font-mono text-[11px]">
                               {sub.partScores.part3.toFixed(2)}
+                            </td>
+                            <td className="py-1.5 px-2 border-r border-slate-300 text-center font-mono text-[11px]">
+                              {(sub.partScores.part4 ?? 0).toFixed(2)}
                             </td>
                             <td className="py-1.5 px-2 border-r border-slate-300 text-center font-mono text-[10px] font-bold text-slate-800 whitespace-nowrap">
                               {formatDurationSpent(sub.timeSpentSeconds)}
@@ -2547,7 +2613,13 @@ export const GradebookPdfReportModal: React.FC<GradebookPdfReportModalProps> = (
                     );
                   })()}
 
-                  <div className="grid grid-cols-3 gap-3 pt-3 border-t border-slate-200 text-xs">
+                  <div
+                    className={`grid gap-3 pt-3 border-t border-slate-200 text-xs ${
+                      individualScaleInfo.part4Max > 0 || (selectedIndividualSub.partScores.part4 ?? 0) > 0
+                        ? 'grid-cols-2 sm:grid-cols-4'
+                        : 'grid-cols-3'
+                    }`}
+                  >
                     <div className="p-2.5 rounded-xl bg-blue-50 border border-blue-200">
                       <span className="text-[10px] font-bold text-blue-700 block">Phần I: Trắc Nghiệm 4 Lựa Chọn</span>
                       <strong className="text-base font-black font-mono text-blue-900">
@@ -2555,9 +2627,9 @@ export const GradebookPdfReportModal: React.FC<GradebookPdfReportModalProps> = (
                         {formatPointsNumber(individualScaleInfo.part1Max)}đ
                       </strong>
                     </div>
-                    <div className="p-2.5 rounded-xl bg-purple-50 border border-purple-200">
-                      <span className="text-[10px] font-bold text-purple-700 block">Phần II: Đúng / Sai 4 Ý</span>
-                      <strong className="text-base font-black font-mono text-purple-900">
+                    <div className="p-2.5 rounded-xl bg-teal-50 border border-teal-200">
+                      <span className="text-[10px] font-bold text-teal-700 block">Phần II: Đúng / Sai 4 Ý</span>
+                      <strong className="text-base font-black font-mono text-teal-900">
                         {selectedIndividualSub.partScores.part2.toFixed(2)}/
                         {formatPointsNumber(individualScaleInfo.part2Max)}đ
                       </strong>
@@ -2569,6 +2641,15 @@ export const GradebookPdfReportModal: React.FC<GradebookPdfReportModalProps> = (
                         {formatPointsNumber(individualScaleInfo.part3Max)}đ
                       </strong>
                     </div>
+                    {(individualScaleInfo.part4Max > 0 || (selectedIndividualSub.partScores.part4 ?? 0) > 0) && (
+                      <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200">
+                        <span className="text-[10px] font-bold text-emerald-700 block">Phần IV: Tự Luận</span>
+                        <strong className="text-base font-black font-mono text-emerald-900">
+                          {(selectedIndividualSub.partScores.part4 ?? 0).toFixed(2)}/
+                          {formatPointsNumber(individualScaleInfo.part4Max)}đ
+                        </strong>
+                      </div>
+                    )}
                   </div>
                 </div>
 

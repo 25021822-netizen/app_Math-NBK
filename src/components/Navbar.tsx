@@ -190,7 +190,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               }}
               className="flex items-center gap-2 sm:gap-2.5 group text-left cursor-pointer shrink-0"
             >
-              <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-gradient-to-tr from-blue-700 to-indigo-600 flex items-center justify-center text-white shadow-xs group-hover:scale-105 transition-transform">
+              <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-blue-600 flex items-center justify-center text-white shadow-xs group-hover:scale-105 transition-transform">
                 <BookOpen size={20} className="stroke-[2.5]" />
               </div>
               <div className="flex flex-col">
@@ -211,40 +211,16 @@ export const Navbar: React.FC<NavbarProps> = ({
             </div>
           </div>
 
-          {/* Zone 3: Controls, Hidden Tool Combo Trigger & Utilities */}
-          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
-            {/* Hidden Tool Combo Trigger (Universal across Desktop & Mobile) */}
-            <button
-              type="button"
-              onClick={() => {
-                setShowNotifDropdown(false);
-                setShowToolDrawer((prev) => !prev);
-              }}
-              aria-expanded={showToolDrawer}
-              aria-label="Mở tổ hợp công cụ ẩn"
-              title="Mở tổ hợp công cụ & phân hệ"
-              className={`relative px-2.5 sm:px-3.5 py-2 rounded-xl border text-xs font-extrabold flex items-center gap-2 transition-all whitespace-nowrap cursor-pointer ${
-                showToolDrawer
-                  ? 'bg-blue-600 text-white border-blue-600 shadow-md shadow-blue-500/20'
-                  : 'bg-slate-900 hover:bg-slate-800 text-white border-slate-900 shadow-xs'
-              }`}
-            >
-              {showToolDrawer ? <X size={16} /> : <LayoutGrid size={16} className="text-cyan-300" />}
-              <span>Công Cụ</span>
-              {unreadClassroomMessagesCount > 0 && (
-                <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 text-[10px] font-mono font-bold leading-none text-white bg-rose-500 rounded-full tabular-nums">
-                  {unreadClassroomMessagesCount > 99 ? '99+' : unreadClassroomMessagesCount}
-                </span>
-              )}
-            </button>
+          {/* Zone 3: Utilities & Right-Aligned Tool Drawer Trigger */}
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             {/* User Guide Button */}
             <button
               type="button"
               onClick={() => setShowGuideModal(true)}
               title="Giới thiệu & Hướng dẫn sử dụng web"
-              className="p-2 sm:px-3 sm:py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 text-xs font-bold flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
+              className="h-9 px-2.5 sm:px-3 rounded-xl bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <HelpCircle size={16} className="text-blue-600" />
+              <HelpCircle size={15} className="text-blue-600 shrink-0" />
               <span className="hidden lg:inline">Hướng Dẫn</span>
             </button>
 
@@ -258,12 +234,12 @@ export const Navbar: React.FC<NavbarProps> = ({
                     ? 'Thông báo hệ thống (Đang BẬT)'
                     : 'Thông báo đang TẮT (Bấm để mở cài đặt)'
                 }
-                className={`relative p-2 rounded-xl border transition-all cursor-pointer ${
+                className={`relative w-9 h-9 flex items-center justify-center rounded-xl border transition-all shrink-0 cursor-pointer ${
                   !notificationsEnabled
                     ? 'text-slate-400 bg-slate-50 border-slate-200 hover:text-slate-600'
                     : unreadCount > 0
                     ? 'text-blue-600 bg-blue-50/80 border-blue-200 hover:bg-blue-100 shadow-2xs'
-                    : 'text-slate-600 hover:text-blue-600 hover:bg-blue-50 border-slate-200'
+                    : 'text-slate-600 hover:text-blue-600 hover:bg-blue-50 border-slate-200 bg-slate-50'
                 }`}
               >
                 {notificationsEnabled ? (
@@ -484,13 +460,13 @@ export const Navbar: React.FC<NavbarProps> = ({
             <button
               onClick={() => onSelectTab('profile')}
               title="Xem hồ sơ cá nhân"
-              className="flex items-center gap-2 p-1.5 pr-2.5 sm:pr-3 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200 transition-colors cursor-pointer"
+              className="h-9 flex items-center gap-2 pl-1.5 pr-2.5 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200 transition-colors shrink-0 cursor-pointer"
             >
-              <div className="w-7 h-7 rounded-lg overflow-hidden bg-blue-100 shrink-0">
+              <div className="w-6 h-6 rounded-lg overflow-hidden bg-blue-100 shrink-0">
                 {userAvatar ? (
                   <img src={userAvatar} alt={userName} className="w-full h-full object-cover" />
                 ) : (
-                  <User size={16} className="text-blue-600 m-auto mt-1" />
+                  <User size={14} className="text-blue-600 m-auto mt-1" />
                 )}
               </div>
               <div className="hidden lg:flex flex-col text-left">
@@ -509,20 +485,20 @@ export const Navbar: React.FC<NavbarProps> = ({
 
             {/* Isolated Role Indicator Badge */}
             <div
-              className={`hidden sm:flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl border text-xs font-bold shadow-2xs select-none ${
+              className={`hidden sm:flex h-9 items-center gap-1.5 px-2.5 rounded-xl border text-xs font-bold shadow-2xs select-none shrink-0 ${
                 userRole === 'admin'
                   ? 'bg-rose-50 border-rose-200 text-rose-700'
                   : userRole === 'teacher'
-                  ? 'bg-purple-50 border-purple-200 text-purple-700'
+                  ? 'bg-sky-50 border-sky-200 text-sky-700'
                   : 'bg-emerald-50 border-emerald-200 text-emerald-700'
               }`}
             >
               {userRole === 'admin' ? (
-                <ShieldAlert size={15} className="text-rose-600 shrink-0" />
+                <ShieldAlert size={14} className="text-rose-600 shrink-0" />
               ) : userRole === 'teacher' ? (
-                <GraduationCap size={15} className="text-purple-600 shrink-0" />
+                <GraduationCap size={14} className="text-sky-600 shrink-0" />
               ) : (
-                <BookOpen size={15} className="text-emerald-600 shrink-0" />
+                <BookOpen size={14} className="text-emerald-600 shrink-0" />
               )}
               <span className="whitespace-nowrap hidden md:inline">
                 {userRole === 'admin'
@@ -532,6 +508,39 @@ export const Navbar: React.FC<NavbarProps> = ({
                   : 'Học Sinh'}
               </span>
             </div>
+
+            {/* Right-Aligned Tool Drawer Trigger */}
+            <button
+              type="button"
+              onClick={() => {
+                setShowNotifDropdown(false);
+                setShowToolDrawer((prev) => !prev);
+              }}
+              aria-expanded={showToolDrawer}
+              aria-label="Mở tổ hợp công cụ"
+              title="Mở tổ hợp công cụ & phân hệ"
+              className={`relative h-9 px-2.5 sm:px-3 rounded-xl border text-xs font-bold flex items-center gap-1.5 transition-all whitespace-nowrap shrink-0 active:scale-[0.98] cursor-pointer ${
+                showToolDrawer
+                  ? 'bg-blue-600 text-white border-blue-600 shadow-sm shadow-blue-600/20'
+                  : 'bg-white hover:bg-slate-50 text-slate-800 border-slate-200 hover:border-slate-300 shadow-2xs'
+              }`}
+            >
+              {showToolDrawer ? (
+                <X size={15} className="shrink-0" />
+              ) : (
+                <LayoutGrid size={15} className="text-blue-600 shrink-0" />
+              )}
+              <span>Công cụ</span>
+              {unreadClassroomMessagesCount > 0 && (
+                <span
+                  className={`inline-flex items-center justify-center min-w-[17px] h-[17px] px-1 text-[10px] font-mono font-bold leading-none rounded-full tabular-nums ${
+                    showToolDrawer ? 'bg-white text-blue-600' : 'bg-rose-500 text-white'
+                  }`}
+                >
+                  {unreadClassroomMessagesCount > 99 ? '99+' : unreadClassroomMessagesCount}
+                </span>
+              )}
+            </button>
 
             {/* Right utilities end */}
           </div>
@@ -556,7 +565,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             {/* Drawer Header */}
             <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/70 shrink-0">
               <div className="flex items-center gap-2.5">
-                <div className="w-8 h-8 rounded-xl bg-slate-900 text-cyan-300 flex items-center justify-center shadow-xs">
+                <div className="w-8 h-8 rounded-xl bg-blue-600 text-white flex items-center justify-center shadow-xs">
                   <LayoutGrid size={16} />
                 </div>
                 <div>
@@ -577,7 +586,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             {/* Scrollable Body */}
             <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
               {/* User Identity Card */}
-              <div className="p-3.5 rounded-2xl bg-gradient-to-r from-blue-50 to-indigo-50 border border-blue-100 flex items-center justify-between gap-3">
+              <div className="p-3.5 rounded-2xl bg-gradient-to-r from-blue-50 to-sky-50 border border-blue-100 flex items-center justify-between gap-3">
                 <div className="flex items-center gap-3 min-w-0">
                   <div className="w-11 h-11 rounded-xl overflow-hidden bg-white border border-blue-200 shrink-0 shadow-xs">
                     {userAvatar ? (
@@ -628,7 +637,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                     >
                       <div className="flex items-center gap-3">
                         <div className={`relative w-9 h-9 rounded-xl flex items-center justify-center ${
-                          currentTab === 'classroom' ? 'bg-white/20 text-white' : 'bg-indigo-100 text-indigo-600'
+                          currentTab === 'classroom' ? 'bg-white/20 text-white' : 'bg-blue-100 text-blue-600'
                         }`}>
                           <Users size={18} />
                           {unreadClassroomMessagesCount > 0 && (
@@ -784,7 +793,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                     >
                       <div className="flex items-center gap-3">
                         <div className={`w-9 h-9 rounded-xl flex items-center justify-center ${
-                          currentTab === 'profile' ? 'bg-white/20 text-white' : 'bg-purple-100 text-purple-600'
+                          currentTab === 'profile' ? 'bg-white/20 text-white' : 'bg-sky-100 text-sky-600'
                         }`}>
                           <User size={18} />
                         </div>
@@ -811,7 +820,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                       }`}
                     >
                       <div className="flex items-center gap-3">
-                        <div className="w-9 h-9 rounded-xl bg-indigo-100 text-indigo-600 flex items-center justify-center">
+                        <div className="w-9 h-9 rounded-xl bg-blue-100 text-blue-600 flex items-center justify-center">
                           <Users size={18} />
                         </div>
                         <div>
@@ -1005,7 +1014,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                       }`}
                     >
                       <div className="flex items-center gap-3">
-                        <div className="w-9 h-9 rounded-xl bg-purple-100 text-purple-600 flex items-center justify-center">
+                        <div className="w-9 h-9 rounded-xl bg-sky-100 text-sky-600 flex items-center justify-center">
                           <User size={18} />
                         </div>
                         <div>
@@ -1111,7 +1120,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                     >
                       <div className="flex items-center gap-3">
                         <div className={`w-9 h-9 rounded-xl flex items-center justify-center ${
-                          currentTab === 'profile' ? 'bg-white/20 text-white' : 'bg-purple-100 text-purple-600'
+                          currentTab === 'profile' ? 'bg-white/20 text-white' : 'bg-sky-100 text-sky-600'
                         }`}>
                           <User size={18} />
                         </div>

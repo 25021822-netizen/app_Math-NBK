@@ -879,10 +879,10 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
       <div className="p-3 rounded-xl bg-white border border-amber-200 space-y-2.5">
         <div className="flex items-center justify-between gap-2 flex-wrap">
           <div className="flex items-center gap-1.5 font-bold text-slate-800 text-xs">
-            <FileCheck size={14} className="text-violet-600" />
+            <FileCheck size={14} className="text-teal-600" />
             <span>Gắn Đề Thi Từ Kho Đề (Bài tập về nhà):</span>
           </div>
-          <span className="px-2 py-0.5 rounded-md bg-violet-50 text-violet-700 border border-violet-200 text-[10px] font-bold">
+          <span className="px-2 py-0.5 rounded-md bg-teal-50 text-teal-700 border border-teal-200 text-[10px] font-bold">
             {selectedIds.length} đề đã gắn
           </span>
         </div>
@@ -895,17 +895,17 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
               return (
                 <span
                   key={eid}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-violet-50 border border-violet-200 text-violet-900 text-[11px] font-bold"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-teal-50 border border-teal-200 text-teal-900 text-[11px] font-bold"
                 >
-                  <FileCheck size={12} className="text-violet-600 shrink-0" />
+                  <FileCheck size={12} className="text-teal-600 shrink-0" />
                   <span className="max-w-[220px] truncate">{ex.title}</span>
-                  <span className="text-[10px] text-violet-600 font-semibold">
+                  <span className="text-[10px] text-teal-600 font-semibold">
                     ({ex.questions.length} câu)
                   </span>
                   <button
                     type="button"
                     onClick={() => toggleExamId(eid)}
-                    className="p-0.5 rounded hover:bg-violet-200/70 text-violet-600 hover:text-rose-600 transition-colors cursor-pointer"
+                    className="p-0.5 rounded hover:bg-teal-200/70 text-teal-600 hover:text-rose-600 transition-colors cursor-pointer"
                     title="Gỡ đề thi này khỏi bài học"
                   >
                     <X size={12} />
@@ -923,7 +923,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Tìm đề thi trong kho theo tên, chủ đề hoặc khối..."
-            className="w-full h-9 pl-8 pr-3 rounded-lg border border-slate-200 bg-slate-50/70 text-xs focus:bg-white focus:border-violet-500 focus:outline-none"
+            className="w-full h-9 pl-8 pr-3 rounded-lg border border-slate-200 bg-slate-50/70 text-xs focus:bg-white focus:border-teal-500 focus:outline-none"
           />
         </div>
 
@@ -945,14 +945,14 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                   type="button"
                   onClick={() => toggleExamId(ex.id)}
                   className={`w-full px-3 py-2 text-left flex items-center justify-between gap-2 transition-colors cursor-pointer ${
-                    isSelected ? 'bg-violet-50/80 hover:bg-violet-100/60' : 'bg-white hover:bg-slate-50'
+                    isSelected ? 'bg-teal-50/80 hover:bg-teal-100/60' : 'bg-white hover:bg-slate-50'
                   }`}
                 >
                   <div className="min-w-0 flex items-center gap-2">
                     <span
                       className={`w-4 h-4 rounded flex items-center justify-center border shrink-0 transition-colors ${
                         isSelected
-                          ? 'bg-violet-600 border-violet-600 text-white'
+                          ? 'bg-teal-600 border-teal-600 text-white'
                           : 'border-slate-300 bg-white'
                       }`}
                     >
@@ -971,7 +971,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                   <span
                     className={`px-2 py-0.5 rounded-md text-[10px] font-bold shrink-0 ${
                       isSelected
-                        ? 'bg-violet-600 text-white'
+                        ? 'bg-teal-600 text-white'
                         : 'bg-slate-100 text-slate-600'
                     }`}
                   >
@@ -2930,9 +2930,9 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                 </div>
 
                 {/* Giáo viên & Nút kết bạn với giáo viên */}
-                <div className="flex items-center justify-between p-3 rounded-2xl bg-purple-50/60 border border-purple-200/70">
+                <div className="flex items-center justify-between p-3 rounded-2xl bg-sky-50/60 border border-sky-200/70">
                   <div>
-                    <span className="text-[10px] uppercase font-bold text-purple-700 block">Giáo viên chủ nhiệm</span>
+                    <span className="text-[10px] uppercase font-bold text-sky-700 block">Giáo viên chủ nhiệm</span>
                     <span className="font-bold text-slate-900 text-xs">{currentClass.teacherName}</span>
                     <span className="text-[11px] text-slate-500 font-mono block">ID: {currentClass.teacherId}</span>
                   </div>
@@ -2949,7 +2949,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                         <button
                           type="button"
                           onClick={() => onQuickAddFriend(currentClass.teacherId)}
-                          className="px-2.5 py-1 rounded-lg bg-purple-600 hover:bg-purple-700 text-white font-bold text-[11px] flex items-center gap-1 shadow-xs"
+                          className="px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white font-bold text-[11px] flex items-center gap-1 shadow-xs"
                         >
                           <UserPlus size={12} />
                           <span>Kết bạn GV</span>
@@ -3679,13 +3679,13 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                           addBtn: 'bg-blue-600 hover:bg-blue-700 text-white',
                         },
                         {
-                          card: 'border-indigo-200/90 hover:border-indigo-300',
-                          headerExpanded: 'bg-gradient-to-r from-indigo-50 via-violet-50/60 to-white',
-                          headerCollapsed: 'bg-indigo-50/45 hover:bg-indigo-50/80',
-                          badge: 'bg-indigo-600 text-white',
-                          badgeCollapsed: 'bg-indigo-100 text-indigo-700 border border-indigo-200',
-                          title: 'text-indigo-950',
-                          addBtn: 'bg-indigo-600 hover:bg-indigo-700 text-white',
+                          card: 'border-sky-200/90 hover:border-sky-300',
+                          headerExpanded: 'bg-gradient-to-r from-sky-50 via-blue-50/60 to-white',
+                          headerCollapsed: 'bg-sky-50/45 hover:bg-sky-50/80',
+                          badge: 'bg-sky-600 text-white',
+                          badgeCollapsed: 'bg-sky-100 text-sky-700 border border-sky-200',
+                          title: 'text-sky-950',
+                          addBtn: 'bg-sky-600 hover:bg-sky-700 text-white',
                         },
                         {
                           card: 'border-teal-200/90 hover:border-teal-300',
@@ -4009,7 +4009,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                                               </span>
                                             )}
                                             {lessonAttachedExams.length > 0 && (
-                                              <span className="px-1.5 py-0.5 rounded bg-violet-50 text-violet-700 font-semibold">
+                                              <span className="px-1.5 py-0.5 rounded bg-teal-50 text-teal-700 font-semibold">
                                                 {lessonAttachedExams.length} đề thi đính kèm
                                               </span>
                                             )}
@@ -4132,15 +4132,15 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                                           return (
                                             <div
                                               key={attachedExam.id}
-                                              className="px-3 py-2 rounded-xl bg-violet-50/75 border border-violet-200/90 flex items-center justify-between gap-3 text-xs"
+                                              className="px-3 py-2 rounded-xl bg-teal-50/75 border border-teal-200/90 flex items-center justify-between gap-3 text-xs"
                                             >
                                               <div className="flex items-center gap-2 min-w-0">
-                                                <FileCheck size={14} className="text-violet-600 shrink-0" />
+                                                <FileCheck size={14} className="text-teal-600 shrink-0" />
                                                 <div className="min-w-0">
-                                                  <span className="font-bold text-violet-950 block truncate">
+                                                  <span className="font-bold text-teal-950 block truncate">
                                                     {attachedExam.title}
                                                   </span>
-                                                  <div className="flex items-center gap-1.5 text-[11px] text-violet-700/80 flex-wrap tabular-nums">
+                                                  <div className="flex items-center gap-1.5 text-[11px] text-teal-700/80 flex-wrap tabular-nums">
                                                     <span>{formatExamGradeLabel(attachedExam.grade, 'full')}</span>
                                                     <span aria-hidden="true">·</span>
                                                     <span>{attachedExam.questions.length} câu</span>
@@ -4173,8 +4173,8 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                                                   }}
                                                   className={`px-3 py-1 rounded-lg font-semibold text-xs shrink-0 transition-colors cursor-pointer whitespace-nowrap ${
                                                     userRole === 'student'
-                                                      ? 'bg-violet-600 hover:bg-violet-700 text-white'
-                                                      : 'bg-white border border-slate-200 hover:border-violet-300 text-violet-700'
+                                                      ? 'bg-teal-600 hover:bg-teal-700 text-white'
+                                                      : 'bg-white border border-slate-200 hover:border-teal-300 text-teal-700'
                                                   }`}
                                                 >
                                                   {userRole === 'student'
@@ -4311,7 +4311,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                               <span className="font-extrabold text-[11px] text-slate-800">{msg.senderName}</span>
                               <span
                                 className={`text-[9px] font-bold px-1.5 py-0.2 rounded ${
-                                  isTeacher ? 'bg-purple-100 text-purple-700' : 'bg-blue-100 text-blue-700'
+                                  isTeacher ? 'bg-sky-100 text-sky-700' : 'bg-blue-100 text-blue-700'
                                 }`}
                               >
                                 {isTeacher ? 'Giáo viên' : 'Học sinh'}
@@ -4354,7 +4354,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                                 isMe
                                   ? 'bg-blue-600 text-white rounded-tr-xs'
                                   : isTeacher
-                                  ? 'bg-purple-50 text-slate-900 border border-purple-200/80 rounded-tl-xs'
+                                  ? 'bg-sky-50 text-slate-900 border border-sky-200/80 rounded-tl-xs'
                                   : 'bg-slate-100 text-slate-900 rounded-tl-xs'
                               }`}
                             >
@@ -4452,7 +4452,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                               member.id === 'all'
                                 ? 'bg-emerald-100 text-emerald-800'
                                 : member.role === 'teacher'
-                                ? 'bg-purple-100 text-purple-700'
+                                ? 'bg-sky-100 text-sky-700'
                                 : 'bg-blue-100 text-blue-700'
                             }`}
                           >
@@ -6429,7 +6429,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                 <ListChecks size={14} />
                 <span>Luyện Tập & BTVN ({selectedLessonDetail.exercisesCount ?? 10} câu)</span>
                 {resolveLessonAttachedExams(selectedLessonDetail).length > 0 && (
-                  <span className={`text-[11px] font-semibold ${lessonDetailTab === 'practice' ? 'text-amber-100' : 'text-violet-600'}`}>
+                  <span className={`text-[11px] font-semibold ${lessonDetailTab === 'practice' ? 'text-amber-100' : 'text-teal-600'}`}>
                     · {resolveLessonAttachedExams(selectedLessonDetail).length} đề
                   </span>
                 )}
@@ -6540,12 +6540,12 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                   return (
                     <div className="space-y-2">
                       <div className="flex items-center justify-between gap-2">
-                        <h4 className="font-bold text-xs text-violet-800 flex items-center gap-1.5">
-                          <FileCheck size={14} className="text-violet-600" />
+                        <h4 className="font-bold text-xs text-teal-800 flex items-center gap-1.5">
+                          <FileCheck size={14} className="text-teal-600" />
                           <span>Đề thi & bài tập về nhà đính kèm</span>
                         </h4>
                         {detailAttachedExams.length > 0 && (
-                          <span className="text-xs font-semibold text-violet-700 tabular-nums">
+                          <span className="text-xs font-semibold text-teal-700 tabular-nums">
                             {detailAttachedExams.length} đề thi
                           </span>
                         )}
@@ -6559,13 +6559,13 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                             return (
                               <div
                                 key={attachedExam.id}
-                                className="p-3.5 rounded-xl bg-violet-50/70 border border-violet-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+                                className="p-3.5 rounded-xl bg-teal-50/70 border border-teal-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
                               >
                                 <div className="space-y-1 min-w-0">
-                                  <span className="font-bold text-violet-950 text-sm block truncate">
+                                  <span className="font-bold text-teal-950 text-sm block truncate">
                                     {attachedExam.title}
                                   </span>
-                                  <div className="text-[11px] text-violet-800/80 flex items-center gap-1.5 flex-wrap tabular-nums">
+                                  <div className="text-[11px] text-teal-800/80 flex items-center gap-1.5 flex-wrap tabular-nums">
                                     <span>{formatExamGradeLabel(attachedExam.grade, 'full')}</span>
                                     <span aria-hidden="true">·</span>
                                     <span>{attachedExam.questions.length} câu hỏi</span>
@@ -6605,7 +6605,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                                       setSelectedLessonDetail(null);
                                       onSelectExamToTake(attachedExam.id, targetClassId);
                                     }}
-                                    className="px-3.5 py-2 rounded-lg bg-violet-600 hover:bg-violet-700 text-white font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap self-end sm:self-auto cursor-pointer shadow-2xs"
+                                    className="px-3.5 py-2 rounded-lg bg-teal-600 hover:bg-teal-700 text-white font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap self-end sm:self-auto cursor-pointer shadow-2xs"
                                   >
                                     <FileCheck size={13} />
                                     <span>
@@ -6622,13 +6622,13 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                           })}
                         </div>
                       ) : (
-                        <div className="p-3.5 rounded-xl border border-dashed border-violet-200 bg-violet-50/20 text-center text-slate-500 text-xs">
+                        <div className="p-3.5 rounded-xl border border-dashed border-teal-200 bg-teal-50/20 text-center text-slate-500 text-xs">
                           <p>Chưa có đề thi từ Kho Đề gắn vào bài học này.</p>
                           {userRole === 'teacher' && (
                             <button
                               type="button"
                               onClick={() => handleOpenEditLesson(selectedLessonDetail)}
-                              className="mt-1.5 text-violet-600 font-semibold hover:underline inline-block cursor-pointer"
+                              className="mt-1.5 text-teal-600 font-semibold hover:underline inline-block cursor-pointer"
                             >
                               + Gắn đề thi từ Kho Đề
                             </button>

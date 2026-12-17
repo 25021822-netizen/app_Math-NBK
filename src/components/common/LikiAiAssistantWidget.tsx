@@ -250,14 +250,12 @@ export const LikiAiAssistantWidget: React.FC<LikiAiAssistantWidgetProps> = ({
           type="button"
           onClick={() => onOpenChange(true)}
           aria-label="Mở Trợ lý LIKI"
-          className="fixed bottom-5 right-5 z-40 px-4 py-3 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white border border-slate-700/80 shadow-xl shadow-slate-900/25 flex items-center gap-2.5 transition-all hover:scale-[1.02] active:scale-[0.98] cursor-pointer"
+          className="fixed bottom-5 right-5 z-40 h-12 pl-2.5 pr-4 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white border border-slate-700/80 shadow-[0_14px_34px_-8px_rgba(15,23,42,0.42)] flex items-center gap-2.5 transition-all hover:-translate-y-0.5 active:scale-[0.98] whitespace-nowrap shrink-0 cursor-pointer"
         >
-          <div className="w-7 h-7 rounded-xl bg-gradient-to-tr from-blue-600 to-cyan-400 flex items-center justify-center text-white shrink-0">
-            <Bot size={16} />
+          <div className="w-8 h-8 rounded-xl bg-blue-600 flex items-center justify-center text-white shadow-xs shrink-0">
+            <Bot size={17} />
           </div>
-          <div className="text-left leading-tight">
-            <div className="text-xs font-extrabold tracking-tight">Trợ lý LIKI</div>
-          </div>
+          <span className="text-xs font-extrabold tracking-tight">Trợ lý LIKI</span>
         </button>
       )}
 
@@ -266,15 +264,15 @@ export const LikiAiAssistantWidget: React.FC<LikiAiAssistantWidgetProps> = ({
         <div
           role="dialog"
           aria-label="Trợ lý LIKI"
-          className={`fixed bottom-3 right-3 sm:bottom-5 sm:right-5 z-50 flex flex-col bg-white rounded-3xl border border-slate-200 shadow-2xl overflow-hidden transition-all duration-200 ${
+          className={`fixed bottom-3 right-3 sm:bottom-5 sm:right-5 z-50 flex flex-col bg-white rounded-2xl sm:rounded-3xl border border-slate-200/90 shadow-[0_24px_64px_-12px_rgba(15,23,42,0.22),0_0_0_1px_rgba(15,23,42,0.03)] overflow-hidden transition-all duration-200 ${
             isExpanded
               ? 'w-[calc(100vw-1.5rem)] sm:w-[680px] h-[min(760px,calc(100dvh-5rem))]'
-              : 'w-[calc(100vw-1.5rem)] sm:w-[440px] h-[min(600px,calc(100dvh-5rem))]'
+              : 'w-[calc(100vw-1.5rem)] sm:w-[436px] h-[min(610px,calc(100dvh-5rem))]'
           }`}
         >
           {/* Top Bar */}
-          <div className="px-5 py-3.5 bg-white text-slate-900 border-b border-slate-200 flex items-center justify-between gap-2 shrink-0">
-            <h3 className="text-sm font-black tracking-tight text-slate-900 truncate">
+          <div className="px-5 py-3.5 bg-white/95 backdrop-blur-sm text-slate-900 border-b border-slate-100 flex items-center justify-between gap-2 shrink-0">
+            <h3 className="text-[15px] font-extrabold tracking-tight text-slate-900 truncate">
               Trợ lý LIKI
             </h3>
 
@@ -284,7 +282,7 @@ export const LikiAiAssistantWidget: React.FC<LikiAiAssistantWidgetProps> = ({
                 onClick={() => setIsExpanded((v) => !v)}
                 title={isExpanded ? 'Thu gọn khung chat' : 'Mở rộng khung chat'}
                 aria-label={isExpanded ? 'Thu gọn khung chat' : 'Mở rộng khung chat'}
-                className="hidden sm:flex p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition-colors cursor-pointer"
+                className="hidden sm:flex w-8 h-8 items-center justify-center rounded-xl text-slate-500 hover:text-slate-900 hover:bg-slate-100 active:scale-95 transition-all cursor-pointer"
               >
                 {isExpanded ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
               </button>
@@ -293,7 +291,7 @@ export const LikiAiAssistantWidget: React.FC<LikiAiAssistantWidgetProps> = ({
                 onClick={handleResetChat}
                 title="Cuộc trò chuyện mới"
                 aria-label="Tạo cuộc trò chuyện mới"
-                className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition-colors cursor-pointer"
+                className="w-8 h-8 flex items-center justify-center rounded-xl text-slate-500 hover:text-slate-900 hover:bg-slate-100 active:scale-95 transition-all cursor-pointer"
               >
                 <RotateCcw size={16} />
               </button>
@@ -302,7 +300,7 @@ export const LikiAiAssistantWidget: React.FC<LikiAiAssistantWidgetProps> = ({
                 onClick={() => onOpenChange(false)}
                 title="Đóng Trợ lý LIKI"
                 aria-label="Đóng Trợ lý LIKI"
-                className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition-colors cursor-pointer"
+                className="w-8 h-8 flex items-center justify-center rounded-xl text-slate-500 hover:text-slate-900 hover:bg-slate-100 active:scale-95 transition-all cursor-pointer"
               >
                 <X size={17} />
               </button>
@@ -311,24 +309,26 @@ export const LikiAiAssistantWidget: React.FC<LikiAiAssistantWidgetProps> = ({
 
           {/* Message List */}
           <div
-            className={`flex-1 overflow-y-auto px-5 py-4 bg-white ${
-              messages.length === 0 ? 'flex flex-col items-center justify-center' : 'space-y-3.5 bg-slate-50/40'
+            className={`flex-1 overflow-y-auto px-5 py-5 ${
+              messages.length === 0
+                ? 'flex flex-col items-center justify-center bg-[radial-gradient(circle_at_center,rgba(37,99,235,0.045)_0%,transparent_72%)] bg-white'
+                : 'space-y-4 bg-slate-50/50'
             }`}
           >
             {messages.length === 0 ? (
               <div className="flex flex-col items-center justify-center text-center max-w-xs mx-auto select-none">
-                <div className="flex flex-col items-center gap-2.5 mb-5">
-                  <div className="w-14 h-14 rounded-2xl bg-gradient-to-tr from-blue-700 to-indigo-600 flex items-center justify-center text-white shadow-lg shadow-blue-500/20">
-                    <BookOpen size={28} className="stroke-[2.5]" />
+                <div className="flex flex-col items-center gap-3 mb-5">
+                  <div className="w-14 h-14 rounded-2xl bg-blue-600 flex items-center justify-center text-white shadow-[0_12px_26px_-6px_rgba(37,99,235,0.45)] ring-4 ring-blue-50">
+                    <BookOpen size={27} className="stroke-[2.4]" />
                   </div>
-                  <div className="text-base font-extrabold tracking-tight text-slate-900">
+                  <div className="text-[15px] font-extrabold tracking-tight text-slate-900">
                     Toán Học <span className="text-blue-600">LIKI</span>
                   </div>
                 </div>
-                <p className="text-base font-bold text-slate-900 leading-snug">
+                <p className="text-[18px] font-bold tracking-tight text-slate-900 leading-snug">
                   Xin chào {userName}
                 </p>
-                <p className="text-xs sm:text-sm font-medium text-slate-500 mt-1.5">
+                <p className="text-[13px] font-medium text-slate-500 mt-1.5 leading-relaxed">
                   Chúng tôi có thể giúp gì cho bạn
                 </p>
               </div>
@@ -341,19 +341,19 @@ export const LikiAiAssistantWidget: React.FC<LikiAiAssistantWidgetProps> = ({
                     className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}
                   >
                     <div
-                      className={`max-w-[90%] rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed shadow-2xs ${
+                      className={`max-w-[90%] rounded-2xl px-4 py-2.5 text-[13px] leading-relaxed ${
                         isUser
-                          ? 'bg-blue-600 text-white rounded-br-md'
+                          ? 'bg-blue-600 text-white rounded-br-sm shadow-[0_2px_10px_-2px_rgba(37,99,235,0.3)]'
                           : msg.isError
-                          ? 'bg-rose-50 text-rose-800 border border-rose-200 rounded-bl-md'
-                          : 'bg-white text-slate-800 border border-slate-200 rounded-bl-md'
+                          ? 'bg-rose-50 text-rose-800 border border-rose-200 rounded-bl-sm shadow-2xs'
+                          : 'bg-white text-slate-800 border border-slate-200/90 rounded-bl-sm shadow-2xs'
                       }`}
                     >
                       {msg.image?.previewUrl && (
                         <img
                           src={msg.image.previewUrl}
                           alt="Ảnh bài tập đính kèm"
-                          className="max-h-44 rounded-xl mb-2 border border-white/20 object-contain bg-black/10"
+                          className="max-h-48 rounded-xl mb-2.5 border border-white/20 object-contain bg-black/10"
                         />
                       )}
 
@@ -372,7 +372,7 @@ export const LikiAiAssistantWidget: React.FC<LikiAiAssistantWidgetProps> = ({
                               <MathView math={msg.text} />
                             </div>
                           ) : (
-                            <span className="text-slate-400 italic">LIKI AI đang suy nghĩ...</span>
+                            <span className="text-slate-400 italic text-xs">LIKI AI đang suy nghĩ...</span>
                           )}
                         </div>
                       )}
@@ -382,16 +382,16 @@ export const LikiAiAssistantWidget: React.FC<LikiAiAssistantWidgetProps> = ({
                       <button
                         type="button"
                         onClick={() => handleCopyMessage(msg)}
-                        className="mt-1 px-2 py-0.5 rounded-lg text-[10px] font-bold text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 flex items-center gap-1 transition-colors cursor-pointer"
+                        className="mt-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 flex items-center gap-1 transition-colors cursor-pointer"
                       >
                         {copiedMsgId === msg.id ? (
                           <>
-                            <Check size={11} className="text-emerald-600" />
+                            <Check size={12} className="text-emerald-600" />
                             <span className="text-emerald-700">Đã sao chép</span>
                           </>
                         ) : (
                           <>
-                            <Copy size={11} />
+                            <Copy size={12} />
                             <span>Sao chép</span>
                           </>
                         )}
@@ -404,43 +404,43 @@ export const LikiAiAssistantWidget: React.FC<LikiAiAssistantWidgetProps> = ({
             <div ref={messagesEndRef} />
           </div>
 
-          {/* Composer Area */}
-          <div className="p-3 bg-white border-t border-slate-200 space-y-2 shrink-0">
+          {/* Unified Composer Area */}
+          <div className="p-3.5 bg-white border-t border-slate-100 space-y-2.5 shrink-0">
             {attachmentError && (
-              <div className="px-3 py-1.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-[11px] font-semibold flex items-center justify-between gap-2">
+              <div className="px-3 py-2 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold flex items-center justify-between gap-2">
                 <span>{attachmentError}</span>
                 <button
                   type="button"
                   onClick={() => setAttachmentError(null)}
                   className="text-rose-500 hover:text-rose-700 cursor-pointer"
                 >
-                  <X size={13} />
+                  <X size={14} />
                 </button>
               </div>
             )}
 
             {attachedImage?.previewUrl && (
-              <div className="flex items-center gap-2.5 p-2 rounded-xl bg-slate-50 border border-slate-200">
+              <div className="flex items-center gap-2.5 p-2 rounded-xl bg-slate-50 border border-slate-200/90">
                 <img
                   src={attachedImage.previewUrl}
                   alt="Ảnh chuẩn bị gửi"
                   className="w-12 h-12 rounded-lg object-cover border border-slate-200 shrink-0"
                 />
-                <div className="flex-1 min-w-0 text-[11px] text-slate-600 font-semibold truncate">
+                <div className="flex-1 min-w-0 text-xs text-slate-600 font-semibold truncate">
                   Ảnh bài tập đính kèm sẵn sàng
                 </div>
                 <button
                   type="button"
                   onClick={() => setAttachedImage(null)}
                   aria-label="Xóa ảnh đính kèm"
-                  className="p-1 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
                 >
                   <X size={14} />
                 </button>
               </div>
             )}
 
-            <div className="flex items-end gap-2">
+            <div className="rounded-2xl border border-slate-200 bg-slate-50/75 focus-within:bg-white focus-within:border-blue-600 focus-within:ring-2 focus-within:ring-blue-600/10 transition-all p-2">
               <input
                 ref={fileInputRef}
                 type="file"
@@ -448,16 +448,6 @@ export const LikiAiAssistantWidget: React.FC<LikiAiAssistantWidgetProps> = ({
                 onChange={handleFileChange}
                 className="hidden"
               />
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                disabled={isStreaming}
-                title="Đính kèm ảnh đề bài (PNG/JPG/WEBP)"
-                aria-label="Đính kèm ảnh đề bài"
-                className="p-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 border border-slate-200 transition-colors shrink-0 disabled:opacity-50 cursor-pointer"
-              >
-                <ImagePlus size={18} />
-              </button>
 
               <textarea
                 ref={textareaRef}
@@ -471,32 +461,47 @@ export const LikiAiAssistantWidget: React.FC<LikiAiAssistantWidgetProps> = ({
                     sendMessage();
                   }
                 }}
-                placeholder="Hỏi LIKI AI về Toán, Lý, Hóa hoặc dán ảnh đề bài..."
-                className="flex-1 resize-none rounded-2xl bg-slate-50 border border-slate-200 focus:bg-white focus:border-blue-500 focus:outline-none px-3.5 py-2 text-xs text-slate-800 placeholder:text-slate-400 leading-snug max-h-28"
+                placeholder="Nhập câu hỏi hoặc dán ảnh đề bài..."
+                className="w-full resize-none bg-transparent focus:outline-none px-2 pt-1 pb-1.5 text-[13px] text-slate-800 placeholder:text-slate-400 leading-relaxed max-h-28"
               />
 
-              {isStreaming ? (
+              <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-200/60">
                 <button
                   type="button"
-                  onClick={handleStopStreaming}
-                  title="Dừng phản hồi"
-                  aria-label="Dừng phản hồi"
-                  className="p-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white shadow-xs transition-colors shrink-0 cursor-pointer"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={isStreaming}
+                  title="Đính kèm ảnh đề bài (PNG/JPG/WEBP)"
+                  aria-label="Đính kèm ảnh đề bài"
+                  className="h-8 px-2.5 rounded-xl bg-white hover:bg-slate-100 text-slate-600 hover:text-slate-900 border border-slate-200/80 text-[11px] font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 cursor-pointer"
                 >
-                  <Square size={17} />
+                  <ImagePlus size={15} className="text-blue-600 shrink-0" />
+                  <span>Đính kèm ảnh</span>
                 </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => sendMessage()}
-                  disabled={!inputText.trim() && !attachedImage}
-                  title="Gửi câu hỏi"
-                  aria-label="Gửi câu hỏi"
-                  className="p-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:bg-slate-200 disabled:text-slate-400 text-white shadow-xs transition-colors shrink-0 cursor-pointer disabled:cursor-not-allowed"
-                >
-                  <SendHorizontal size={17} />
-                </button>
-              )}
+
+                {isStreaming ? (
+                  <button
+                    type="button"
+                    onClick={handleStopStreaming}
+                    title="Dừng phản hồi"
+                    aria-label="Dừng phản hồi"
+                    className="h-8 px-3 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold flex items-center gap-1.5 shadow-xs transition-all active:scale-95 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Square size={13} />
+                    <span>Dừng</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => sendMessage()}
+                    disabled={!inputText.trim() && !attachedImage}
+                    title="Gửi câu hỏi"
+                    aria-label="Gửi câu hỏi"
+                    className="h-8 w-8 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:bg-slate-200 disabled:text-slate-400 text-white flex items-center justify-center shadow-xs transition-all active:scale-95 shrink-0 cursor-pointer disabled:cursor-not-allowed"
+                  >
+                    <SendHorizontal size={15} />
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         </div>

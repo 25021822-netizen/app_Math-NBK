@@ -663,9 +663,9 @@ export const TeacherUploadScreen: React.FC = () => {
               </TouchableOpacity>
               <TouchableOpacity
                 onPress={() => handleAddQuestion('part_2_true_false')}
-                className="flex-1 py-2.5 bg-purple-50 dark:bg-purple-950/40 rounded-xl items-center border border-purple-200"
+                className="flex-1 py-2.5 bg-teal-50 dark:bg-teal-950/40 rounded-xl items-center border border-teal-200"
               >
-                <Text className="text-xs font-bold text-purple-700 dark:text-purple-400">+ Phần 2 (Đ/S)</Text>
+                <Text className="text-xs font-bold text-teal-700 dark:text-teal-400">+ Phần 2 (Đ/S)</Text>
               </TouchableOpacity>
               <TouchableOpacity
                 onPress={() => handleAddQuestion('part_3_short_answer')}

@@ -766,13 +766,13 @@ export const SaveNotesAsLessonModal: React.FC<SaveNotesAsLessonModalProps> = ({
                   <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
-                        <FileCheck2 size={16} className="text-violet-600 shrink-0" />
+                        <FileCheck2 size={16} className="text-blue-600 shrink-0" />
                         <span className="text-xs font-bold text-slate-900">
                           Đề thi / Bài tập đính kèm cùng bài học
                         </span>
                       </div>
                       {notebook.sourceExamId && selectedExamId === notebook.sourceExamId && (
-                        <span className="text-[11px] font-semibold text-violet-700">
+                        <span className="text-[11px] font-semibold text-blue-700">
                           Đã tự khớp đề gốc
                         </span>
                       )}
@@ -790,7 +790,7 @@ export const SaveNotesAsLessonModal: React.FC<SaveNotesAsLessonModalProps> = ({
                           onChange={(e) => setExamSearch(e.target.value)}
                           disabled={isBusy}
                           placeholder="Lọc nhanh tên đề..."
-                          className="w-full h-9 pl-8 pr-3 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 focus:outline-none focus:border-violet-500"
+                          className="w-full h-9 pl-8 pr-3 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 focus:outline-none focus:border-blue-500"
                         />
                       </div>
                       <div className="sm:col-span-7">
@@ -798,7 +798,7 @@ export const SaveNotesAsLessonModal: React.FC<SaveNotesAsLessonModalProps> = ({
                           value={selectedExamId}
                           onChange={(e) => setSelectedExamId(e.target.value)}
                           disabled={isBusy}
-                          className="w-full h-9 px-3 rounded-xl border border-slate-200 bg-white text-xs font-medium text-slate-900 focus:outline-none focus:border-violet-500"
+                          className="w-full h-9 px-3 rounded-xl border border-slate-200 bg-white text-xs font-medium text-slate-900 focus:outline-none focus:border-blue-500"
                         >
                           <option value="">
                             — Không đính kèm đề (chỉ lưu bài viết PDF) —
@@ -871,12 +871,12 @@ export const SaveNotesAsLessonModal: React.FC<SaveNotesAsLessonModalProps> = ({
                         }}
                         className={`p-3 rounded-xl border text-left transition-all cursor-pointer disabled:opacity-45 ${
                           storageDestination === 'firebase_storage'
-                            ? 'bg-violet-50/80 border-violet-500 ring-1 ring-violet-500/25'
+                            ? 'bg-teal-50/80 border-teal-500 ring-1 ring-teal-500/25'
                             : 'bg-white border-slate-200 hover:bg-slate-50'
                         }`}
                       >
                         <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
-                          <CloudUpload size={15} className="text-violet-600 shrink-0" />
+                          <CloudUpload size={15} className="text-teal-600 shrink-0" />
                           <span>Kho đám mây</span>
                         </div>
                       </button>

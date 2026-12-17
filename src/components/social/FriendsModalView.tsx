@@ -114,7 +114,7 @@ export const FriendsModalView: React.FC<FriendsModalViewProps> = ({
   // Xác định cặp vai trò kết bạn
   const getFriendshipTypeLabel = (role1: UserRole, role2: UserRole) => {
     if (role1 === 'teacher' && role2 === 'teacher') {
-      return { label: 'Đồng nghiệp (GV ↔ GV)', badgeClass: 'bg-purple-100 text-purple-700' };
+      return { label: 'Đồng nghiệp (GV ↔ GV)', badgeClass: 'bg-sky-100 text-sky-700' };
     }
     if (role1 === 'student' && role2 === 'student') {
       return { label: 'Bạn đồng học (HS ↔ HS)', badgeClass: 'bg-blue-100 text-blue-700' };
@@ -164,7 +164,7 @@ export const FriendsModalView: React.FC<FriendsModalViewProps> = ({
                 <span
                   className={`text-[10px] font-black uppercase px-2 py-0.5 rounded-full ${
                     currentUser.role === 'teacher'
-                      ? 'bg-purple-100 text-purple-700'
+                      ? 'bg-sky-100 text-sky-700'
                       : currentUser.role === 'admin'
                       ? 'bg-rose-100 text-rose-700'
                       : 'bg-blue-100 text-blue-700'
@@ -254,7 +254,7 @@ export const FriendsModalView: React.FC<FriendsModalViewProps> = ({
                   <button
                     onClick={() => setFriendFilter('teacher')}
                     className={`px-3 py-1 rounded-lg transition-all ${
-                      friendFilter === 'teacher' ? 'bg-white text-purple-700 font-bold shadow-xs' : 'text-slate-600'
+                      friendFilter === 'teacher' ? 'bg-white text-sky-700 font-bold shadow-xs' : 'text-slate-600'
                     }`}
                   >
                     Thầy Cô ({myFriends.filter((f) => f.role === 'teacher').length})
@@ -445,7 +445,7 @@ export const FriendsModalView: React.FC<FriendsModalViewProps> = ({
                           <span
                             className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
                               foundTargetUser.role === 'teacher'
-                                ? 'bg-purple-100 text-purple-700'
+                                ? 'bg-sky-100 text-sky-700'
                                 : 'bg-blue-100 text-blue-700'
                             }`}
                           >
@@ -517,7 +517,7 @@ export const FriendsModalView: React.FC<FriendsModalViewProps> = ({
                               <span
                                 className={`text-[10px] font-bold px-1.5 py-0.2 rounded ${
                                   req.fromUserRole === 'teacher'
-                                    ? 'bg-purple-100 text-purple-700'
+                                    ? 'bg-sky-100 text-sky-700'
                                     : 'bg-blue-100 text-blue-700'
                                 }`}
                               >

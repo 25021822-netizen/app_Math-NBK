@@ -69,7 +69,7 @@ export const StudentHistoryView: React.FC<StudentHistoryViewProps> = ({
   const [selectedSubmission, setSelectedSubmission] = useState<StudentExamSubmission | null>(null);
   const [showAnswersInHistory, setShowAnswersInHistory] = useState<boolean>(true);
   const [wrongPartFilter, setWrongPartFilter] = useState<
-    'all' | 'part_1_mcq' | 'part_2_true_false' | 'part_3_short_answer'
+    'all' | 'part_1_mcq' | 'part_2_true_false' | 'part_3_short_answer' | 'part_4_essay'
   >('all');
   const [activeInteractiveEmbed, setActiveInteractiveEmbed] = useState<InteractiveEmbedConfig | null>(null);
 
@@ -195,6 +195,8 @@ export const StudentHistoryView: React.FC<StudentHistoryViewProps> = ({
     let p2Max = 0;
     let p3Earned = 0;
     let p3Max = 0;
+    let p4Earned = 0;
+    let p4Max = 0;
 
     visibleChronological.forEach((s) => {
       const examObj = examById.get(s.examId);
@@ -207,6 +209,9 @@ export const StudentHistoryView: React.FC<StudentHistoryViewProps> = ({
         .reduce((sum, q) => sum + (q.points || 0), 0);
       const m3 = examObj.questions
         .filter((q) => q.part === 'part_3_short_answer')
+        .reduce((sum, q) => sum + (q.points || 0), 0);
+      const m4 = examObj.questions
+        .filter((q) => q.part === 'part_4_essay')
         .reduce((sum, q) => sum + (q.points || 0), 0);
 
       if (m1 > 0) {
@@ -221,18 +226,23 @@ export const StudentHistoryView: React.FC<StudentHistoryViewProps> = ({
         p3Earned += s.partScores?.part3 || 0;
         p3Max += m3;
       }
+      if (m4 > 0) {
+        p4Earned += s.partScores?.part4 || 0;
+        p4Max += m4;
+      }
     });
 
     const pct1 = p1Max > 0 ? Math.min(100, Math.round((p1Earned / p1Max) * 100)) : null;
     const pct2 = p2Max > 0 ? Math.min(100, Math.round((p2Earned / p2Max) * 100)) : null;
     const pct3 = p3Max > 0 ? Math.min(100, Math.round((p3Earned / p3Max) * 100)) : null;
+    const pct4 = p4Max > 0 ? Math.min(100, Math.round((p4Earned / p4Max) * 100)) : null;
 
     const delta =
       recentPoints.length >= 2
         ? recentPoints[recentPoints.length - 1].percent - recentPoints[recentPoints.length - 2].percent
         : null;
 
-    return { points: recentPoints, pct1, pct2, pct3, delta };
+    return { points: recentPoints, pct1, pct2, pct3, pct4, delta };
   }, [studentSubmissions, examById]);
 
   // Kho luyện lại câu sai (lấy theo lần nộp mới nhất của từng đề để khi làm đúng lại sẽ tự xóa khỏi kho sai)
@@ -281,6 +291,9 @@ export const StudentHistoryView: React.FC<StudentHistoryViewProps> = ({
           const raw = sub.answers[q.id];
           const has = raw !== undefined && raw !== null && String(raw).trim() !== '';
           isWrong = !has || !isAnswerEquivalent(String(raw).trim(), String(q.correctAnswer || '').trim());
+        } else if (q.part === 'part_4_essay') {
+          const gEntry = sub.essayGrades?.[q.id];
+          isWrong = Boolean(gEntry && gEntry.score < (q.points || 0) - 1e-6);
         }
 
         if (isWrong) {
@@ -407,15 +420,15 @@ export const StudentHistoryView: React.FC<StudentHistoryViewProps> = ({
           </span>
         </div>
 
-        <div className="p-5 rounded-3xl bg-purple-50/70 border border-purple-200 shadow-xs">
-          <div className="flex items-center justify-between text-purple-600 mb-1">
+        <div className="p-5 rounded-3xl bg-sky-50/70 border border-sky-200 shadow-xs">
+          <div className="flex items-center justify-between text-sky-700 mb-1">
             <span className="text-xs font-bold">Thời Gian Luyện</span>
             <Clock size={18} />
           </div>
-          <div className="text-2xl sm:text-3xl font-black text-purple-900 font-mono">
+          <div className="text-2xl sm:text-3xl font-black text-sky-900 font-mono tabular-nums">
             {stats.totalHours}h
           </div>
-          <span className="text-[11px] text-purple-700 font-semibold mt-1 block">
+          <span className="text-[11px] text-sky-700 font-semibold mt-1 block">
             Rèn luyện nghiêm túc
           </span>
         </div>
@@ -558,16 +571,19 @@ export const StudentHistoryView: React.FC<StudentHistoryViewProps> = ({
             )}
 
             {/* Part Accuracy Breakdown */}
-            <div className="grid grid-cols-3 gap-3 pt-2 border-t border-slate-100">
+            <div className={`grid gap-3 pt-2 border-t border-slate-100 ${progressData.pct4 !== null ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3'}`}>
               {[
                 { label: 'Phần I · Trắc nghiệm', pct: progressData.pct1, barClass: 'bg-blue-600', textClass: 'text-blue-700' },
-                { label: 'Phần II · Đúng/Sai', pct: progressData.pct2, barClass: 'bg-purple-600', textClass: 'text-purple-700' },
+                { label: 'Phần II · Đúng/Sai', pct: progressData.pct2, barClass: 'bg-teal-600', textClass: 'text-teal-700' },
                 { label: 'Phần III · Trả lời ngắn', pct: progressData.pct3, barClass: 'bg-amber-500', textClass: 'text-amber-700' },
+                ...(progressData.pct4 !== null
+                  ? [{ label: 'Phần IV · Tự luận', pct: progressData.pct4, barClass: 'bg-emerald-600', textClass: 'text-emerald-700' }]
+                  : []),
               ].map((item) => (
                 <div key={item.label} className="space-y-1.5">
                   <div className="flex items-center justify-between text-[11px]">
                     <span className="font-semibold text-slate-600 truncate">{item.label}</span>
-                    <span className={`font-mono font-extrabold ${item.textClass}`}>
+                    <span className={`font-mono font-extrabold tabular-nums ${item.textClass}`}>
                       {item.pct !== null ? `${item.pct}%` : '--'}
                     </span>
                   </div>
@@ -612,6 +628,7 @@ export const StudentHistoryView: React.FC<StudentHistoryViewProps> = ({
                     { id: 'part_1_mcq', label: 'Phần I' },
                     { id: 'part_2_true_false', label: 'Phần II' },
                     { id: 'part_3_short_answer', label: 'Phần III' },
+                    { id: 'part_4_essay', label: 'Phần IV' },
                   ] as const
                 ).map((tab) => (
                   <button
@@ -710,6 +727,15 @@ export const StudentHistoryView: React.FC<StudentHistoryViewProps> = ({
             const part1Score = sub.partScores?.part1 ?? 0;
             const part2Score = sub.partScores?.part2 ?? 0;
             const part3Score = sub.partScores?.part3 ?? 0;
+            const part4Score = sub.partScores?.part4 ?? 0;
+            const essayQuestions = (examObj?.questions || []).filter((q) => q.part === 'part_4_essay');
+            const hasEssay =
+              essayQuestions.length > 0 ||
+              part4Score > 0 ||
+              Boolean(sub.essayGrades && Object.keys(sub.essayGrades).length > 0);
+            const hasUngradedEssay = essayQuestions.some(
+              (q) => typeof sub.essayGrades?.[q.id]?.score !== 'number'
+            );
             const subScale = getExamScaleInfo(examObj, safeScore).totalPoints;
             const rankInfo = classifyScoreByScale(safeScore, subScale);
 
@@ -739,15 +765,21 @@ export const StudentHistoryView: React.FC<StudentHistoryViewProps> = ({
                   <div className="flex flex-wrap items-center gap-3 text-xs font-mono">
                     {canViewScore ? (
                       <>
-                        <span className="text-blue-700 bg-blue-50 px-2 py-0.5 rounded-lg">
+                        <span className="text-blue-700 bg-blue-50 px-2 py-0.5 rounded-lg tabular-nums">
                           P.I: <strong>{part1Score}đ</strong>
                         </span>
-                        <span className="text-purple-700 bg-purple-50 px-2 py-0.5 rounded-lg">
+                        <span className="text-teal-700 bg-teal-50 px-2 py-0.5 rounded-lg tabular-nums">
                           P.II: <strong>{part2Score}đ</strong>
                         </span>
-                        <span className="text-amber-700 bg-amber-50 px-2 py-0.5 rounded-lg">
+                        <span className="text-amber-700 bg-amber-50 px-2 py-0.5 rounded-lg tabular-nums">
                           P.III: <strong>{part3Score}đ</strong>
                         </span>
+                        {hasEssay && (
+                          <span className="text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-lg tabular-nums font-sans font-semibold">
+                            <span className="font-mono">P.IV: <strong>{part4Score}đ</strong></span>
+                            {hasUngradedEssay ? ' · Chờ GV chấm' : ''}
+                          </span>
+                        )}
                       </>
                     ) : (
                       <span className="text-amber-800 bg-amber-50 border border-amber-200 px-2.5 py-0.5 rounded-lg font-sans font-bold flex items-center gap-1">
@@ -927,7 +959,11 @@ export const StudentHistoryView: React.FC<StudentHistoryViewProps> = ({
                 <AlertTriangle size={28} className="mx-auto text-amber-600" />
                 <h4 className="font-extrabold text-sm">Đề thi gốc đã bị xóa hoặc gỡ khỏi hệ thống</h4>
                 <p className="text-amber-800">
-                  Kết quả điểm số của bạn vẫn được lưu lại (Phần I: {selectedSubmission.partScores?.part1 ?? 0}đ · Phần II: {selectedSubmission.partScores?.part2 ?? 0}đ · Phần III: {selectedSubmission.partScores?.part3 ?? 0}đ), tuy nhiên nội dung từng câu hỏi không còn khả dụng.
+                  Kết quả điểm số của bạn vẫn được lưu lại (Phần I: {selectedSubmission.partScores?.part1 ?? 0}đ · Phần II: {selectedSubmission.partScores?.part2 ?? 0}đ · Phần III: {selectedSubmission.partScores?.part3 ?? 0}đ
+                  {typeof selectedSubmission.partScores?.part4 === 'number' && selectedSubmission.partScores.part4 > 0
+                    ? ` · Phần IV: ${selectedSubmission.partScores.part4}đ`
+                    : ''}
+                  ), tuy nhiên nội dung từng câu hỏi không còn khả dụng.
                 </p>
               </div>
             ) : (
@@ -978,7 +1014,21 @@ export const StudentHistoryView: React.FC<StudentHistoryViewProps> = ({
                   isQuestionCorrect =
                     hasShort &&
                     isAnswerEquivalent(String(studentDisplayAns), String(correctDisplayAns));
+                } else if (q.part === 'part_4_essay') {
+                  const rawEssay = submissionAnswers[q.id];
+                  const hasEssayText = rawEssay !== undefined && rawEssay !== null && String(rawEssay).trim() !== '';
+                  studentDisplayAns = hasEssayText ? String(rawEssay).trim() : '';
+                  correctDisplayAns = q.sampleAnswer || 'Chấm tự luận theo hướng dẫn';
+                  const gEntry = selectedSubmission.essayGrades?.[q.id];
+                  isQuestionCorrect = Boolean(gEntry && gEntry.score >= (q.points || 0) - 1e-6);
+                  isQuestionPartial = Boolean(gEntry && gEntry.score > 0 && gEntry.score < (q.points || 0) - 1e-6);
                 }
+
+                const essayImgUrl =
+                  q.part === 'part_4_essay' && typeof submissionAnswers[`${q.id}_essay_img`] === 'string'
+                    ? String(submissionAnswers[`${q.id}_essay_img`])
+                    : '';
+                const essayGradeEntry = q.part === 'part_4_essay' ? selectedSubmission.essayGrades?.[q.id] : undefined;
 
                 return (
                   <div
@@ -995,7 +1045,9 @@ export const StudentHistoryView: React.FC<StudentHistoryViewProps> = ({
                             ? 'Trắc nghiệm 4 lựa chọn'
                             : q.part === 'part_2_true_false'
                             ? 'Đúng/Sai 4 ý'
-                            : 'Trả lời ngắn'}
+                            : q.part === 'part_3_short_answer'
+                            ? 'Trả lời ngắn'
+                            : 'Tự luận'}
                         </span>
                       </div>
                       <span className="font-semibold text-slate-500">Thang điểm: {q.points}đ</span>
@@ -1034,32 +1086,85 @@ export const StudentHistoryView: React.FC<StudentHistoryViewProps> = ({
                       </div>
                     )}
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 font-mono text-[11px]">
-                      <div
-                        className={`p-2.5 rounded-xl border ${
-                          !canRevealActiveAnswers
-                            ? 'bg-slate-50 border-slate-200 text-slate-800'
-                            : isQuestionCorrect
-                            ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
-                            : isQuestionPartial
-                            ? 'bg-amber-50 border-amber-300 text-amber-900'
-                            : 'bg-rose-50 border-rose-300 text-rose-900'
-                        }`}
-                      >
-                        <span className="block text-[10px] font-sans font-bold opacity-75">Bạn đã chọn:</span>
-                        <strong>{studentDisplayAns}</strong>
+                    {q.part === 'part_4_essay' ? (
+                      <div className="space-y-2.5 pt-1">
+                        <div className="p-3 rounded-xl border border-slate-200 bg-slate-50 space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-[10px] font-bold text-slate-500 uppercase">Bài làm của bạn:</span>
+                            {canViewActiveScore && (
+                              essayGradeEntry ? (
+                                <span className="px-2 py-0.5 rounded-lg bg-emerald-100 text-emerald-800 font-bold text-[11px] tabular-nums">
+                                  Điểm GV chấm: {essayGradeEntry.score}/{q.points}đ
+                                </span>
+                              ) : (
+                                <span className="px-2 py-0.5 rounded-lg bg-teal-50 text-teal-700 border border-teal-200 font-bold text-[11px]">
+                                  Chờ giáo viên chấm
+                                </span>
+                              )
+                            )}
+                          </div>
+                          {studentDisplayAns ? (
+                            <div className="text-xs text-slate-900 leading-relaxed whitespace-pre-wrap">
+                              <MathView math={studentDisplayAns} />
+                            </div>
+                          ) : !essayImgUrl ? (
+                            <p className="text-slate-400 italic">Chưa nhập nội dung bài làm.</p>
+                          ) : null}
+                          {essayImgUrl && (
+                            <div className="p-2 bg-white rounded-xl border border-slate-200 inline-block max-w-full">
+                              <img
+                                src={essayImgUrl}
+                                alt="Ảnh bài làm tự luận"
+                                className="max-h-56 max-w-full w-auto rounded-lg object-contain"
+                              />
+                            </div>
+                          )}
+                        </div>
+
+                        {canViewActiveScore && essayGradeEntry?.feedback && (
+                          <div className="p-3 rounded-xl bg-teal-50 border border-teal-200 text-teal-900 text-[11px]">
+                            <span className="font-bold block mb-0.5">Nhận xét của giáo viên:</span>
+                            <p className="whitespace-pre-wrap">{essayGradeEntry.feedback}</p>
+                          </div>
+                        )}
+
+                        {canRevealActiveAnswers && q.sampleAnswer && (
+                          <div className="p-3 rounded-xl bg-blue-50 border border-blue-200 text-blue-900 text-[11px] space-y-1">
+                            <span className="font-bold text-blue-700 block">Đáp án gợi ý / Hướng dẫn chấm:</span>
+                            <div className="leading-relaxed whitespace-pre-wrap">
+                              <MathView math={q.sampleAnswer} />
+                            </div>
+                          </div>
+                        )}
                       </div>
-                      {canRevealActiveAnswers ? (
-                        <div className="p-2.5 rounded-xl bg-blue-50 border border-blue-200 text-blue-900">
-                          <span className="block text-[10px] font-sans font-bold text-blue-700">Đáp án chính xác:</span>
-                          <strong>{correctDisplayAns}</strong>
+                    ) : (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 font-mono text-[11px]">
+                        <div
+                          className={`p-2.5 rounded-xl border ${
+                            !canRevealActiveAnswers
+                              ? 'bg-slate-50 border-slate-200 text-slate-800'
+                              : isQuestionCorrect
+                              ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                              : isQuestionPartial
+                              ? 'bg-amber-50 border-amber-300 text-amber-900'
+                              : 'bg-rose-50 border-rose-300 text-rose-900'
+                          }`}
+                        >
+                          <span className="block text-[10px] font-sans font-bold opacity-75">Bạn đã chọn:</span>
+                          <strong>{studentDisplayAns}</strong>
                         </div>
-                      ) : (
-                        <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-slate-400 italic flex items-center justify-center font-sans">
-                          <span>{!canViewActiveScore ? 'Đáp án & điểm đang chờ công bố' : 'Đáp án đúng đã được ẩn'}</span>
-                        </div>
-                      )}
-                    </div>
+                        {canRevealActiveAnswers ? (
+                          <div className="p-2.5 rounded-xl bg-blue-50 border border-blue-200 text-blue-900">
+                            <span className="block text-[10px] font-sans font-bold text-blue-700">Đáp án chính xác:</span>
+                            <strong>{correctDisplayAns}</strong>
+                          </div>
+                        ) : (
+                          <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-slate-400 italic flex items-center justify-center font-sans">
+                            <span>{!canViewActiveScore ? 'Đáp án & điểm đang chờ công bố' : 'Đáp án đúng đã được ẩn'}</span>
+                          </div>
+                        )}
+                      </div>
+                    )}
 
                     {canRevealActiveAnswers && q.explanation && (
                       <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-slate-700 text-[11px] space-y-1">

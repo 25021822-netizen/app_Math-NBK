@@ -274,7 +274,7 @@ export const UserGuideModal: React.FC<UserGuideModalProps> = ({
             onClick={() => setActiveTab('teacher')}
             className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
               activeTab === 'teacher'
-                ? 'bg-purple-600 text-white shadow-xs'
+                ? 'bg-sky-600 text-white shadow-xs'
                 : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'
             }`}
           >
@@ -421,9 +421,9 @@ export const UserGuideModal: React.FC<UserGuideModalProps> = ({
 
           {activeTab === 'teacher' && (
             <div className="space-y-4">
-              <div className="p-4 rounded-2xl border border-purple-200 bg-purple-50/70 space-y-2">
-                <h3 className="font-black text-purple-950 text-sm">1. Quản lý lớp &amp; đăng bài học</h3>
-                <ul className="list-disc pl-5 space-y-1 text-xs text-purple-950">
+              <div className="p-4 rounded-2xl border border-sky-200 bg-sky-50/70 space-y-2">
+                <h3 className="font-black text-sky-950 text-sm">1. Quản lý lớp &amp; đăng bài học</h3>
+                <ul className="list-disc pl-5 space-y-1 text-xs text-sky-950">
                   <li>Vào <strong>Quản Lý Nhóm Lớp</strong> → nhấn <strong>Tạo Lớp Học Mới</strong>, sau đó gửi Mã lớp cho học sinh hoặc thêm trực tiếp học sinh vào lớp.</li>
                   <li>Trong tab <strong>Bài Giảng</strong>, nhấn <strong>Đăng Bài Học Mới</strong> để đính kèm file PDF lý thuyết và bài tập cho cả lớp.</li>
                 </ul>

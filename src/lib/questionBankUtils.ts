@@ -88,8 +88,9 @@ export function shuffleExamVariant(
   const part1 = fisherYatesShuffle(clonedQuestions.filter((q) => q.part === 'part_1_mcq'));
   const part2 = fisherYatesShuffle(clonedQuestions.filter((q) => q.part === 'part_2_true_false'));
   const part3 = fisherYatesShuffle(clonedQuestions.filter((q) => q.part === 'part_3_short_answer'));
+  const part4 = fisherYatesShuffle(clonedQuestions.filter((q) => q.part === 'part_4_essay'));
 
-  const combined = [...part1, ...part2, ...part3];
+  const combined = [...part1, ...part2, ...part3, ...part4];
 
   const finalQuestions: Question[] = combined.map((q, idx) => {
     const newId = `${q.id}_v${variantCode}_${idx}`;
@@ -178,6 +179,7 @@ export function generateBalancedExamFromBank(params: {
     part1Count: number;
     part2Count: number;
     part3Count: number;
+    part4Count?: number;
   };
   difficultyMix?: Partial<Record<QuestionDifficulty, number>>;
   durationMinutes: number;
@@ -194,12 +196,14 @@ export function generateBalancedExamFromBank(params: {
   const p1Pool = fisherYatesShuffle(pool.filter((i) => i.question.part === 'part_1_mcq'));
   const p2Pool = fisherYatesShuffle(pool.filter((i) => i.question.part === 'part_2_true_false'));
   const p3Pool = fisherYatesShuffle(pool.filter((i) => i.question.part === 'part_3_short_answer'));
+  const p4Pool = fisherYatesShuffle(pool.filter((i) => i.question.part === 'part_4_essay'));
 
   const picked1 = p1Pool.slice(0, Math.max(0, quotas.part1Count));
   const picked2 = p2Pool.slice(0, Math.max(0, quotas.part2Count));
   const picked3 = p3Pool.slice(0, Math.max(0, quotas.part3Count));
+  const picked4 = p4Pool.slice(0, Math.max(0, quotas.part4Count || 0));
 
-  const selectedItems = [...picked1, ...picked2, ...picked3];
+  const selectedItems = [...picked1, ...picked2, ...picked3, ...picked4];
   if (selectedItems.length === 0) {
     return {
       exam: null,
@@ -231,6 +235,9 @@ export function generateBalancedExamFromBank(params: {
   }
   if (picked3.length < quotas.part3Count) {
     missingWarnings.push(`Phần III chỉ có ${picked3.length}/${quotas.part3Count} câu`);
+  }
+  if ((quotas.part4Count || 0) > 0 && picked4.length < (quotas.part4Count || 0)) {
+    missingWarnings.push(`Phần IV chỉ có ${picked4.length}/${quotas.part4Count} câu`);
   }
 
   const exam: Exam = {

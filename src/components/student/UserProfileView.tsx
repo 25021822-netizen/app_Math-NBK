@@ -210,7 +210,7 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
             <span
               className={`absolute -bottom-2 -right-2 px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase shadow-xs ${
                 isTeacher
-                  ? 'bg-purple-500 text-white'
+                  ? 'bg-sky-500 text-white'
                   : isAdmin
                   ? 'bg-rose-500 text-white'
                   : 'bg-emerald-500 text-white'
@@ -339,10 +339,10 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
               </div>
               <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-2xs">
                 <span className="text-[11px] font-bold text-slate-400 block uppercase">Hồ Sơ Học Tập</span>
-                <span className="text-base font-extrabold text-purple-600 mt-2 block">
+                <span className="text-base font-extrabold text-teal-600 mt-2 block">
                   Khối {userProfile.grade} THPT
                 </span>
-                <span className="text-[10px] text-purple-500 font-semibold">Chính thức</span>
+                <span className="text-[10px] text-teal-600 font-semibold">Chính thức</span>
               </div>
             </>
           )}
@@ -578,7 +578,7 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
       <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 space-y-5 shadow-xs">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-4 border-b border-slate-100 gap-2">
           <div className="flex items-center gap-2.5">
-            <div className="w-10 h-10 rounded-2xl bg-purple-50 text-purple-600 flex items-center justify-center">
+            <div className="w-10 h-10 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center">
               <Key size={20} />
             </div>
             <div>
@@ -629,7 +629,7 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
                   placeholder="Nhập tối thiểu 8 ký tự bất kỳ..."
-                  className="w-full h-11 px-3.5 pr-10 rounded-xl border border-slate-300 font-mono text-xs font-bold text-slate-900 focus:border-purple-600 focus:outline-none"
+                  className="w-full h-11 px-3.5 pr-10 rounded-xl border border-slate-300 font-mono text-xs font-bold text-slate-900 focus:border-blue-600 focus:outline-none"
                   required
                 />
                 <button
@@ -660,7 +660,7 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
                   placeholder="Nhập lại mật khẩu mới..."
-                  className="w-full h-11 px-3.5 pr-10 rounded-xl border border-slate-300 font-mono text-xs font-bold text-slate-900 focus:border-purple-600 focus:outline-none"
+                  className="w-full h-11 px-3.5 pr-10 rounded-xl border border-slate-300 font-mono text-xs font-bold text-slate-900 focus:border-blue-600 focus:outline-none"
                   required
                 />
                 <button
@@ -687,7 +687,7 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
             <button
               type="submit"
               disabled={newPassword.length < 8 || newPassword !== confirmPassword}
-              className="px-6 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-700 disabled:opacity-40 disabled:cursor-not-allowed text-white font-bold text-xs shadow-xs flex items-center justify-center gap-2 transition-all shrink-0 cursor-pointer"
+              className="px-6 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-40 disabled:cursor-not-allowed text-white font-bold text-xs shadow-xs flex items-center justify-center gap-2 transition-all shrink-0 cursor-pointer"
             >
               <Key size={15} />
               <span>Cập Nhật Mật Khẩu</span>

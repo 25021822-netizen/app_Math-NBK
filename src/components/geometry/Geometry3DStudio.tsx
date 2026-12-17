@@ -2420,11 +2420,11 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
                   onClick={() => setPointCreationMode('intersect_segments')}
                   className={`col-span-3 py-1.5 px-1.5 rounded-lg transition-all flex items-center justify-center gap-1 ${
                     pointCreationMode === 'intersect_segments'
-                      ? 'bg-white text-violet-700 shadow-2xs'
+                      ? 'bg-white text-teal-700 shadow-2xs'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  <Crosshair size={12} className="text-violet-600 shrink-0" />
+                  <Crosshair size={12} className="text-teal-600 shrink-0" />
                   <span>Giao 2 Đoạn</span>
                 </button>
                 <button
@@ -2608,15 +2608,15 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
 
               {/* Sub-tab 2b: Giao điểm của 2 đoạn thẳng */}
               {pointCreationMode === 'intersect_segments' && (
-                <div className="p-3.5 rounded-2xl bg-violet-50/70 border border-violet-200 space-y-3">
-                  <span className="text-[10.5px] font-bold text-violet-900 block">
+                <div className="p-3.5 rounded-2xl bg-teal-50/70 border border-teal-200 space-y-3">
+                  <span className="text-[10.5px] font-bold text-teal-900 block">
                     Tìm Giao Điểm Của 2 Đoạn Thẳng Trong Không Gian:
                   </span>
 
                   {/* Đoạn 1 */}
-                  <div className="p-2.5 rounded-xl bg-white/80 border border-violet-200 space-y-1.5">
+                  <div className="p-2.5 rounded-xl bg-white/80 border border-teal-200 space-y-1.5">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[10px] font-extrabold text-violet-800">Đoạn 1:</span>
+                      <span className="text-[10px] font-extrabold text-teal-800">Đoạn 1:</span>
                       <select
                         value=""
                         onChange={(e) => {
@@ -2626,7 +2626,7 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
                             setSeg1PointB(found.p2);
                           }
                         }}
-                        className="h-6 px-1.5 rounded-lg border border-violet-200 bg-violet-50 text-[10px] font-semibold text-violet-800 max-w-[155px]"
+                        className="h-6 px-1.5 rounded-lg border border-teal-200 bg-teal-50 text-[10px] font-semibold text-teal-800 max-w-[155px]"
                       >
                         <option value="">Chọn nhanh cạnh/đoạn...</option>
                         {availableSegmentOptions.map((opt) => (
@@ -2640,7 +2640,7 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
                       <select
                         value={seg1PointA}
                         onChange={(e) => setSeg1PointA(e.target.value)}
-                        className="h-8 px-2 rounded-xl border border-violet-300 font-bold text-xs bg-white text-slate-800"
+                        className="h-8 px-2 rounded-xl border border-teal-300 font-bold text-xs bg-white text-slate-800"
                       >
                         {allPointNames.map((n) => (
                           <option key={n} value={n}>
@@ -2651,7 +2651,7 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
                       <select
                         value={seg1PointB}
                         onChange={(e) => setSeg1PointB(e.target.value)}
-                        className="h-8 px-2 rounded-xl border border-violet-300 font-bold text-xs bg-white text-slate-800"
+                        className="h-8 px-2 rounded-xl border border-teal-300 font-bold text-xs bg-white text-slate-800"
                       >
                         {allPointNames.map((n) => (
                           <option key={n} value={n}>
@@ -2663,9 +2663,9 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
                   </div>
 
                   {/* Đoạn 2 */}
-                  <div className="p-2.5 rounded-xl bg-white/80 border border-violet-200 space-y-1.5">
+                  <div className="p-2.5 rounded-xl bg-white/80 border border-teal-200 space-y-1.5">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[10px] font-extrabold text-violet-800">Đoạn 2:</span>
+                      <span className="text-[10px] font-extrabold text-teal-800">Đoạn 2:</span>
                       <select
                         value=""
                         onChange={(e) => {
@@ -2675,7 +2675,7 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
                             setSeg2PointB(found.p2);
                           }
                         }}
-                        className="h-6 px-1.5 rounded-lg border border-violet-200 bg-violet-50 text-[10px] font-semibold text-violet-800 max-w-[155px]"
+                        className="h-6 px-1.5 rounded-lg border border-teal-200 bg-teal-50 text-[10px] font-semibold text-teal-800 max-w-[155px]"
                       >
                         <option value="">Chọn nhanh cạnh/đoạn...</option>
                         {availableSegmentOptions.map((opt) => (
@@ -2689,7 +2689,7 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
                       <select
                         value={seg2PointA}
                         onChange={(e) => setSeg2PointA(e.target.value)}
-                        className="h-8 px-2 rounded-xl border border-violet-300 font-bold text-xs bg-white text-slate-800"
+                        className="h-8 px-2 rounded-xl border border-teal-300 font-bold text-xs bg-white text-slate-800"
                       >
                         {allPointNames.map((n) => (
                           <option key={n} value={n}>
@@ -2700,7 +2700,7 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
                       <select
                         value={seg2PointB}
                         onChange={(e) => setSeg2PointB(e.target.value)}
-                        className="h-8 px-2 rounded-xl border border-violet-300 font-bold text-xs bg-white text-slate-800"
+                        className="h-8 px-2 rounded-xl border border-teal-300 font-bold text-xs bg-white text-slate-800"
                       >
                         {allPointNames.map((n) => (
                           <option key={n} value={n}>
@@ -2718,7 +2718,7 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
                         type="checkbox"
                         checked={intersectSegExtend}
                         onChange={(e) => setIntersectSegExtend(e.target.checked)}
-                        className="rounded text-violet-600 focus:ring-violet-500"
+                        className="rounded text-teal-600 focus:ring-teal-500"
                       />
                       <span>Cho phép cắt trên phần kéo dài (đường thẳng)</span>
                     </label>
@@ -2728,7 +2728,7 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
                           type="checkbox"
                           checked={intersectSegDrawExt}
                           onChange={(e) => setIntersectSegDrawExt(e.target.checked)}
-                          className="rounded text-violet-600 focus:ring-violet-500"
+                          className="rounded text-teal-600 focus:ring-teal-500"
                         />
                         <span>Tự động vẽ nét đứt nối tới giao điểm</span>
                       </label>
@@ -2757,18 +2757,18 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
                       onChange={(e) => setIntersectSegLabel(e.target.value.toUpperCase())}
                       placeholder="Nhập tên..."
                       maxLength={4}
-                      className="w-20 h-8 px-2 rounded-xl border border-violet-300 font-bold text-center text-xs bg-white text-slate-900 placeholder:font-normal placeholder:text-slate-400"
+                      className="w-20 h-8 px-2 rounded-xl border border-teal-300 font-bold text-center text-xs bg-white text-slate-900 placeholder:font-normal placeholder:text-slate-400"
                     />
                     <input
                       type="color"
                       value={intersectSegColor}
                       onChange={(e) => setIntersectSegColor(e.target.value)}
-                      className="w-7 h-7 rounded-lg cursor-pointer border border-violet-300 bg-transparent shrink-0"
+                      className="w-7 h-7 rounded-lg cursor-pointer border border-teal-300 bg-transparent shrink-0"
                     />
                     <button
                       type="button"
                       onClick={handleCreateSegmentIntersectionPoint}
-                      className="flex-1 h-8 rounded-xl bg-violet-600 hover:bg-violet-700 text-white font-extrabold text-xs shadow-xs flex items-center justify-center gap-1.5 transition-colors"
+                      className="flex-1 h-8 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-extrabold text-xs shadow-xs flex items-center justify-center gap-1.5 transition-colors"
                     >
                       <Plus size={14} />
                       <span>Tạo Giao Điểm</span>
@@ -3124,7 +3124,7 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
                   onClick={() => setLineCreationMode('segment')}
                   className={`py-1 rounded-lg transition-all ${
                     lineCreationMode === 'segment'
-                      ? 'bg-white text-purple-700 shadow-2xs'
+                      ? 'bg-white text-sky-700 shadow-2xs'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
@@ -3135,7 +3135,7 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
                   onClick={() => setLineCreationMode('line')}
                   className={`py-1 rounded-lg transition-all ${
                     lineCreationMode === 'line'
-                      ? 'bg-white text-purple-700 shadow-2xs'
+                      ? 'bg-white text-sky-700 shadow-2xs'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
@@ -3146,7 +3146,7 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
                   onClick={() => setLineCreationMode('ray')}
                   className={`py-1 rounded-lg transition-all ${
                     lineCreationMode === 'ray'
-                      ? 'bg-white text-purple-700 shadow-2xs'
+                      ? 'bg-white text-sky-700 shadow-2xs'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
@@ -3165,7 +3165,7 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
                 </button>
               </div>
 
-              <div className="p-3.5 rounded-2xl bg-purple-50/60 border border-purple-200 space-y-3">
+              <div className="p-3.5 rounded-2xl bg-sky-50/60 border border-sky-200 space-y-3">
                 <div className="grid grid-cols-2 gap-2">
                   <div>
                     <label className="text-[10px] font-bold text-slate-500 block mb-1">
@@ -3174,7 +3174,7 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
                     <select
                       value={linePointA}
                       onChange={(e) => setLinePointA(e.target.value)}
-                      className="w-full h-8 px-2 rounded-xl border border-purple-300 font-bold text-xs bg-white text-slate-800"
+                      className="w-full h-8 px-2 rounded-xl border border-sky-300 font-bold text-xs bg-white text-slate-800"
                     >
                       {allPointNames.map((n) => (
                         <option key={n} value={n}>
@@ -3198,7 +3198,7 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
                         <select
                           value={linePointB}
                           onChange={(e) => setLinePointB(e.target.value)}
-                          className="w-full h-8 px-2 rounded-xl border border-purple-300 font-bold text-xs bg-white text-slate-800"
+                          className="w-full h-8 px-2 rounded-xl border border-sky-300 font-bold text-xs bg-white text-slate-800"
                         >
                           {allPointNames.map((n) => (
                             <option key={n} value={n}>
@@ -3219,7 +3219,7 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
                       onClick={() => setLineStyle('solid')}
                       className={`px-2 py-1 rounded-lg text-[10px] font-bold border transition-colors ${
                         lineStyle === 'solid'
-                          ? 'bg-purple-600 text-white border-purple-600'
+                          ? 'bg-sky-600 text-white border-sky-600'
                           : 'bg-white text-slate-700 border-slate-200'
                       }`}
                     >
@@ -3230,7 +3230,7 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
                       onClick={() => setLineStyle('dashed')}
                       className={`px-2 py-1 rounded-lg text-[10px] font-bold border transition-colors ${
                         lineStyle === 'dashed'
-                          ? 'bg-purple-600 text-white border-purple-600'
+                          ? 'bg-sky-600 text-white border-sky-600'
                           : 'bg-white text-slate-700 border-slate-200'
                       }`}
                     >
@@ -3244,7 +3244,7 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
                       type="color"
                       value={lineColor}
                       onChange={(e) => setLineColor(e.target.value)}
-                      className="w-7 h-7 rounded-lg cursor-pointer border border-purple-200 bg-transparent"
+                      className="w-7 h-7 rounded-lg cursor-pointer border border-sky-200 bg-transparent"
                     />
                   </div>
                 </div>
@@ -3252,7 +3252,7 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
                 <button
                   type="button"
                   onClick={handleCreateLine}
-                  className="w-full h-8 rounded-xl bg-purple-600 hover:bg-purple-700 text-white font-extrabold text-xs shadow-xs flex items-center justify-center gap-1.5 transition-colors"
+                  className="w-full h-8 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-extrabold text-xs shadow-xs flex items-center justify-center gap-1.5 transition-colors"
                 >
                   <Plus size={14} />
                   <span>
@@ -3653,7 +3653,7 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
                         max={160}
                         value={allPointsMap[selectedPointName].z}
                         onChange={(e) => handleUpdatePointCoord('z', Number(e.target.value))}
-                        className="w-full h-1.5 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-purple-600"
+                        className="w-full h-1.5 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-sky-600"
                       />
                     </div>
                   </div>
@@ -3702,7 +3702,7 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({ onExportImag
                 {customLines.map((l) => (
                   <span
                     key={l.id}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-purple-100 text-purple-800 text-[10px] font-mono font-bold"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-100 text-sky-800 text-[10px] font-mono font-bold"
                   >
                     <span>{l.type === 'segment' ? 'Đoạn' : l.type === 'line' ? 'Đường' : l.type === 'ray' ? 'Tia' : '⊥'} [{l.p1}{l.p2}]</span>
                     <button
