@@ -2181,7 +2181,7 @@ export async function autoCropPageCanvasesWithVision(
   for (let pIdx = 0; pIdx < pageCanvases.length; pIdx++) {
     const canvas = pageCanvases[pIdx];
     onProgress?.(
-      aiProvider === 'liki'
+      aiProvider === 'liki' || aiProvider === 'auto'
         ? `AI LIKI Vision đang phân tích thông minh trang ${pIdx + 1}/${pageCanvases.length}...`
         : `AI Vision đang phân tích thông minh trang ${pIdx + 1}/${pageCanvases.length}...`
     );

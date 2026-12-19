@@ -114,7 +114,7 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
   });
 
   const [activeQuestionId, setActiveQuestionId] = useState<string | null>(null);
-  const [aiProvider, setAiProvider] = useState<AiExtractionProvider>('liki');
+  const aiProvider: AiExtractionProvider = 'auto';
   const [isLikiExtractingCrop, setIsLikiExtractingCrop] = useState<boolean>(false);
   const [likiExtractingQuestionId, setLikiExtractingQuestionId] = useState<string | null>(null);
   const [isAiCroppingAll, setIsAiCroppingAll] = useState<boolean>(false);
@@ -942,7 +942,7 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
         userId: currentUserId,
         imageBase64: snippetDataUrl,
         partHint: selectedPartType,
-        aiProvider: aiProvider === 'gemini' ? 'gemini' : 'liki',
+        aiProvider: 'auto',
       });
       const newNum = questions.length + 1;
       const built = buildQuestionFromLikiExtracted(extracted, newNum, undefined, snippetDataUrl);
@@ -992,7 +992,7 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
         imageBase64: imgUrl,
         rawText,
         partHint: targetQ.part,
-        aiProvider: aiProvider === 'gemini' ? 'gemini' : 'liki',
+        aiProvider: 'auto',
       });
       const updated = buildQuestionFromLikiExtracted(extracted, targetQ.questionNumber, targetQ, imgUrl || undefined);
       setQuestions((prev) => prev.map((q) => (q.id === qId ? updated : q)));
@@ -1108,9 +1108,7 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
             usedVisualMethodLabel =
               imgRes.methodUsed === 'local_layout'
                 ? 'Phân tích khe trắng cục bộ'
-                : aiProvider === 'liki'
-                ? 'AI LIKI Vision phân trang Word'
-                : 'AI Vision phân trang Word';
+                : 'AI LIKI Vision phân trang Word';
           } else if (imgRes.errorMessage) {
             visualErrMsg = imgRes.errorMessage;
           }
@@ -1129,7 +1127,7 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
         detectedMeta = pdfRes.metadata || {};
         noticeMsg = pdfRes.noticeMessage || '';
         if (croppedQuestions.length > 0) {
-          const aiTag = aiProvider === 'liki' ? 'AI LIKI Vision' : 'AI Vision';
+          const aiTag = 'AI LIKI Vision';
           usedVisualMethodLabel =
             pdfRes.methodUsed === 'gemini_vision'
               ? `${aiTag} (PDF Scan)`
@@ -1678,56 +1676,28 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
               <span>Quay Lại</span>
             </button>
 
-            <div className="inline-flex items-center gap-1 p-1 rounded-2xl bg-slate-100 border border-slate-200 flex-wrap">
-              <div
-                className="inline-flex items-center bg-white border border-slate-200 rounded-xl p-0.5 text-[10px] font-extrabold mr-0.5"
-                title="Chọn bộ não AI thực hiện cắt & trích xuất"
-              >
-                {(
-                  [
-                    { id: 'liki', label: 'AI LIKI' },
-                    { id: 'auto', label: 'Tự động' },
-                    { id: 'gemini', label: 'Gemini' },
-                  ] as const
-                ).map((eng) => (
-                  <button
-                    key={eng.id}
-                    type="button"
-                    onClick={() => setAiProvider(eng.id)}
-                    className={`px-2 py-1 rounded-lg transition-colors cursor-pointer ${
-                      aiProvider === eng.id
-                        ? eng.id === 'liki'
-                          ? 'bg-cyan-600 text-white shadow-2xs'
-                          : 'bg-indigo-600 text-white shadow-2xs'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    {eng.label}
-                  </button>
-                ))}
-              </div>
-
+            <div className="inline-flex items-center gap-1.5 flex-wrap">
               <button
                 type="button"
                 onClick={() => handleAutoCropAllQuestions('image_crop')}
                 disabled={isAiCroppingAll}
-                title="Cắt ảnh từng câu hỏi nguyên bản giống như ban đầu"
-                className="px-3 py-1.5 rounded-xl bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-200/80 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 shadow-2xs"
+                title="AI LIKI tự động cắt ảnh từng câu hỏi nguyên bản"
+                className="px-3.5 py-2 rounded-xl bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-200/80 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 shadow-2xs"
               >
                 {isAiCroppingAll && activeAiCropMode === 'image_crop' ? (
                   <Loader2 size={14} className="animate-spin" />
                 ) : (
                   <Scissors size={14} />
                 )}
-                <span>{isAiCroppingAll && activeAiCropMode === 'image_crop' ? 'Đang Cắt Ảnh...' : 'AI Cắt Câu Hỏi'}</span>
+                <span>{isAiCroppingAll && activeAiCropMode === 'image_crop' ? 'Đang Cắt Ảnh...' : 'AI Cắt Ảnh'}</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => handleAutoCropAllQuestions('extract_text')}
                 disabled={isAiCroppingAll}
-                title="Nhận diện nội dung câu hỏi, đáp án A/B/C/D, mệnh đề a/b/c/d và chỉ cắt riêng hình minh họa"
-                className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 shadow-xs"
+                title="AI LIKI nhận diện nội dung câu hỏi, đáp án A/B/C/D, mệnh đề a/b/c/d và chỉ cắt riêng hình minh họa"
+                className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 shadow-xs"
               >
                 <Sparkles size={14} className={isAiCroppingAll && activeAiCropMode === 'extract_text' ? 'animate-spin' : ''} />
                 <span>{isAiCroppingAll && activeAiCropMode === 'extract_text' ? 'Đang Trích Xuất...' : 'AI Cắt Trích Xuất'}</span>

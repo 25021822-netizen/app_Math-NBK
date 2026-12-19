@@ -2142,8 +2142,12 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
                 ) : (
                   <div className="space-y-1.5 max-h-96 overflow-y-auto pr-1">
                     {leaderboard.slice(0, 15).map((p, idx) => {
+                      const rawStudentAnswer = p.answeredIndices?.[currentQKey];
                       const hasAnsweredCurrent =
-                        p.answeredIndices && p.answeredIndices[currentQKey] !== undefined;
+                        rawStudentAnswer !== undefined && String(rawStudentAnswer).trim() !== '';
+                      const studentAnswerIsCorrect = hasAnsweredCurrent
+                        ? evaluateLiveQuestionAnswer(currentQuestion, String(rawStudentAnswer))
+                        : null;
                       const isMe = (p.studentId || '').trim().toLowerCase() === normCurrentUserId;
                       return (
                         <div
@@ -2171,9 +2175,14 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
                             <span className="truncate font-semibold text-slate-800">
                               {p.studentName}
                             </span>
-                            {hasAnsweredCurrent && (
-                              <span title="Đã chốt đáp án câu hiện tại" className="inline-flex shrink-0">
-                                <CheckCircle2 size={12} className="text-emerald-600" />
+                            {studentAnswerIsCorrect === true && (
+                              <span title="Chọn đúng" className="inline-flex shrink-0">
+                                <CheckCircle2 size={14} className="text-emerald-600" />
+                              </span>
+                            )}
+                            {studentAnswerIsCorrect === false && (
+                              <span title="Chọn sai" className="inline-flex shrink-0">
+                                <XCircle size={14} className="text-rose-600" />
                               </span>
                             )}
                           </div>

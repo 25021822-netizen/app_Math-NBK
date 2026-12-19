@@ -1386,10 +1386,10 @@ function resolveRequestedExtractionEngine(
   if (normalized === 'gemini') {
     return { engine: hasGemini ? 'gemini' : null, preferLikiError: false };
   }
-  // auto: ưu tiên Gemini nếu có, tự động chuyển sang LIKI nếu chỉ có khóa LIKI
-  if (hasGemini) return { engine: 'gemini', preferLikiError: false };
+  // auto: ưu tiên AI LIKI làm mặc định, chỉ dự phòng sang Gemini khi chưa có khóa LIKI
   if (hasLiki) return { engine: 'liki', preferLikiError: true };
-  return { engine: null, preferLikiError: false };
+  if (hasGemini) return { engine: 'gemini', preferLikiError: false };
+  return { engine: null, preferLikiError: true };
 }
 
 // API 3: AI PDF, WORD & LATEX EXAM PARSER (4 PHẦN CHUẨN BGD 2025 — HỖ TRỢ GEMINI & AI LIKI)
