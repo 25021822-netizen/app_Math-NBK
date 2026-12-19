@@ -16,10 +16,15 @@ import {
 } from '../../services/dbSyncService';
 import {
   signInWithGooglePopup,
+  startGoogleRedirectSignIn,
+  consumeGoogleRedirectResult,
   mapFirebaseGoogleAuthError,
+  isFirebasePopupBlockedError,
   isFirebaseUnauthorizedDomainError,
+  isRunningInIframe,
   resolvedFirebaseProjectId,
   firebaseAuthorizedDomainsConsoleUrl,
+  type GooglePopupAuthResult,
 } from '../../lib/firebase';
 import { UserGuideModal } from '../common/UserGuideModal';
 import { AuthHeroVisualModel } from './AuthHeroVisualModel';
@@ -116,6 +121,7 @@ export const AuthLoginView: React.FC<AuthLoginViewProps> = ({
   // Google Sign-Up / Sign-In state
   const [isGoogleLoading, setIsGoogleLoading] = useState<boolean>(false);
   const [unauthorizedDomainHost, setUnauthorizedDomainHost] = useState<string | null>(null);
+  const [popupBlockedHelp, setPopupBlockedHelp] = useState<boolean>(false);
   const [copiedDomain, setCopiedDomain] = useState<boolean>(false);
   const [googlePendingData, setGooglePendingData] = useState<{
     idToken: string;
@@ -418,58 +424,120 @@ export const AuthLoginView: React.FC<AuthLoginViewProps> = ({
     return `${prefix}_${localSlug || 'user'}_${Math.random().toString(36).slice(2, 6)}`;
   };
 
+  const processGoogleAuthResult = async (
+    googleRes: GooglePopupAuthResult,
+    source: 'login' | 'register'
+  ) => {
+    if (!googleRes.idToken || !googleRes.email) {
+      const msg = 'Không lấy được thông tin Email từ tài khoản Google. Vui lòng thử lại!';
+      if (source === 'login') setLoginError(msg);
+      else setRegError(msg);
+      return;
+    }
+
+    const authRes = await dbAuthenticateWithGoogle({
+      idToken: googleRes.idToken,
+      completeRegistration: false,
+    });
+
+    if (!authRes.success) {
+      const msg = authRes.error || 'Không thể xác thực tài khoản Google!';
+      if (source === 'login') setLoginError(msg);
+      else setRegError(msg);
+      return;
+    }
+
+    if (authRes.mode === 'login' && authRes.user) {
+      onLoginSuccess(authRes.user, rememberMe);
+      return;
+    }
+
+    if (authRes.mode === 'needs_profile' && authRes.googleProfile) {
+      const initialRole = source === 'register' ? regRole : 'student';
+      const emailVal = authRes.googleProfile.email || googleRes.email;
+      const nameVal = authRes.googleProfile.name || googleRes.name || emailVal.split('@')[0];
+      setGooglePendingData({
+        idToken: googleRes.idToken,
+        email: emailVal,
+        name: nameVal,
+        avatar: authRes.googleProfile.avatar || googleRes.avatar || '',
+      });
+      setGoogleRegRole(initialRole);
+      setGoogleRegCustomId(buildSuggestedGoogleId(emailVal, initialRole));
+      setGoogleRegName(nameVal);
+      setGoogleRegGrade(source === 'register' ? regGrade : 12);
+      setGoogleRegSubject(source === 'register' ? regSubject : 'Toán Học');
+      setGoogleRegSchool(source === 'register' && regSchool.trim() ? regSchool.trim() : 'Toán Học LIKI');
+      setGoogleRegError(null);
+    }
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const redirectOutcome = await consumeGoogleRedirectResult();
+        if (cancelled || !redirectOutcome) return;
+        setAuthMode(redirectOutcome.source);
+        setIsGoogleLoading(true);
+        setLoginError(null);
+        setRegError(null);
+        setPopupBlockedHelp(false);
+        await processGoogleAuthResult(redirectOutcome.result, redirectOutcome.source);
+      } catch (err: any) {
+        if (cancelled) return;
+        if (isFirebaseUnauthorizedDomainError(err)) {
+          const host = typeof window !== 'undefined' ? window.location.hostname : '';
+          setUnauthorizedDomainHost(host || 'domain-hien-tai');
+        }
+        if (isFirebasePopupBlockedError(err)) {
+          setPopupBlockedHelp(true);
+        }
+        setLoginError(mapFirebaseGoogleAuthError(err));
+      } finally {
+        if (!cancelled) {
+          setIsGoogleLoading(false);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const handleGoogleAuthClick = async (source: 'login' | 'register') => {
+    // Gọi popup NGAY đầu click handler để trình duyệt giữ nguyên ngữ cảnh thao tác người dùng
+    const popupPromise = signInWithGooglePopup();
+
     setLoginError(null);
     setRegError(null);
     setRegPendingNotice(null);
     setUnauthorizedDomainHost(null);
+    setPopupBlockedHelp(false);
     setCopiedDomain(false);
     setIsGoogleLoading(true);
+
     try {
-      const popupRes = await signInWithGooglePopup();
-      if (!popupRes.idToken || !popupRes.email) {
-        const msg = 'Không lấy được thông tin Email từ tài khoản Google. Vui lòng thử lại!';
-        if (source === 'login') setLoginError(msg);
-        else setRegError(msg);
-        return;
-      }
-
-      const authRes = await dbAuthenticateWithGoogle({
-        idToken: popupRes.idToken,
-        completeRegistration: false,
-      });
-
-      if (!authRes.success) {
-        const msg = authRes.error || 'Không thể xác thực tài khoản Google!';
-        if (source === 'login') setLoginError(msg);
-        else setRegError(msg);
-        return;
-      }
-
-      if (authRes.mode === 'login' && authRes.user) {
-        onLoginSuccess(authRes.user, rememberMe);
-        return;
-      }
-
-      if (authRes.mode === 'needs_profile' && authRes.googleProfile) {
-        const initialRole = source === 'register' ? regRole : 'student';
-        const emailVal = authRes.googleProfile.email || popupRes.email;
-        const nameVal = authRes.googleProfile.name || popupRes.name || emailVal.split('@')[0];
-        setGooglePendingData({
-          idToken: popupRes.idToken,
-          email: emailVal,
-          name: nameVal,
-          avatar: authRes.googleProfile.avatar || popupRes.avatar || '',
-        });
-        setGoogleRegRole(initialRole);
-        setGoogleRegCustomId(buildSuggestedGoogleId(emailVal, initialRole));
-        setGoogleRegName(nameVal);
-        setGoogleRegGrade(source === 'register' ? regGrade : 12);
-        setGoogleRegSubject(source === 'register' ? regSubject : 'Toán Học');
-        setGoogleRegSchool(source === 'register' && regSchool.trim() ? regSchool.trim() : 'Toán Học LIKI');
-        setGoogleRegError(null);
-      }
+      const popupRes = await popupPromise;
+      await processGoogleAuthResult(popupRes, source);
     } catch (err: any) {
+      if (isFirebasePopupBlockedError(err)) {
+        if (!isRunningInIframe()) {
+          // Ngoài iframe (tab trình duyệt thường / di động): tự động chuyển sang đăng nhập redirect
+          try {
+            await startGoogleRedirectSignIn(source);
+            return;
+          } catch (redirectErr: any) {
+            setPopupBlockedHelp(true);
+            const fallbackMsg = mapFirebaseGoogleAuthError(redirectErr);
+            if (source === 'login') setLoginError(fallbackMsg);
+            else setRegError(fallbackMsg);
+            return;
+          }
+        }
+        // Trong iframe xem trước: Google chặn render trang đăng nhập bên trong iframe nên hướng dẫn mở tab mới
+        setPopupBlockedHelp(true);
+      }
       if (isFirebaseUnauthorizedDomainError(err)) {
         const host = typeof window !== 'undefined' ? window.location.hostname : '';
         setUnauthorizedDomainHost(host || 'domain-hien-tai');
@@ -479,6 +547,22 @@ export const AuthLoginView: React.FC<AuthLoginViewProps> = ({
       else setRegError(friendlyMsg);
     } finally {
       setIsGoogleLoading(false);
+    }
+  };
+
+  const handleFallbackRedirectClick = async (source: 'login' | 'register') => {
+    setLoginError(null);
+    setRegError(null);
+    setPopupBlockedHelp(false);
+    setIsGoogleLoading(true);
+    try {
+      await startGoogleRedirectSignIn(source);
+    } catch (err: any) {
+      setIsGoogleLoading(false);
+      setPopupBlockedHelp(true);
+      const friendlyMsg = mapFirebaseGoogleAuthError(err);
+      if (source === 'login') setLoginError(friendlyMsg);
+      else setRegError(friendlyMsg);
     }
   };
 
@@ -628,6 +712,7 @@ export const AuthLoginView: React.FC<AuthLoginViewProps> = ({
                     setAuthMode('login');
                     setLoginError(null);
                     setUnauthorizedDomainHost(null);
+                    setPopupBlockedHelp(false);
                   }}
                   className={`flex-1 py-2.5 rounded-xl transition-all ${
                     authMode === 'login'
@@ -644,6 +729,7 @@ export const AuthLoginView: React.FC<AuthLoginViewProps> = ({
                     setRegError(null);
                     setRegPendingNotice(null);
                     setUnauthorizedDomainHost(null);
+                    setPopupBlockedHelp(false);
                   }}
                   className={`flex-1 py-2.5 rounded-xl transition-all ${
                     authMode === 'register'
@@ -732,6 +818,36 @@ export const AuthLoginView: React.FC<AuthLoginViewProps> = ({
                             <span>Mở Firebase Authorized Domains</span>
                             <ExternalLink size={12} />
                           </a>
+                        </div>
+                      )}
+                      {popupBlockedHelp && (
+                        <div className="pt-2 border-t border-rose-400/25 space-y-2 text-[11px] font-medium text-slate-200">
+                          <div className="flex flex-wrap items-center gap-2">
+                            {typeof window !== 'undefined' && (
+                              <a
+                                href={window.location.href}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/40 text-cyan-200 font-bold transition-colors"
+                              >
+                                <ExternalLink size={12} />
+                                <span>Mở tab mới để đăng nhập</span>
+                              </a>
+                            )}
+                            {!isRunningInIframe() && (
+                              <button
+                                type="button"
+                                onClick={() => handleFallbackRedirectClick('login')}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-white font-bold transition-colors cursor-pointer"
+                              >
+                                <ArrowRight size={12} />
+                                <span>Đăng nhập chuyển hướng</span>
+                              </button>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-slate-300 leading-relaxed">
+                            Hoặc nhấn biểu tượng <strong>chặn popup</strong> trên thanh địa chỉ trình duyệt → chọn <strong>Luôn cho phép</strong> rồi thử lại.
+                          </p>
                         </div>
                       )}
                     </div>
@@ -986,6 +1102,36 @@ export const AuthLoginView: React.FC<AuthLoginViewProps> = ({
                             <span>Mở Firebase Authorized Domains</span>
                             <ExternalLink size={12} />
                           </a>
+                        </div>
+                      )}
+                      {popupBlockedHelp && (
+                        <div className="pt-2 border-t border-rose-400/25 space-y-2 text-[11px] font-medium text-slate-200">
+                          <div className="flex flex-wrap items-center gap-2">
+                            {typeof window !== 'undefined' && (
+                              <a
+                                href={window.location.href}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/40 text-cyan-200 font-bold transition-colors"
+                              >
+                                <ExternalLink size={12} />
+                                <span>Mở tab mới để đăng ký</span>
+                              </a>
+                            )}
+                            {!isRunningInIframe() && (
+                              <button
+                                type="button"
+                                onClick={() => handleFallbackRedirectClick('register')}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-white font-bold transition-colors cursor-pointer"
+                              >
+                                <ArrowRight size={12} />
+                                <span>Đăng ký chuyển hướng</span>
+                              </button>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-slate-300 leading-relaxed">
+                            Hoặc nhấn biểu tượng <strong>chặn popup</strong> trên thanh địa chỉ trình duyệt → chọn <strong>Luôn cho phép</strong> rồi thử lại.
+                          </p>
                         </div>
                       )}
                     </div>

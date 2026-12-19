@@ -1,5 +1,12 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider, signInWithPopup, signOut } from 'firebase/auth';
+import {
+  getAuth,
+  getRedirectResult,
+  GoogleAuthProvider,
+  signInWithPopup,
+  signInWithRedirect,
+  signOut,
+} from 'firebase/auth';
 import { getFirestore } from 'firebase/firestore';
 import { getStorage, type FirebaseStorage } from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -108,12 +115,34 @@ export const storage: FirebaseStorage | null = (() => {
   }
 })();
 
+const googleAuthProvider = new GoogleAuthProvider();
+googleAuthProvider.setCustomParameters({ prompt: 'select_account' });
+
+const GOOGLE_REDIRECT_SOURCE_KEY = 'mathnbk_google_redirect_source';
+
 export interface GooglePopupAuthResult {
   idToken: string;
   uid: string;
   email: string;
   name: string;
   avatar: string;
+}
+
+export function isRunningInIframe(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
+
+export function isFirebasePopupBlockedError(err: any): boolean {
+  const code = String(err?.code || '').toLowerCase();
+  return (
+    code === 'auth/popup-blocked' ||
+    code === 'auth/operation-not-supported-in-this-environment'
+  );
 }
 
 export function isFirebaseUnauthorizedDomainError(err: any): boolean {
@@ -126,7 +155,12 @@ export function mapFirebaseGoogleAuthError(err: any): string {
     return 'Bạn đã đóng cửa sổ chọn tài khoản Google. Vui lòng thử lại khi sẵn sàng!';
   }
   if (code === 'auth/popup-blocked') {
-    return 'Trình duyệt đang chặn cửa sổ bật lên (Popup). Vui lòng cho phép mở popup cho trang này rồi thử lại!';
+    return isRunningInIframe()
+      ? 'Khung xem trước hoặc trình duyệt đang chặn cửa sổ bật lên (Popup). Vui lòng mở trang ở tab mới hoặc cho phép popup để đăng nhập bằng Google!'
+      : 'Trình duyệt đang chặn cửa sổ bật lên (Popup). Hệ thống sẽ chuyển sang đăng nhập trực tiếp bằng Google!';
+  }
+  if (code === 'auth/operation-not-supported-in-this-environment') {
+    return 'Trình duyệt hiện tại không hỗ trợ cửa sổ đăng nhập Google (Popup). Vui lòng mở trang ở tab mới hoặc cho phép chuyển hướng!';
   }
   if (code === 'auth/unauthorized-domain') {
     const host = typeof window !== 'undefined' ? window.location.hostname : '';
@@ -142,9 +176,7 @@ export function mapFirebaseGoogleAuthError(err: any): string {
 }
 
 export async function signInWithGooglePopup(): Promise<GooglePopupAuthResult> {
-  const provider = new GoogleAuthProvider();
-  provider.setCustomParameters({ prompt: 'select_account' });
-  const cred = await signInWithPopup(auth, provider);
+  const cred = await signInWithPopup(auth, googleAuthProvider);
   const idToken = await cred.user.getIdToken();
   return {
     idToken,
@@ -152,6 +184,44 @@ export async function signInWithGooglePopup(): Promise<GooglePopupAuthResult> {
     email: (cred.user.email || '').trim().toLowerCase(),
     name: (cred.user.displayName || '').trim(),
     avatar: (cred.user.photoURL || '').trim(),
+  };
+}
+
+export async function startGoogleRedirectSignIn(source: 'login' | 'register'): Promise<void> {
+  if (typeof window !== 'undefined') {
+    try {
+      window.sessionStorage.setItem(GOOGLE_REDIRECT_SOURCE_KEY, source);
+    } catch {}
+  }
+  await signInWithRedirect(auth, googleAuthProvider);
+}
+
+export async function consumeGoogleRedirectResult(): Promise<{
+  result: GooglePopupAuthResult;
+  source: 'login' | 'register';
+} | null> {
+  const cred = await getRedirectResult(auth);
+  let source: 'login' | 'register' = 'login';
+  if (typeof window !== 'undefined') {
+    try {
+      const saved = window.sessionStorage.getItem(GOOGLE_REDIRECT_SOURCE_KEY);
+      if (saved === 'register' || saved === 'login') {
+        source = saved;
+      }
+      window.sessionStorage.removeItem(GOOGLE_REDIRECT_SOURCE_KEY);
+    } catch {}
+  }
+  if (!cred?.user) return null;
+  const idToken = await cred.user.getIdToken();
+  return {
+    source,
+    result: {
+      idToken,
+      uid: cred.user.uid,
+      email: (cred.user.email || '').trim().toLowerCase(),
+      name: (cred.user.displayName || '').trim(),
+      avatar: (cred.user.photoURL || '').trim(),
+    },
   };
 }
 
