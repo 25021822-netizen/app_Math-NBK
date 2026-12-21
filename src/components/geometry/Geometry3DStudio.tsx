@@ -242,6 +242,8 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({
   const [isAiGeoLoading, setIsAiGeoLoading] = useState<boolean>(false);
   const [aiGeoError, setAiGeoError] = useState<string | null>(null);
   const [aiGeoSummary, setAiGeoSummary] = useState<string | null>(null);
+  const [aiGeoExtractedText, setAiGeoExtractedText] = useState<string>('');
+  const [isAiGeoDragOver, setIsAiGeoDragOver] = useState<boolean>(false);
   const aiGeoFileInputRef = useRef<HTMLInputElement>(null);
   const pendingAiVertsRef = useRef<{
     shape: Shape3DType;
@@ -1731,6 +1733,7 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({
     setIsRenamingPoint(false);
     setRenameError(null);
     setAiGeoSummary(plan.summary || 'AI LIKI đã dựng xong mô hình 3D theo yêu cầu.');
+    setAiGeoExtractedText(plan.extractedText || '');
     setStatusMessage(plan.summary || 'AI LIKI đã dựng xong mô hình 3D!');
     setTimeout(() => setStatusMessage(null), 5000);
   };
@@ -1781,7 +1784,12 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({
     }
     setIsAiGeoLoading(true);
     setAiGeoError(null);
-    setStatusMessage('AI LIKI đang phân tích đề bài và dựng mô hình 3D...');
+    setAiGeoExtractedText('');
+    setStatusMessage(
+      aiGeoImageUrl
+        ? 'AI LIKI đang đọc ảnh và dựng mô hình 3D...'
+        : 'AI LIKI đang phân tích đề bài và dựng mô hình 3D...'
+    );
     try {
       const { plan } = await generate3DGeometryPlanWithLiki({
         userId: currentUserId,
@@ -2670,7 +2678,42 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({
       {/* ========================================================= */}
       <div className="lg:col-span-4 space-y-4 text-xs">
         {/* 0. TRỢ LÝ AI LIKI DỰNG HÌNH 3D TỰ ĐỘNG */}
-        <div className="bg-gradient-to-br from-blue-50 via-cyan-50/70 to-white rounded-3xl border border-blue-200 p-4 sm:p-5 space-y-3 shadow-xs">
+        <div
+          onPaste={(e) => {
+            const items = e.clipboardData?.items;
+            if (!items) return;
+            for (let i = 0; i < items.length; i++) {
+              if (items[i].type.startsWith('image/')) {
+                const file = items[i].getAsFile();
+                if (file) {
+                  e.preventDefault();
+                  handleAiGeoImageUpload(file);
+                  break;
+                }
+              }
+            }
+          }}
+          onDragOver={(e) => {
+            e.preventDefault();
+            if (!isAiGeoDragOver) setIsAiGeoDragOver(true);
+          }}
+          onDragLeave={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+              setIsAiGeoDragOver(false);
+            }
+          }}
+          onDrop={(e) => {
+            e.preventDefault();
+            setIsAiGeoDragOver(false);
+            const file = e.dataTransfer?.files?.[0];
+            if (file) handleAiGeoImageUpload(file);
+          }}
+          className={`bg-gradient-to-br from-blue-50 via-cyan-50/70 to-white rounded-3xl border p-4 sm:p-5 space-y-3 shadow-xs transition-colors ${
+            isAiGeoDragOver
+              ? 'border-cyan-500 border-dashed ring-2 ring-cyan-200'
+              : 'border-blue-200'
+          }`}
+        >
           <div className="flex items-center justify-between gap-2">
             <span className="font-extrabold text-sm text-blue-950 flex items-center gap-2">
               <Sparkles size={16} className="text-cyan-600" />
@@ -2694,20 +2737,7 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({
                 if (!isAiGeoLoading) void handleRunAiGenerate3D();
               }
             }}
-            onPaste={(e) => {
-              const items = e.clipboardData?.items;
-              if (!items) return;
-              for (let i = 0; i < items.length; i++) {
-                if (items[i].type.startsWith('image/')) {
-                  const file = items[i].getAsFile();
-                  if (file) {
-                    handleAiGeoImageUpload(file);
-                    break;
-                  }
-                }
-              }
-            }}
-            placeholder="VD: Cho hình chóp S.ABCD có đáy là hình vuông cạnh a, SA vuông góc với đáy, SA = a√2. Gọi M là trung điểm SC, vẽ mặt phẳng (ABM)..."
+            placeholder="Nhập đề bài hoặc dán (Ctrl+V) / kéo-thả ảnh đề bài hình học không gian vào khung này..."
             className="w-full p-2.5 rounded-xl bg-white border border-blue-200 text-xs text-slate-800 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none resize-none"
           />
 
@@ -2760,7 +2790,7 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({
             <input
               ref={aiGeoFileInputRef}
               type="file"
-              accept="image/*"
+              accept="image/*,.heic,.heif,.bmp"
               className="hidden"
               onChange={(e) => {
                 const f = e.target.files?.[0];
@@ -2788,7 +2818,15 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({
               className="flex-1 py-2 px-3 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 shadow-sm transition-colors cursor-pointer"
             >
               {isAiGeoLoading ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}
-              <span>{isAiGeoLoading ? 'AI LIKI đang dựng hình...' : 'Dựng Hình Bằng AI LIKI'}</span>
+              <span>
+                {isAiGeoLoading
+                  ? aiGeoImageUrl
+                    ? 'AI LIKI đang đọc ảnh...'
+                    : 'AI LIKI đang dựng hình...'
+                  : aiGeoImageUrl
+                    ? 'Đọc Ảnh & Dựng Hình'
+                    : 'Dựng Hình Bằng AI LIKI'}
+              </span>
             </button>
           </div>
 
@@ -2798,15 +2836,35 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({
             </p>
           )}
           {aiGeoSummary && !aiGeoError && (
-            <div className="text-[11px] font-semibold text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-xl px-2.5 py-1.5 flex items-start justify-between gap-2">
-              <span>{aiGeoSummary}</span>
-              <button
-                type="button"
-                onClick={() => setAiGeoSummary(null)}
-                className="text-emerald-700 hover:text-emerald-950 shrink-0 cursor-pointer"
-              >
-                <X size={12} />
-              </button>
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-semibold text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-xl px-2.5 py-1.5 flex items-start justify-between gap-2">
+                <span>{aiGeoSummary}</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAiGeoSummary(null);
+                    setAiGeoExtractedText('');
+                  }}
+                  className="text-emerald-700 hover:text-emerald-950 shrink-0 cursor-pointer"
+                >
+                  <X size={12} />
+                </button>
+              </div>
+              {aiGeoExtractedText && (
+                <div className="text-[11px] bg-white border border-blue-200 rounded-xl px-2.5 py-2 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-blue-900">Nội dung AI đọc từ ảnh:</span>
+                    <button
+                      type="button"
+                      onClick={() => setAiGeoPrompt(aiGeoExtractedText)}
+                      className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-blue-50 hover:bg-blue-100 text-blue-700 cursor-pointer"
+                    >
+                      Đưa vào ô đề bài
+                    </button>
+                  </div>
+                  <p className="text-slate-700 whitespace-pre-wrap leading-relaxed">{aiGeoExtractedText}</p>
+                </div>
+              )}
             </div>
           )}
         </div>

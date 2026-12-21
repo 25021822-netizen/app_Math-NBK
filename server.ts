@@ -1354,10 +1354,18 @@ async function callAiTextOrJsonWithEngine({
     cfg.endpointUrl.includes('openrouter.ai') &&
     !cfg.customLikiModel &&
     cfg.modelName !== 'openrouter/free' &&
-    (upstreamRes.status === 402 || upstreamRes.status === 404 || upstreamRes.status === 403)
+    (upstreamRes.status === 400 || upstreamRes.status === 402 || upstreamRes.status === 404 || upstreamRes.status === 403)
   ) {
     await upstreamRes.text().catch(() => '');
-    upstreamRes = await doFetch('openrouter/free', false);
+    const fallbackModels =
+      images.length > 0
+        ? ['google/gemma-3-27b-it:free', 'meta-llama/llama-3.2-11b-vision-instruct:free', 'openrouter/free']
+        : ['openrouter/free'];
+    for (const fbModel of fallbackModels) {
+      upstreamRes = await doFetch(fbModel, false);
+      if (upstreamRes.ok) break;
+      await upstreamRes.text().catch(() => '');
+    }
   }
 
   if (!upstreamRes.ok) {
@@ -2728,6 +2736,9 @@ function normalizeGeometry3DPlan(raw: any): any | null {
     planes,
     showDiagonals: Boolean(raw.showDiagonals),
     showCenterPoint: Boolean(raw.showCenterPoint),
+    ...(typeof raw.extractedText === 'string' && raw.extractedText.trim()
+      ? { extractedText: raw.extractedText.trim().slice(0, 1200) }
+      : {}),
     summary:
       typeof raw.summary === 'string' && raw.summary.trim()
         ? raw.summary.trim()
@@ -3136,6 +3147,7 @@ app.post('/api/liki/geometry-3d', async (req, res) => {
         },
         showDiagonals: { type: 'boolean' },
         showCenterPoint: { type: 'boolean' },
+        extractedText: { type: 'string' },
         summary: { type: 'string' },
       },
       required: ['shape', 'summary'],
@@ -3171,9 +3183,16 @@ QUY TẮC DỰNG HÌNH QUAN TRỌNG:
 - "lines": nối các đoạn thẳng/đường thẳng phụ được nhắc trong bài (VD nối AM, BM, MN, đường cao SH...).
   * Nếu là hạ đường cao / hình chiếu vuông góc xuống đáy từ một điểm P -> type="perpendicular", p1="P", style="dashed".
 - "planes": tô màu các mặt phẳng thiết diện / mặt phẳng được nhắc tới (ví dụ (ABM) -> pointNames: ["A","B","M"], colorTheme: "amber" hoặc "emerald" hoặc "cyan", opacity: 0.35).
+- "extractedText": Nếu có ảnh đính kèm, HÃY đọc kỹ toàn bộ chữ/số/ký hiệu toán học (⊥, √, a, A', ∩, góc...) và các yếu tố quan sát được trên hình vẽ trong ảnh rồi chép lại ngắn gọn, chuẩn xác bằng tiếng Việt vào trường này. Nếu chỉ có văn bản thì có thể để trống.
 - "summary": 1-2 câu tiếng Việt mô tả rõ mô hình vừa dựng để hiển thị cho giáo viên/học sinh.`;
 
-    const userPrompt = `${cleanDesc ? `Đề bài / Yêu cầu vẽ hình 3D:\n${cleanDesc}` : 'Hãy đọc hình ảnh bài toán hình học không gian 3D đính kèm và dựng lại mô hình tương ứng.'}${currentShape ? `\n(Hình đang mở hiện tại: ${currentShape})` : ''}\n\nTrả về DUY NHẤT JSON hợp lệ khớp schema.`;
+    const userPrompt = `${
+      imgBlock
+        ? `Người dùng có đính kèm ẢNH bài toán / hình vẽ 3D. Hãy đọc kỹ toàn bộ chữ viết tay/chữ in, ký hiệu toán học (⊥, √, a, A'), tên đỉnh, nét đứt, mặt phẳng tô màu và kích thước cạnh trong ảnh, chép lại vào "extractedText", sau đó dựng đúng mô hình 3D tương ứng.`
+        : ''
+    }${cleanDesc ? `\nĐề bài / Yêu cầu vẽ hình 3D bổ sung:\n${cleanDesc}` : ''}${
+      currentShape ? `\n(Hình đang mở hiện tại: ${currentShape})` : ''
+    }\n\nTrả về DUY NHẤT JSON hợp lệ khớp schema.`;
 
     for (const engine of candidateEngines) {
       try {

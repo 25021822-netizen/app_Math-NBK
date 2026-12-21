@@ -146,6 +146,8 @@ export const Three3DSceneView: React.FC<Three3DSceneViewProps> = ({
   const [isAiLoading, setIsAiLoading] = useState<boolean>(false);
   const [aiError, setAiError] = useState<string | null>(null);
   const [aiSummary, setAiSummary] = useState<string | null>(null);
+  const [aiExtractedText, setAiExtractedText] = useState<string>('');
+  const [isAiDragOver, setIsAiDragOver] = useState<boolean>(false);
   const [aiOverlay, setAiOverlay] = useState<{
     points: Array<{ name: string; x: number; y: number; z: number; color: string }>;
     lines: Array<{ p1: Vec3; p2: Vec3; style: 'solid' | 'dashed'; color: string }>;
@@ -1693,7 +1695,43 @@ export const Three3DSceneView: React.FC<Three3DSceneViewProps> = ({
     // Ẩn mặt phẳng mẫu (SAC) khi AI đã tự dựng mặt phẳng thiết diện riêng
     setShowSectionPlane(builtPlanes.length === 0 && Boolean(plan.planes && plan.planes.length > 0));
     setAiSummary(plan.summary || 'AI LIKI đã dựng xong mô hình 3D.');
+    setAiExtractedText(plan.extractedText || '');
     setIsAiPanelOpen(false);
+  };
+
+  const resizeAiImageFile = (file: File) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const rawUrl = String(reader.result || '');
+      if (!rawUrl.startsWith('data:image/')) {
+        setAiError('Vui lòng chọn đúng định dạng tệp ảnh (PNG, JPG, WebP).');
+        return;
+      }
+      const img = new Image();
+      img.onload = () => {
+        const maxSide = 1400;
+        const sc = Math.max(img.width, img.height) > maxSide ? maxSide / Math.max(img.width, img.height) : 1;
+        const cv = document.createElement('canvas');
+        cv.width = Math.max(1, Math.round(img.width * sc));
+        cv.height = Math.max(1, Math.round(img.height * sc));
+        const ctx = cv.getContext('2d');
+        if (ctx) {
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, cv.width, cv.height);
+          ctx.drawImage(img, 0, 0, cv.width, cv.height);
+          setAiImageUrl(cv.toDataURL('image/jpeg', 0.85));
+        } else {
+          setAiImageUrl(rawUrl);
+        }
+        setAiError(null);
+      };
+      img.onerror = () => {
+        setAiImageUrl(rawUrl);
+        setAiError(null);
+      };
+      img.src = rawUrl;
+    };
+    reader.readAsDataURL(file);
   };
 
   const handleRunAiDraw3DWebGL = async () => {
@@ -1704,6 +1742,7 @@ export const Three3DSceneView: React.FC<Three3DSceneViewProps> = ({
     }
     setIsAiLoading(true);
     setAiError(null);
+    setAiExtractedText('');
     try {
       const { plan } = await generate3DGeometryPlanWithLiki({
         userId: currentUserId,
@@ -2010,8 +2049,39 @@ export const Three3DSceneView: React.FC<Three3DSceneViewProps> = ({
         {/* AI LIKI 3D Popover Panel */}
         {isAiPanelOpen && (
           <div
-            className="absolute top-16 right-4 z-20 w-80 bg-slate-900 border border-cyan-500/50 rounded-2xl p-3.5 shadow-2xl space-y-2.5 text-xs"
+            className={`absolute top-16 right-4 z-20 w-80 bg-slate-900 border rounded-2xl p-3.5 shadow-2xl space-y-2.5 text-xs transition-colors ${
+              isAiDragOver ? 'border-cyan-400 border-dashed ring-2 ring-cyan-500/40' : 'border-cyan-500/50'
+            }`}
             onPointerDown={(e) => e.stopPropagation()}
+            onPaste={(e) => {
+              const items = e.clipboardData?.items;
+              if (!items) return;
+              for (let i = 0; i < items.length; i++) {
+                if (items[i].type.startsWith('image/')) {
+                  const f = items[i].getAsFile();
+                  if (f) {
+                    e.preventDefault();
+                    resizeAiImageFile(f);
+                    break;
+                  }
+                }
+              }
+            }}
+            onDragOver={(e) => {
+              e.preventDefault();
+              if (!isAiDragOver) setIsAiDragOver(true);
+            }}
+            onDragLeave={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                setIsAiDragOver(false);
+              }
+            }}
+            onDrop={(e) => {
+              e.preventDefault();
+              setIsAiDragOver(false);
+              const f = e.dataTransfer?.files?.[0];
+              if (f) resizeAiImageFile(f);
+            }}
           >
             <div className="flex items-center justify-between text-cyan-300 font-extrabold">
               <span className="inline-flex items-center gap-1.5">
@@ -2039,22 +2109,7 @@ export const Three3DSceneView: React.FC<Three3DSceneViewProps> = ({
                   if (!isAiLoading) void handleRunAiDraw3DWebGL();
                 }
               }}
-              onPaste={(e) => {
-                const items = e.clipboardData?.items;
-                if (!items) return;
-                for (let i = 0; i < items.length; i++) {
-                  if (items[i].type.startsWith('image/')) {
-                    const f = items[i].getAsFile();
-                    if (f) {
-                      const reader = new FileReader();
-                      reader.onload = () => setAiImageUrl(String(reader.result || ''));
-                      reader.readAsDataURL(f);
-                      break;
-                    }
-                  }
-                }
-              }}
-              placeholder="VD: Cho hình chóp S.ABCD đáy hình thang vuông, SA ⊥ đáy, SA = 2a, AB = 2a, AD = a..."
+              placeholder="Nhập đề bài hoặc dán (Ctrl+V) / kéo-thả ảnh bài toán 3D vào khung..."
               className="w-full p-2 rounded-xl bg-slate-800 border border-slate-700 text-white text-[11px] placeholder:text-slate-500 focus:outline-none focus:border-cyan-400 resize-none"
             />
             {aiImageUrl && (
@@ -2065,6 +2120,7 @@ export const Three3DSceneView: React.FC<Three3DSceneViewProps> = ({
                   type="button"
                   onClick={() => setAiImageUrl('')}
                   className="text-rose-400 hover:text-rose-300 p-1 cursor-pointer"
+                  title="Gỡ ảnh"
                 >
                   <X size={12} />
                 </button>
@@ -2074,35 +2130,12 @@ export const Three3DSceneView: React.FC<Three3DSceneViewProps> = ({
               <input
                 ref={aiImageInputRef}
                 type="file"
-                accept="image/*"
+                accept="image/*,.heic,.heif,.bmp"
                 className="hidden"
                 onChange={(e) => {
                   const f = e.target.files?.[0];
                   if (f) {
-                    const reader = new FileReader();
-                    reader.onload = () => {
-                      const rawUrl = String(reader.result || '');
-                      const img = new Image();
-                      img.onload = () => {
-                        const maxSide = 1400;
-                        const sc = Math.max(img.width, img.height) > maxSide ? maxSide / Math.max(img.width, img.height) : 1;
-                        const cv = document.createElement('canvas');
-                        cv.width = Math.max(1, Math.round(img.width * sc));
-                        cv.height = Math.max(1, Math.round(img.height * sc));
-                        const ctx = cv.getContext('2d');
-                        if (ctx) {
-                          ctx.fillStyle = '#ffffff';
-                          ctx.fillRect(0, 0, cv.width, cv.height);
-                          ctx.drawImage(img, 0, 0, cv.width, cv.height);
-                          setAiImageUrl(cv.toDataURL('image/jpeg', 0.85));
-                        } else {
-                          setAiImageUrl(rawUrl);
-                        }
-                      };
-                      img.onerror = () => setAiImageUrl(rawUrl);
-                      img.src = rawUrl;
-                    };
-                    reader.readAsDataURL(f);
+                    resizeAiImageFile(f);
                     e.target.value = '';
                   }
                 }}
@@ -2122,7 +2155,15 @@ export const Three3DSceneView: React.FC<Three3DSceneViewProps> = ({
                 className="flex-1 py-1.5 px-3 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-white font-extrabold text-[11px] flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 {isAiLoading ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
-                <span>{isAiLoading ? 'Đang dựng...' : 'Dựng Hình 3D'}</span>
+                <span>
+                  {isAiLoading
+                    ? aiImageUrl
+                      ? 'Đang đọc ảnh...'
+                      : 'Đang dựng...'
+                    : aiImageUrl
+                      ? 'Đọc Ảnh & Dựng 3D'
+                      : 'Dựng Hình 3D'}
+                </span>
               </button>
             </div>
             {aiError && <p className="text-[10.5px] text-rose-400 font-semibold">{aiError}</p>}
@@ -2131,17 +2172,40 @@ export const Three3DSceneView: React.FC<Three3DSceneViewProps> = ({
 
         {aiSummary && !isAiPanelOpen && (
           <div
-            className="absolute top-16 right-4 z-10 max-w-xs bg-slate-900/95 border border-emerald-500/40 rounded-2xl px-3 py-2 text-[11px] text-emerald-200 shadow-lg flex items-start justify-between gap-2"
+            className="absolute top-16 right-4 z-10 max-w-xs bg-slate-900/95 border border-emerald-500/40 rounded-2xl px-3 py-2 text-[11px] text-emerald-200 shadow-lg space-y-1.5"
             onPointerDown={(e) => e.stopPropagation()}
           >
-            <span>{aiSummary}</span>
-            <button
-              type="button"
-              onClick={() => setAiSummary(null)}
-              className="text-emerald-400 hover:text-white shrink-0 cursor-pointer"
-            >
-              <X size={12} />
-            </button>
+            <div className="flex items-start justify-between gap-2">
+              <span>{aiSummary}</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setAiSummary(null);
+                  setAiExtractedText('');
+                }}
+                className="text-emerald-400 hover:text-white shrink-0 cursor-pointer"
+              >
+                <X size={12} />
+              </button>
+            </div>
+            {aiExtractedText && (
+              <div className="border-t border-slate-700/80 pt-1.5 space-y-1 text-[10.5px]">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-cyan-300">Đọc từ ảnh:</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAiPrompt(aiExtractedText);
+                      setIsAiPanelOpen(true);
+                    }}
+                    className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-cyan-300 font-bold text-[10px] cursor-pointer"
+                  >
+                    Dùng làm đề bài
+                  </button>
+                </div>
+                <p className="text-slate-300 whitespace-pre-wrap leading-snug max-h-24 overflow-y-auto">{aiExtractedText}</p>
+              </div>
+            )}
           </div>
         )}
 

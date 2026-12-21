@@ -188,6 +188,7 @@ export interface Ai3DGeometryPlan {
   }>;
   showDiagonals?: boolean;
   showCenterPoint?: boolean;
+  extractedText?: string;
   summary: string;
 }
 
