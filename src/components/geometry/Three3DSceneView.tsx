@@ -146,6 +146,11 @@ export const Three3DSceneView: React.FC<Three3DSceneViewProps> = ({
   const [isAiLoading, setIsAiLoading] = useState<boolean>(false);
   const [aiError, setAiError] = useState<string | null>(null);
   const [aiSummary, setAiSummary] = useState<string | null>(null);
+  const [aiOverlay, setAiOverlay] = useState<{
+    points: Array<{ name: string; x: number; y: number; z: number; color: string }>;
+    lines: Array<{ p1: Vec3; p2: Vec3; style: 'solid' | 'dashed'; color: string }>;
+    planes: Array<{ vertices: Vec3[]; color: number; stroke: number; opacity: number }>;
+  } | null>(null);
   const aiImageInputRef = useRef<HTMLInputElement>(null);
 
   // References for live 3D mutations without React re-renders
@@ -1044,6 +1049,92 @@ export const Three3DSceneView: React.FC<Three3DSceneViewProps> = ({
         group.add(secMesh);
       }
     }
+
+    // Render AI LIKI custom points, segments/perpendiculars, and planes in true 3D WebGL
+    if (aiOverlay) {
+      const yOffset = 0.08;
+
+      aiOverlay.planes.forEach((pl) => {
+        if (pl.vertices.length < 3) return;
+        const triPositions: number[] = [];
+        const v0 = pl.vertices[0];
+        for (let i = 1; i < pl.vertices.length - 1; i++) {
+          const v1 = pl.vertices[i];
+          const v2 = pl.vertices[i + 1];
+          triPositions.push(
+            v0.x, v0.y + yOffset, v0.z,
+            v1.x, v1.y + yOffset, v1.z,
+            v2.x, v2.y + yOffset, v2.z
+          );
+        }
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(triPositions), 3));
+        geo.computeVertexNormals();
+        const mat = new THREE.MeshBasicMaterial({
+          color: pl.color,
+          transparent: true,
+          opacity: pl.opacity,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        });
+        const mesh = new THREE.Mesh(geo, mat);
+        mesh.renderOrder = 5;
+        group.add(mesh);
+
+        const borderPts = pl.vertices.map((v) => new THREE.Vector3(v.x, v.y + yOffset, v.z));
+        borderPts.push(borderPts[0].clone());
+        const borderGeo = new THREE.BufferGeometry().setFromPoints(borderPts);
+        const borderMat = new THREE.LineBasicMaterial({ color: pl.stroke, transparent: true, opacity: 0.95 });
+        group.add(new THREE.Line(borderGeo, borderMat));
+      });
+
+      aiOverlay.lines.forEach((ln) => {
+        const start = new THREE.Vector3(ln.p1.x, ln.p1.y + yOffset, ln.p1.z);
+        const end = new THREE.Vector3(ln.p2.x, ln.p2.y + yOffset, ln.p2.z);
+        const lineGeo = new THREE.BufferGeometry().setFromPoints([start, end]);
+        const hexColor = new THREE.Color(ln.color || '#38bdf8');
+        if (ln.style === 'dashed') {
+          const lineMat = new THREE.LineDashedMaterial({
+            color: hexColor,
+            dashSize: 0.14,
+            gapSize: 0.08,
+            transparent: true,
+            opacity: 0.95,
+          });
+          const dashLine = new THREE.Line(lineGeo, lineMat);
+          dashLine.computeLineDistances();
+          group.add(dashLine);
+        } else {
+          const lineMat = new THREE.LineBasicMaterial({ color: hexColor, transparent: true, opacity: 0.95 });
+          group.add(new THREE.Line(lineGeo, lineMat));
+        }
+      });
+
+      aiOverlay.points.forEach((pt) => {
+        const pos = new THREE.Vector3(pt.x, pt.y + yOffset, pt.z);
+        const dotMesh = new THREE.Mesh(
+          new THREE.SphereGeometry(0.085, 16, 16),
+          new THREE.MeshStandardMaterial({
+            color: new THREE.Color(pt.color || '#22d3ee'),
+            emissive: new THREE.Color(pt.color || '#0891b2'),
+            emissiveIntensity: 0.35,
+            roughness: 0.3,
+          })
+        );
+        dotMesh.position.copy(pos);
+        group.add(dotMesh);
+
+        const label = createVertexLabelSprite(
+          pt.name,
+          '#f8fafc',
+          'rgba(15, 23, 42, 0.92)',
+          pt.color || '#22d3ee'
+        );
+        label.position.set(pos.x + 0.22, pos.y + 0.24, pos.z + 0.22);
+        label.scale.set(0.42, 0.42, 1);
+        group.add(label);
+      });
+    }
   };
 
   // Main Scene Initialization (WebGL Renderer, Studio IBL, Damped Orbit Loop)
@@ -1220,6 +1311,7 @@ export const Three3DSceneView: React.FC<Three3DSceneViewProps> = ({
     trapezoidVariant,
     customVertexNames,
     solvedVerts,
+    aiOverlay,
     wireframeMode,
     showSectionPlane,
     showCoordinateAxes,
@@ -1297,13 +1389,19 @@ export const Three3DSceneView: React.FC<Three3DSceneViewProps> = ({
   };
 
   const normalizeKey3D = (raw?: string): string => {
-    const t = String(raw || '').trim();
-    if (t === "A'") return 'A1';
-    if (t === "B'") return 'B1';
-    if (t === "C'") return 'C1';
-    if (t === "D'") return 'D1';
-    if (t === "O'") return 'O1';
-    return t;
+    const t = String(raw || '')
+      .trim()
+      .replace(/[’′`]/g, "'")
+      .replace(/\s+/g, '');
+    if (!t) return '';
+    const up = t.toUpperCase();
+    if (up === "A'" || up === 'A_1') return 'A1';
+    if (up === "B'" || up === 'B_1') return 'B1';
+    if (up === "C'" || up === 'C_1') return 'C1';
+    if (up === "D'" || up === 'D_1') return 'D1';
+    if (up === "O'" || up === 'O_1') return 'O1';
+    if (/^[A-Z][0-9]?$/.test(up)) return up;
+    return t.replace(/^([a-z])([0-9']?)$/, (_m, l, r) => l.toUpperCase() + (r === "'" ? '1' : r));
   };
 
   const applyAiPlanToWebGL3D = (plan: Ai3DGeometryPlan) => {
@@ -1330,6 +1428,22 @@ export const Three3DSceneView: React.FC<Three3DSceneViewProps> = ({
       nextDrafts[k] = String(nextConstraints[k]);
     });
 
+    const getAnchor = (vObj: Record<string, Vec3>) => {
+      if (!vObj.S || !plan.apexAlignment || plan.apexAlignment === 'center') return null;
+      const anchorKey = plan.apexAlignment.replace('over_', '');
+      const anchor =
+        anchorKey === 'O' && !vObj.O && vObj.A && vObj.C
+          ? { x: (vObj.A.x + vObj.C.x) / 2, z: (vObj.A.z + vObj.C.z) / 2 }
+          : vObj[anchorKey];
+      return anchor ? { anchorKey, anchor } : null;
+    };
+
+    // Đặt sơ bộ đỉnh S trên chân đường cao trước khi giải cạnh để không làm méo đáy
+    const preAnchor = getAnchor(verts);
+    if (preAnchor && verts.S) {
+      verts.S = { x: preAnchor.anchor.x, y: verts.S.y, z: preAnchor.anchor.z };
+    }
+
     let activeScale = 0.75;
     let activeWarn: string | null = null;
     if (nextKind && Object.keys(nextConstraints).length > 0) {
@@ -1349,22 +1463,216 @@ export const Three3DSceneView: React.FC<Three3DSceneViewProps> = ({
       activeWarn = solved.warning;
     }
 
-    if (verts.S && plan.apexAlignment && plan.apexAlignment !== 'center') {
-      const anchorKey = plan.apexAlignment.replace('over_', '');
-      const anchor =
-        anchorKey === 'O' && !verts.O && verts.A && verts.C
-          ? { x: (verts.A.x + verts.C.x) / 2, z: (verts.A.z + verts.C.z) / 2 }
-          : verts[anchorKey];
-      if (anchor) {
-        const sKey = makeEdgeKey('S', anchorKey);
-        const sVal = nextConstraints[sKey];
-        verts.S = {
-          x: anchor.x,
-          y: sVal && sVal > 0 ? Math.max(0.8, sVal * activeScale) : Math.max(2.2, verts.S.y || 2.72),
-          z: anchor.z,
-        };
+    const postAnchor = getAnchor(verts);
+    if (postAnchor && verts.S) {
+      const { anchorKey, anchor } = postAnchor;
+      const sVal = nextConstraints[makeEdgeKey('S', anchorKey)];
+      let nextY = sVal && sVal > 0 ? sVal * activeScale : 0;
+      if (nextY <= 0) {
+        const candidates = ['A', 'B', 'C', 'D'].filter((k) => k !== anchorKey && verts[k]);
+        for (const ck of candidates) {
+          const slantVal = nextConstraints[makeEdgeKey('S', ck)];
+          if (slantVal && slantVal > 0) {
+            const dx = verts[ck].x - anchor.x;
+            const dz = verts[ck].z - anchor.z;
+            const hSq = dx * dx + dz * dz;
+            const lSq = (slantVal * activeScale) ** 2;
+            if (lSq > hSq) {
+              nextY = Math.sqrt(lSq - hSq);
+              break;
+            }
+          }
+        }
       }
+      verts.S = {
+        x: anchor.x,
+        y: nextY > 0 ? Math.max(0.8, nextY) : Math.max(2.2, verts.S.y || 2.72),
+        z: anchor.z,
+      };
     }
+
+    // Dựng các điểm, đường, mặt phẳng phụ của AI để hiển thị thật trong không gian WebGL 3D
+    const workPts: Record<string, Vec3> = { ...verts };
+    const builtPts: Array<{ name: string; x: number; y: number; z: number; color: string }> = [];
+    const builtLines: Array<{ p1: Vec3; p2: Vec3; style: 'solid' | 'dashed'; color: string }> = [];
+    const builtPlanes: Array<{ vertices: Vec3[]; color: number; stroke: number; opacity: number }> = [];
+    const ptPalette = ['#22d3ee', '#34d399', '#fbbf24', '#60a5fa', '#fb7185'];
+
+    const ensureO = (key: string) => {
+      if (key === 'O' && !workPts.O && workPts.A && workPts.C) {
+        const oVec = {
+          x: (workPts.A.x + workPts.C.x) / 2,
+          y: 0,
+          z: (workPts.A.z + workPts.C.z) / 2,
+        };
+        workPts.O = oVec;
+        builtPts.push({ name: 'O', ...oVec, color: '#22d3ee' });
+      }
+    };
+
+    const segIntersect3D = (a1: Vec3, a2: Vec3, b1: Vec3, b2: Vec3): Vec3 | null => {
+      const d1x = a2.x - a1.x;
+      const d1y = a2.y - a1.y;
+      const d1z = a2.z - a1.z;
+      const d2x = b2.x - b1.x;
+      const d2y = b2.y - b1.y;
+      const d2z = b2.z - b1.z;
+      const rx = a1.x - b1.x;
+      const ry = a1.y - b1.y;
+      const rz = a1.z - b1.z;
+      const a = d1x * d1x + d1y * d1y + d1z * d1z;
+      const e = d2x * d2x + d2y * d2y + d2z * d2z;
+      const f = d2x * rx + d2y * ry + d2z * rz;
+      const b = d1x * d2x + d1y * d2y + d1z * d2z;
+      const c = d1x * rx + d1y * ry + d1z * rz;
+      const denom = a * e - b * b;
+      if (Math.abs(denom) < 1e-6) return null;
+      const t = (b * f - c * e) / denom;
+      return { x: a1.x + d1x * t, y: a1.y + d1y * t, z: a1.z + d1z * t };
+    };
+
+    const linePlaneIntersect3D = (la: Vec3, lb: Vec3, p1: Vec3, p2: Vec3, p3: Vec3): Vec3 | null => {
+      const u = { x: p2.x - p1.x, y: p2.y - p1.y, z: p2.z - p1.z };
+      const v = { x: p3.x - p1.x, y: p3.y - p1.y, z: p3.z - p1.z };
+      const n = {
+        x: u.y * v.z - u.z * v.y,
+        y: u.z * v.x - u.x * v.z,
+        z: u.x * v.y - u.y * v.x,
+      };
+      const d = { x: lb.x - la.x, y: lb.y - la.y, z: lb.z - la.z };
+      const denom = n.x * d.x + n.y * d.y + n.z * d.z;
+      if (Math.abs(denom) < 1e-6) return null;
+      const num = n.x * (p1.x - la.x) + n.y * (p1.y - la.y) + n.z * (p1.z - la.z);
+      const t = num / denom;
+      return { x: la.x + d.x * t, y: la.y + d.y * t, z: la.z + d.z * t };
+    };
+
+    if (plan.showCenterPoint) ensureO('O');
+
+    const pending = [...(plan.points || [])];
+    for (let pass = 0; pass < 4 && pending.length > 0; pass++) {
+      let progressed = false;
+      for (let i = pending.length - 1; i >= 0; i--) {
+        const sp = pending[i];
+        const nm = normalizeKey3D(sp?.name);
+        if (!nm || workPts[nm]) {
+          pending.splice(i, 1);
+          continue;
+        }
+        let found: Vec3 | null = null;
+        if (sp.mode === 'midpoint' || sp.mode === 'ratio') {
+          const k1 = normalizeKey3D(sp.p1);
+          const k2 = normalizeKey3D(sp.p2);
+          ensureO(k1);
+          ensureO(k2);
+          if (workPts[k1] && workPts[k2]) {
+            const ratio = sp.mode === 'midpoint' ? 0.5 : typeof sp.k === 'number' && Number.isFinite(sp.k) ? sp.k : 0.5;
+            found = {
+              x: workPts[k1].x + ratio * (workPts[k2].x - workPts[k1].x),
+              y: workPts[k1].y + ratio * (workPts[k2].y - workPts[k1].y),
+              z: workPts[k1].z + ratio * (workPts[k2].z - workPts[k1].z),
+            };
+          }
+        } else if (sp.mode === 'centroid') {
+          const ka = normalizeKey3D(sp.a);
+          const kb = normalizeKey3D(sp.b);
+          const kc = normalizeKey3D(sp.c);
+          [ka, kb, kc].forEach(ensureO);
+          if (workPts[ka] && workPts[kb] && workPts[kc]) {
+            found = {
+              x: (workPts[ka].x + workPts[kb].x + workPts[kc].x) / 3,
+              y: (workPts[ka].y + workPts[kb].y + workPts[kc].y) / 3,
+              z: (workPts[ka].z + workPts[kb].z + workPts[kc].z) / 3,
+            };
+          }
+        } else if (sp.mode === 'intersect_segments') {
+          const s1a = normalizeKey3D(sp.seg1A);
+          const s1b = normalizeKey3D(sp.seg1B);
+          const s2a = normalizeKey3D(sp.seg2A);
+          const s2b = normalizeKey3D(sp.seg2B);
+          [s1a, s1b, s2a, s2b].forEach(ensureO);
+          if (workPts[s1a] && workPts[s1b] && workPts[s2a] && workPts[s2b]) {
+            found = segIntersect3D(workPts[s1a], workPts[s1b], workPts[s2a], workPts[s2b]);
+          }
+        } else if (sp.mode === 'intersect_line_plane') {
+          const la = normalizeKey3D(sp.lineA);
+          const lb = normalizeKey3D(sp.lineB);
+          const p1 = normalizeKey3D(sp.plane1);
+          const p2 = normalizeKey3D(sp.plane2);
+          const p3 = normalizeKey3D(sp.plane3);
+          [la, lb, p1, p2, p3].forEach(ensureO);
+          if (workPts[la] && workPts[lb] && workPts[p1] && workPts[p2] && workPts[p3]) {
+            found = linePlaneIntersect3D(workPts[la], workPts[lb], workPts[p1], workPts[p2], workPts[p3]);
+          }
+        }
+        if (found) {
+          workPts[nm] = found;
+          builtPts.push({ name: nm, ...found, color: ptPalette[builtPts.length % ptPalette.length] });
+          pending.splice(i, 1);
+          progressed = true;
+        }
+      }
+      if (!progressed) break;
+    }
+
+    (plan.lines || []).forEach((ln, idx) => {
+      const k1 = normalizeKey3D(ln?.p1);
+      ensureO(k1);
+      if (!workPts[k1]) return;
+      if (ln.type === 'perpendicular') {
+        let footKey = normalizeKey3D(ln.p2);
+        if (!footKey || !workPts[footKey]) {
+          footKey = ['H', 'H1', 'K'].find((c) => !workPts[c]) || `H_${idx + 1}`;
+          const footVec = { x: workPts[k1].x, y: 0, z: workPts[k1].z };
+          workPts[footKey] = footVec;
+          builtPts.push({ name: footKey, ...footVec, color: '#ef4444' });
+        }
+        builtLines.push({
+          p1: workPts[k1],
+          p2: workPts[footKey],
+          style: 'dashed',
+          color: ln.color || '#ef4444',
+        });
+      } else {
+        const k2 = normalizeKey3D(ln?.p2);
+        ensureO(k2);
+        if (!k2 || k1 === k2 || !workPts[k2]) return;
+        builtLines.push({
+          p1: workPts[k1],
+          p2: workPts[k2],
+          style: ln.style === 'dashed' ? 'dashed' : 'solid',
+          color: ln.color || '#38bdf8',
+        });
+      }
+    });
+
+    const planeColorMap: Record<string, { color: number; stroke: number }> = {
+      amber: { color: 0xf59e0b, stroke: 0xfbbf24 },
+      cyan: { color: 0x06b6d4, stroke: 0x22d3ee },
+      emerald: { color: 0x10b981, stroke: 0x34d399 },
+      violet: { color: 0x3b82f6, stroke: 0x60a5fa },
+    };
+    const themeOrder = ['amber', 'cyan', 'emerald'];
+    (plan.planes || []).forEach((pl, idx) => {
+      const validVecs = (pl.pointNames || [])
+        .map((n) => {
+          const k = normalizeKey3D(n);
+          ensureO(k);
+          return workPts[k] || null;
+        })
+        .filter(Boolean) as Vec3[];
+      if (validVecs.length < 3) return;
+      const palettePick = planeColorMap[pl.colorTheme || themeOrder[idx % themeOrder.length]] || planeColorMap.amber;
+      builtPlanes.push({
+        vertices: validVecs,
+        color: palettePick.color,
+        stroke: palettePick.stroke,
+        opacity:
+          typeof pl.opacity === 'number' && Number.isFinite(pl.opacity)
+            ? Math.min(0.55, Math.max(0.18, pl.opacity))
+            : 0.32,
+      });
+    });
 
     setCurrentShape(nextThreeShape);
     setPyramidBaseType(nextBase);
@@ -1376,8 +1684,14 @@ export const Three3DSceneView: React.FC<Three3DSceneViewProps> = ({
     setLengthUnitScale(activeScale);
     setLengthWarning(activeWarn);
     setSolvedVerts(verts);
+    setAiOverlay(
+      builtPts.length > 0 || builtLines.length > 0 || builtPlanes.length > 0
+        ? { points: builtPts, lines: builtLines, planes: builtPlanes }
+        : null
+    );
     setShowHeightPillar(true);
-    setShowSectionPlane(Boolean(plan.planes && plan.planes.length > 0));
+    // Ẩn mặt phẳng mẫu (SAC) khi AI đã tự dựng mặt phẳng thiết diện riêng
+    setShowSectionPlane(builtPlanes.length === 0 && Boolean(plan.planes && plan.planes.length > 0));
     setAiSummary(plan.summary || 'AI LIKI đã dựng xong mô hình 3D.');
     setIsAiPanelOpen(false);
   };
@@ -1719,6 +2033,27 @@ export const Three3DSceneView: React.FC<Three3DSceneViewProps> = ({
                 setAiPrompt(e.target.value);
                 if (aiError) setAiError(null);
               }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  if (!isAiLoading) void handleRunAiDraw3DWebGL();
+                }
+              }}
+              onPaste={(e) => {
+                const items = e.clipboardData?.items;
+                if (!items) return;
+                for (let i = 0; i < items.length; i++) {
+                  if (items[i].type.startsWith('image/')) {
+                    const f = items[i].getAsFile();
+                    if (f) {
+                      const reader = new FileReader();
+                      reader.onload = () => setAiImageUrl(String(reader.result || ''));
+                      reader.readAsDataURL(f);
+                      break;
+                    }
+                  }
+                }
+              }}
               placeholder="VD: Cho hình chóp S.ABCD đáy hình thang vuông, SA ⊥ đáy, SA = 2a, AB = 2a, AD = a..."
               className="w-full p-2 rounded-xl bg-slate-800 border border-slate-700 text-white text-[11px] placeholder:text-slate-500 focus:outline-none focus:border-cyan-400 resize-none"
             />
@@ -1745,7 +2080,28 @@ export const Three3DSceneView: React.FC<Three3DSceneViewProps> = ({
                   const f = e.target.files?.[0];
                   if (f) {
                     const reader = new FileReader();
-                    reader.onload = () => setAiImageUrl(String(reader.result || ''));
+                    reader.onload = () => {
+                      const rawUrl = String(reader.result || '');
+                      const img = new Image();
+                      img.onload = () => {
+                        const maxSide = 1400;
+                        const sc = Math.max(img.width, img.height) > maxSide ? maxSide / Math.max(img.width, img.height) : 1;
+                        const cv = document.createElement('canvas');
+                        cv.width = Math.max(1, Math.round(img.width * sc));
+                        cv.height = Math.max(1, Math.round(img.height * sc));
+                        const ctx = cv.getContext('2d');
+                        if (ctx) {
+                          ctx.fillStyle = '#ffffff';
+                          ctx.fillRect(0, 0, cv.width, cv.height);
+                          ctx.drawImage(img, 0, 0, cv.width, cv.height);
+                          setAiImageUrl(cv.toDataURL('image/jpeg', 0.85));
+                        } else {
+                          setAiImageUrl(rawUrl);
+                        }
+                      };
+                      img.onerror = () => setAiImageUrl(rawUrl);
+                      img.src = rawUrl;
+                    };
                     reader.readAsDataURL(f);
                     e.target.value = '';
                   }
@@ -1821,6 +2177,7 @@ export const Three3DSceneView: React.FC<Three3DSceneViewProps> = ({
                         setCurrentShape(item.id);
                         setCustomVertexNames({});
                         setEditingVertex(null);
+                        setAiOverlay(null);
                         resetLengths3D();
                       }}
                       className={`py-1 px-2 rounded-xl text-[11px] font-bold text-left transition-all cursor-pointer ${
@@ -1849,6 +2206,7 @@ export const Three3DSceneView: React.FC<Three3DSceneViewProps> = ({
                           type="button"
                           onClick={() => {
                             setPyramidBaseType(base);
+                            setAiOverlay(null);
                             resetLengths3D();
                           }}
                           className={`py-1 px-1.5 rounded-lg text-[10px] font-bold text-center transition-all cursor-pointer ${
@@ -1875,6 +2233,7 @@ export const Three3DSceneView: React.FC<Three3DSceneViewProps> = ({
                             type="button"
                             onClick={() => {
                               setTrapezoidVariant(variant);
+                              setAiOverlay(null);
                               resetLengths3D();
                             }}
                             className={`py-1 px-1.5 rounded-lg text-[10px] font-bold text-center transition-all cursor-pointer ${

@@ -196,7 +196,7 @@ export async function generate3DGeometryPlanWithLiki(params: {
   description?: string;
   imageBase64?: string;
   currentShape?: string;
-}): Promise<{ plan: Ai3DGeometryPlan; engineUsed: 'liki' | 'gemini' }> {
+}): Promise<{ plan: Ai3DGeometryPlan; engineUsed: 'liki' | 'gemini' | 'parser' }> {
   const response = await fetch('/api/liki/geometry-3d', {
     method: 'POST',
     headers: buildServerAuthHeaders({ 'Content-Type': 'application/json' }),
@@ -215,7 +215,8 @@ export async function generate3DGeometryPlanWithLiki(params: {
 
   return {
     plan: data.plan as Ai3DGeometryPlan,
-    engineUsed: data.engineUsed === 'gemini' ? 'gemini' : 'liki',
+    engineUsed:
+      data.engineUsed === 'gemini' ? 'gemini' : data.engineUsed === 'parser' ? 'parser' : 'liki',
   };
 }
 

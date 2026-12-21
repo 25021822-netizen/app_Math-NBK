@@ -1211,8 +1211,12 @@ async function callAiTextOrJsonWithEngine({
         }),
       2
     );
-    const outText =
-      (interaction as any)?.outputs?.find((o: any) => o?.type === 'text' && typeof o?.text === 'string')?.text || '';
+    const outText = Array.isArray((interaction as any)?.outputs)
+      ? (interaction as any).outputs
+          .filter((o: any) => o?.type === 'text' && typeof o?.text === 'string')
+          .map((o: any) => o.text)
+          .join('\n')
+      : '';
     return outText;
   }
 
@@ -1252,8 +1256,12 @@ async function callAiTextOrJsonWithEngine({
         }),
       2
     );
-    const outText =
-      (interaction as any)?.outputs?.find((o: any) => o?.type === 'text' && typeof o?.text === 'string')?.text || '';
+    const outText = Array.isArray((interaction as any)?.outputs)
+      ? (interaction as any).outputs
+          .filter((o: any) => o?.type === 'text' && typeof o?.text === 'string')
+          .map((o: any) => o.text)
+          .join('\n')
+      : '';
     return outText;
   }
 
@@ -2586,14 +2594,442 @@ Trả về DUY NHẤT JSON object hợp lệ.`;
   }
 });
 
+function normalizeGeoTokenServer(raw: any): string {
+  const s = String(raw || '')
+    .trim()
+    .replace(/[’′`]/g, "'")
+    .replace(/\s+/g, '');
+  if (!s) return '';
+  const up = s.toUpperCase();
+  if (up === "A'" || up === 'A_1') return 'A1';
+  if (up === "B'" || up === 'B_1') return 'B1';
+  if (up === "C'" || up === 'C_1') return 'C1';
+  if (up === "D'" || up === 'D_1') return 'D1';
+  if (up === "O'" || up === 'O_1') return 'O1';
+  if (/^[A-Z][0-9]?$/.test(up)) return up;
+  return s.replace(/^([a-z])([0-9']?)$/, (_m, l, r) => l.toUpperCase() + (r === "'" ? '1' : r));
+}
+
+function normalizeGeometry3DPlan(raw: any): any | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const validShapes = ['pyramid_quad', 'pyramid_tri', 'cube', 'prism', 'cone', 'cylinder'];
+  const rawShape = String(raw.shape || '').trim().toLowerCase();
+  const shape = validShapes.includes(rawShape)
+    ? rawShape
+    : rawShape.includes('tri') || rawShape.includes('tetra')
+    ? 'pyramid_tri'
+    : rawShape.includes('quad') || rawShape.includes('pyramid') || rawShape.includes('chop')
+    ? 'pyramid_quad'
+    : rawShape.includes('cube') || rawShape.includes('box') || rawShape.includes('hop')
+    ? 'cube'
+    : rawShape.includes('prism') || rawShape.includes('lang')
+    ? 'prism'
+    : rawShape.includes('cone') || rawShape.includes('non')
+    ? 'cone'
+    : rawShape.includes('cyl') || rawShape.includes('tru')
+    ? 'cylinder'
+    : '';
+  if (!shape) return null;
+
+  const validQuadBases = ['parallelogram', 'trapezoid', 'quadrilateral'];
+  const quadBaseType =
+    shape === 'pyramid_quad' && validQuadBases.includes(raw.quadBaseType)
+      ? raw.quadBaseType
+      : shape === 'pyramid_quad'
+      ? 'parallelogram'
+      : undefined;
+
+  const validTrapVars = ['normal', 'isosceles', 'right'];
+  const trapezoidVariant =
+    shape === 'pyramid_quad' && quadBaseType === 'trapezoid' && validTrapVars.includes(raw.trapezoidVariant)
+      ? raw.trapezoidVariant
+      : shape === 'pyramid_quad' && quadBaseType === 'trapezoid'
+      ? 'normal'
+      : undefined;
+
+  const validAligns = ['center', 'over_A', 'over_B', 'over_C', 'over_D', 'over_O'];
+  const rawAlign = String(raw.apexAlignment || '').trim();
+  const apexAlignment = validAligns.includes(rawAlign) ? rawAlign : 'center';
+
+  const edgeLengths = Array.isArray(raw.edgeLengths)
+    ? raw.edgeLengths
+        .map((e: any) => ({
+          p1: normalizeGeoTokenServer(e?.p1),
+          p2: normalizeGeoTokenServer(e?.p2),
+          value: Number(e?.value),
+        }))
+        .filter((e: any) => e.p1 && e.p2 && e.p1 !== e.p2 && Number.isFinite(e.value) && e.value > 0)
+    : [];
+
+  const validModes = ['midpoint', 'ratio', 'centroid', 'intersect_segments', 'intersect_line_plane'];
+  const points = Array.isArray(raw.points)
+    ? raw.points
+        .filter((p: any) => p && validModes.includes(p.mode) && normalizeGeoTokenServer(p.name))
+        .map((p: any) => ({
+          name: normalizeGeoTokenServer(p.name),
+          mode: p.mode,
+          ...(p.p1 ? { p1: normalizeGeoTokenServer(p.p1) } : {}),
+          ...(p.p2 ? { p2: normalizeGeoTokenServer(p.p2) } : {}),
+          ...(typeof p.k === 'number' && Number.isFinite(p.k) ? { k: p.k } : {}),
+          ...(p.a ? { a: normalizeGeoTokenServer(p.a) } : {}),
+          ...(p.b ? { b: normalizeGeoTokenServer(p.b) } : {}),
+          ...(p.c ? { c: normalizeGeoTokenServer(p.c) } : {}),
+          ...(p.seg1A ? { seg1A: normalizeGeoTokenServer(p.seg1A) } : {}),
+          ...(p.seg1B ? { seg1B: normalizeGeoTokenServer(p.seg1B) } : {}),
+          ...(p.seg2A ? { seg2A: normalizeGeoTokenServer(p.seg2A) } : {}),
+          ...(p.seg2B ? { seg2B: normalizeGeoTokenServer(p.seg2B) } : {}),
+          ...(typeof p.extend === 'boolean' ? { extend: p.extend } : {}),
+          ...(p.lineA ? { lineA: normalizeGeoTokenServer(p.lineA) } : {}),
+          ...(p.lineB ? { lineB: normalizeGeoTokenServer(p.lineB) } : {}),
+          ...(p.plane1 ? { plane1: normalizeGeoTokenServer(p.plane1) } : {}),
+          ...(p.plane2 ? { plane2: normalizeGeoTokenServer(p.plane2) } : {}),
+          ...(p.plane3 ? { plane3: normalizeGeoTokenServer(p.plane3) } : {}),
+          ...(typeof p.restrictToSegment === 'boolean' ? { restrictToSegment: p.restrictToSegment } : {}),
+        }))
+    : [];
+
+  const validLineTypes = ['segment', 'line', 'ray', 'perpendicular'];
+  const lines = Array.isArray(raw.lines)
+    ? raw.lines
+        .filter((l: any) => l && validLineTypes.includes(l.type) && normalizeGeoTokenServer(l.p1))
+        .map((l: any) => ({
+          type: l.type,
+          p1: normalizeGeoTokenServer(l.p1),
+          ...(l.p2 ? { p2: normalizeGeoTokenServer(l.p2) } : {}),
+          style: l.style === 'dashed' ? 'dashed' : 'solid',
+          ...(typeof l.color === 'string' && l.color.trim() ? { color: l.color.trim() } : {}),
+        }))
+    : [];
+
+  const validThemes = ['amber', 'cyan', 'emerald', 'violet'];
+  const planes = Array.isArray(raw.planes)
+    ? raw.planes
+        .map((pl: any, i: number) => ({
+          pointNames: Array.isArray(pl?.pointNames)
+            ? pl.pointNames.map((n: any) => normalizeGeoTokenServer(n)).filter(Boolean)
+            : [],
+          colorTheme: validThemes.includes(pl?.colorTheme) ? pl.colorTheme : validThemes[i % 3],
+          opacity:
+            typeof pl?.opacity === 'number' && Number.isFinite(pl.opacity)
+              ? Math.min(0.65, Math.max(0.15, pl.opacity))
+              : 0.34,
+        }))
+        .filter((pl: any) => pl.pointNames.length >= 3)
+    : [];
+
+  return {
+    shape,
+    ...(quadBaseType ? { quadBaseType } : {}),
+    ...(trapezoidVariant ? { trapezoidVariant } : {}),
+    apexAlignment,
+    edgeLengths,
+    points,
+    lines,
+    planes,
+    showDiagonals: Boolean(raw.showDiagonals),
+    showCenterPoint: Boolean(raw.showCenterPoint),
+    summary:
+      typeof raw.summary === 'string' && raw.summary.trim()
+        ? raw.summary.trim()
+        : 'AI LIKI đã dựng xong mô hình 3D theo yêu cầu.',
+  };
+}
+
+function parseMathLengthExpr(raw: string): number | null {
+  let s = String(raw || '')
+    .trim()
+    .replace(/[.,;:]+$/, '')
+    .replace(/,/g, '.')
+    .replace(/\\sqrt\{([^}]+)\}/gi, 'sqrt($1)')
+    .replace(/√\s*\(([^)]+)\)/g, 'sqrt($1)')
+    .replace(/√\s*(\d+(?:\.\d+)?)/g, 'sqrt($1)')
+    .replace(/\s+/g, '');
+  if (!s) return null;
+
+  // Replace 'a' variable with 1 cleanly across forms: 2a, 2a√3, a√2, a/2, a
+  s = s
+    .replace(/(\d+(?:\.\d+)?)a(?=sqrt|\()/gi, '$1*')
+    .replace(/(\d+(?:\.\d+)?)a\b/gi, '$1*1')
+    .replace(/\ba(\d+(?:\.\d+)?)/gi, '1*$1')
+    .replace(/\ba(?=sqrt|\()/gi, '1*')
+    .replace(/\ba\b/gi, '1');
+  s = s.replace(/(\d)(sqrt|\()/gi, '$1*$2');
+  s = s.replace(/sqrt\((\d+(?:\.\d+)?)\)/gi, (_m, n) => String(Math.sqrt(Number(n))));
+
+  // Evaluate simple positive rational expressions: num / den or num * num2
+  if (/^[\d.*\/]+$/.test(s)) {
+    const parts = s.split('/');
+    if (parts.length === 1) {
+      const prod = parts[0].split('*').reduce((acc, p) => acc * Number(p), 1);
+      return Number.isFinite(prod) && prod > 0 ? Math.round(prod * 1000) / 1000 : null;
+    }
+    if (parts.length === 2) {
+      const num = parts[0].split('*').reduce((acc, p) => acc * Number(p), 1);
+      const den = parts[1].split('*').reduce((acc, p) => acc * Number(p), 1);
+      const val = den > 0 ? num / den : NaN;
+      return Number.isFinite(val) && val > 0 ? Math.round(val * 1000) / 1000 : null;
+    }
+  }
+  return null;
+}
+
+function parseVietnameseGeometry3DPlan(description: string): any | null {
+  const raw = String(description || '').trim();
+  if (!raw) return null;
+  const low = raw.toLowerCase();
+  const normalized = raw.replace(/[’′`]/g, "'").replace(/⊥/g, ' vuông góc ');
+  const lowNorm = normalized.toLowerCase();
+
+  let shape: 'pyramid_quad' | 'pyramid_tri' | 'cube' | 'prism' | 'cone' | 'cylinder' = 'pyramid_quad';
+  let quadBaseType: 'parallelogram' | 'trapezoid' | 'quadrilateral' = 'parallelogram';
+  let trapezoidVariant: 'normal' | 'isosceles' | 'right' = 'normal';
+
+  if (/hình\s*nón|khối\s*nón|\bcone\b/i.test(low)) {
+    shape = 'cone';
+  } else if (/hình\s*trụ|khối\s*trụ|\bcylinder\b/i.test(low)) {
+    shape = 'cylinder';
+  } else if (/lập\s*phương|hình\s*hộp|\bcube\b/i.test(low)) {
+    shape = 'cube';
+  } else if (/lăng\s*trụ|\bprism\b/i.test(low)) {
+    shape = 'prism';
+  } else if (/tứ\s*diện|chóp\s*tam\s*giác|\bs\.abc\b(?![a-z])/i.test(low)) {
+    shape = 'pyramid_tri';
+  } else if (/chóp\s*tứ\s*giác|hình\s*chóp|\bs\.abcd\b/i.test(low)) {
+    shape = 'pyramid_quad';
+  }
+
+  if (shape === 'pyramid_quad') {
+    if (/hình\s*thang\s*vuông/i.test(low)) {
+      quadBaseType = 'trapezoid';
+      trapezoidVariant = 'right';
+    } else if (/hình\s*thang\s*cân/i.test(low)) {
+      quadBaseType = 'trapezoid';
+      trapezoidVariant = 'isosceles';
+    } else if (/hình\s*thang/i.test(low)) {
+      quadBaseType = 'trapezoid';
+      trapezoidVariant = 'normal';
+    } else if (/tứ\s*giác\s*(lồi|bất\s*kỳ|thường)/i.test(low)) {
+      quadBaseType = 'quadrilateral';
+    } else {
+      quadBaseType = 'parallelogram';
+    }
+  }
+
+  // Apex alignment
+  let apexAlignment: 'center' | 'over_A' | 'over_B' | 'over_C' | 'over_D' | 'over_O' = 'center';
+  if (/\bsa\s*vuông\s*góc/i.test(lowNorm)) apexAlignment = 'over_A';
+  else if (/\bsb\s*vuông\s*góc/i.test(lowNorm)) apexAlignment = 'over_B';
+  else if (/\bsc\s*vuông\s*góc/i.test(lowNorm)) apexAlignment = 'over_C';
+  else if (/\bsd\s*vuông\s*góc/i.test(lowNorm)) apexAlignment = 'over_D';
+  else if (/\bso\s*vuông\s*góc|chóp\s*(tứ\s*giác\s*)?đều/i.test(lowNorm)) apexAlignment = 'over_O';
+
+  // Edge lengths
+  const edgeMap = new Map<string, { p1: string; p2: string; value: number }>();
+  const setEdge = (p1: string, p2: string, value: number) => {
+    const a = normalizeGeoTokenServer(p1);
+    const b = normalizeGeoTokenServer(p2);
+    if (!a || !b || a === b || !Number.isFinite(value) || value <= 0) return;
+    const key = a < b ? `${a}|${b}` : `${b}|${a}`;
+    edgeMap.set(key, { p1: a, p2: b, value: Math.round(value * 1000) / 1000 });
+  };
+
+  // Match chains like "AB = AD = a", "SA = SB = SC = 2a", "AB = 2a, AD = DC = a"
+  const eqChainRegex = /((?:[A-Z][0-9']?\s*){2}(?:\s*=\s*(?:[A-Z][0-9']?\s*){2})*)\s*=\s*([0-9a-zA-Z√\\{}()\/.,]+)/g;
+  let eqMatch: RegExpExecArray | null;
+  while ((eqMatch = eqChainRegex.exec(normalized)) !== null) {
+    const lhsRaw = eqMatch[1];
+    const rhsRaw = eqMatch[2];
+    const val = parseMathLengthExpr(rhsRaw);
+    if (val === null) continue;
+    const edges = lhsRaw
+      .split('=')
+      .map((s) => s.replace(/\s+/g, ''))
+      .filter((s) => s.length >= 2 && s.length <= 4);
+    for (const seg of edges) {
+      const m = seg.match(/^([A-Z]'?|[A-Z][0-9])([A-Z]'?|[A-Z][0-9])$/);
+      if (m) setEdge(m[1], m[2], val);
+    }
+  }
+
+  // Standard base geometry keywords
+  if (shape === 'pyramid_quad') {
+    const squareM = lowNorm.match(/hình\s*vuông\s*(?:cạnh\s*([0-9a√\\{}()\/.,]+))?/i);
+    if (squareM) {
+      const side = (squareM[1] && parseMathLengthExpr(squareM[1])) || 1;
+      if (!edgeMap.has('A|B')) setEdge('A', 'B', side);
+      if (!edgeMap.has('B|C')) setEdge('B', 'C', side);
+      if (!edgeMap.has('A|C')) setEdge('A', 'C', side * Math.SQRT2);
+    }
+    if (/hình\s*chữ\s*nhật/i.test(lowNorm)) {
+      const ab = edgeMap.get('A|B')?.value;
+      const bc = edgeMap.get('B|C')?.value || edgeMap.get('A|D')?.value;
+      if (ab && bc && !edgeMap.has('A|C')) {
+        setEdge('A', 'C', Math.hypot(ab, bc));
+      }
+    }
+  } else if (shape === 'pyramid_tri' || shape === 'prism') {
+    const eqTriM = lowNorm.match(/tam\s*giác\s*đều\s*(?:cạnh\s*([0-9a√\\{}()\/.,]+))?/i);
+    if (eqTriM) {
+      const side = (eqTriM[1] && parseMathLengthExpr(eqTriM[1])) || 1;
+      if (!edgeMap.has('A|B')) setEdge('A', 'B', side);
+      if (!edgeMap.has('B|C')) setEdge('B', 'C', side);
+      if (!edgeMap.has('A|C')) setEdge('A', 'C', side);
+    }
+    const rightA = /vuông\s*(?:cân\s*)?tại\s*a\b/i.test(lowNorm);
+    const rightB = /vuông\s*(?:cân\s*)?tại\s*b\b/i.test(lowNorm);
+    if (rightA) {
+      const ab = edgeMap.get('A|B')?.value || 1;
+      const ac = edgeMap.get('A|C')?.value || 1;
+      if (!edgeMap.has('B|C')) setEdge('B', 'C', Math.hypot(ab, ac));
+    } else if (rightB) {
+      const ab = edgeMap.get('A|B')?.value || 1;
+      const bc = edgeMap.get('B|C')?.value || 1;
+      if (!edgeMap.has('A|C')) setEdge('A', 'C', Math.hypot(ab, bc));
+    }
+  } else if (shape === 'cube') {
+    const cubeM = lowNorm.match(/lập\s*phương\s*(?:cạnh\s*([0-9a√\\{}()\/.,]+))?/i);
+    if (cubeM) {
+      const side = (cubeM[1] && parseMathLengthExpr(cubeM[1])) || 1;
+      if (!edgeMap.has('A|B')) setEdge('A', 'B', side);
+      if (!edgeMap.has('B|C')) setEdge('B', 'C', side);
+      if (!edgeMap.has('A|A1')) setEdge('A', 'A1', side);
+    }
+  }
+
+  // Points
+  const points: any[] = [];
+  let showDiagonals = false;
+  let showCenterPoint = false;
+  const knownPoints = new Set<string>(
+    shape === 'pyramid_quad'
+      ? ['S', 'A', 'B', 'C', 'D']
+      : shape === 'pyramid_tri'
+      ? ['S', 'A', 'B', 'C']
+      : shape === 'cube'
+      ? ['A', 'B', 'C', 'D', 'A1', 'B1', 'C1', 'D1']
+      : shape === 'prism'
+      ? ['A', 'B', 'C', 'A1', 'B1', 'C1']
+      : shape === 'cone'
+      ? ['S', 'O', 'A', 'B']
+      : ['O', 'O1', 'A', 'B', 'A1', 'B1']
+  );
+
+  if (shape === 'pyramid_quad' && (apexAlignment === 'over_O' || /\bo\s*(là\s*tâm|=|\s*giao)/i.test(lowNorm))) {
+    showDiagonals = true;
+    showCenterPoint = true;
+    points.push({ name: 'O', mode: 'intersect_segments', seg1A: 'A', seg1B: 'C', seg2A: 'B', seg2B: 'D', extend: true });
+    knownPoints.add('O');
+  }
+
+  // Midpoints: "M là trung điểm (của) (cạnh/đoạn) SC"
+  const midRegex = /\b([A-Z][0-9']?)\s*(?:là|=)?\s*trung\s*điểm\s*(?:của\s*)?(?:cạnh|đoạn)?\s*([A-Z]'?|[A-Z][0-9])([A-Z]'?|[A-Z][0-9])/gi;
+  let midM: RegExpExecArray | null;
+  while ((midM = midRegex.exec(normalized)) !== null) {
+    const name = normalizeGeoTokenServer(midM[1]);
+    const p1 = normalizeGeoTokenServer(midM[2]);
+    const p2 = normalizeGeoTokenServer(midM[3]);
+    if (name && p1 && p2 && !knownPoints.has(name)) {
+      points.push({ name, mode: 'midpoint', p1, p2 });
+      knownPoints.add(name);
+    }
+  }
+
+  // Centroids: "G là trọng tâm (của) (tam giác) ABC"
+  const cenRegex = /\b([A-Z][0-9']?)\s*(?:là|=)?\s*trọng\s*tâm\s*(?:của\s*)?(?:tam\s*giác|Δ)?\s*([A-Z]'?)([A-Z]'?)([A-Z]'?)/gi;
+  let cenM: RegExpExecArray | null;
+  while ((cenM = cenRegex.exec(normalized)) !== null) {
+    const name = normalizeGeoTokenServer(cenM[1]);
+    const a = normalizeGeoTokenServer(cenM[2]);
+    const b = normalizeGeoTokenServer(cenM[3]);
+    const c = normalizeGeoTokenServer(cenM[4]);
+    if (name && a && b && c && !knownPoints.has(name)) {
+      points.push({ name, mode: 'centroid', a, b, c });
+      knownPoints.add(name);
+    }
+  }
+
+  // Lines: "nối SG và AM", "vẽ đoạn MN", "nối AC, BD"
+  const lines: any[] = [];
+  const lineSeen = new Set<string>();
+  const addLine = (p1: string, p2: string, type: 'segment' | 'perpendicular' = 'segment', style: 'solid' | 'dashed' = 'solid') => {
+    const a = normalizeGeoTokenServer(p1);
+    const b = normalizeGeoTokenServer(p2);
+    if (!a || !b || a === b) return;
+    const k = a < b ? `${a}|${b}` : `${b}|${a}`;
+    if (lineSeen.has(k)) return;
+    lineSeen.add(k);
+    lines.push({ type, p1: a, p2: b, style, color: type === 'perpendicular' ? '#dc2626' : '#2563eb' });
+  };
+
+  if (apexAlignment === 'over_O') addLine('S', 'O', 'perpendicular', 'dashed');
+  const connectClauseRegex = /(?:nối|vẽ\s*(?:đoạn|đường(?:\s*thẳng)?)|kẻ)\s+([^.;\n]+)/gi;
+  let connM: RegExpExecArray | null;
+  while ((connM = connectClauseRegex.exec(normalized)) !== null) {
+    const clause = connM[1];
+    if (/mặt\s*phẳng|mp\s*\(/i.test(clause)) continue;
+    const pairRegex = /\b([A-Z]'?)([A-Z]'?)\b/g;
+    let pm: RegExpExecArray | null;
+    while ((pm = pairRegex.exec(clause)) !== null) {
+      const a = normalizeGeoTokenServer(pm[1]);
+      const b = normalizeGeoTokenServer(pm[2]);
+      if (knownPoints.has(a) && knownPoints.has(b)) {
+        addLine(a, b, 'segment', 'solid');
+      }
+    }
+  }
+
+  // Planes: "mặt phẳng (ABM)" or "mp (SBC)"
+  const planes: any[] = [];
+  const planeRegex = /(?:mặt\s*phẳng|mp|thiết\s*diện)\s*\(([A-Z0-9',\s]{3,10})\)/gi;
+  let plM: RegExpExecArray | null;
+  const themes: Array<'amber' | 'cyan' | 'emerald'> = ['amber', 'cyan', 'emerald'];
+  while ((plM = planeRegex.exec(normalized)) !== null) {
+    const tokens = plM[1].replace(/[\s,]/g, '').match(/[A-Z]'?/g) || [];
+    const pts = tokens.map((t) => normalizeGeoTokenServer(t)).filter((t) => knownPoints.has(t));
+    if (pts.length >= 3) {
+      planes.push({ pointNames: pts, colorTheme: themes[planes.length % themes.length], opacity: 0.34 });
+    }
+  }
+
+  const shapeLabels: Record<string, string> = {
+    pyramid_quad: 'chóp tứ giác S.ABCD',
+    pyramid_tri: 'chóp tam giác / tứ diện S.ABC',
+    cube: 'lập phương / hộp ABCD.A\'B\'C\'D\'',
+    prism: 'lăng trụ tam giác ABC.A\'B\'C\'',
+    cone: 'hình nón',
+    cylinder: 'hình trụ',
+  };
+  const alignLabel =
+    apexAlignment !== 'center' ? `, ${apexAlignment === 'over_O' ? 'SO' : `S${apexAlignment.replace('over_', '')}`} ⊥ đáy` : '';
+  const summary = `Đã dựng ${shapeLabels[shape]}${alignLabel}${
+    points.length ? `, ${points.length} điểm phụ (${points.map((p) => p.name).join(', ')})` : ''
+  }${planes.length ? `, ${planes.length} mặt phẳng` : ''}.`;
+
+  return normalizeGeometry3DPlan({
+    shape,
+    quadBaseType,
+    trapezoidVariant,
+    apexAlignment,
+    edgeLengths: Array.from(edgeMap.values()),
+    points,
+    lines,
+    planes,
+    showDiagonals,
+    showCenterPoint,
+    summary,
+  });
+}
+
 app.post('/api/liki/geometry-3d', async (req, res) => {
+  let primaryEngine: 'liki' | 'gemini' | null = null;
+  let lastError: any = null;
+  const { description = '', imageBase64 = '', currentShape = '' } = req.body || {};
+  const cleanDesc = typeof description === 'string' ? description.trim().slice(0, 3000) : '';
+  const imgBlock = typeof imageBase64 === 'string' && imageBase64.trim() ? parseDataUrlImageBlock(imageBase64) : null;
+
   try {
     const authedUser = await verifyLikiCaller(req, res);
     if (!authedUser) return;
-
-    const { description = '', imageBase64 = '', currentShape = '' } = req.body || {};
-    const cleanDesc = typeof description === 'string' ? description.trim().slice(0, 3000) : '';
-    const imgBlock = typeof imageBase64 === 'string' && imageBase64.trim() ? parseDataUrlImageBlock(imageBase64) : null;
 
     if (!cleanDesc && !imgBlock) {
       return res.status(400).json({
@@ -2605,11 +3041,10 @@ app.post('/api/liki/geometry-3d', async (req, res) => {
 
     const hasLiki = resolveLikiRuntimeConfig(Boolean(imgBlock)).configured;
     const hasGemini = Boolean(getActiveGeminiClient(false));
-    const engine: 'liki' | 'gemini' | null = hasLiki ? 'liki' : hasGemini ? 'gemini' : null;
-    if (!engine) {
-      const errInfo = classifyGeminiError(new Error('MISSING_API_KEY'), true);
-      return res.status(errInfo.status).json({ success: false, code: errInfo.code, error: errInfo.message });
-    }
+    const candidateEngines: Array<'liki' | 'gemini'> = [];
+    if (hasLiki) candidateEngines.push('liki');
+    if (hasGemini) candidateEngines.push('gemini');
+    primaryEngine = candidateEngines[0] || null;
 
     const geometrySchemaJson = {
       type: 'object',
@@ -2740,26 +3175,46 @@ QUY TẮC DỰNG HÌNH QUAN TRỌNG:
 
     const userPrompt = `${cleanDesc ? `Đề bài / Yêu cầu vẽ hình 3D:\n${cleanDesc}` : 'Hãy đọc hình ảnh bài toán hình học không gian 3D đính kèm và dựng lại mô hình tương ứng.'}${currentShape ? `\n(Hình đang mở hiện tại: ${currentShape})` : ''}\n\nTrả về DUY NHẤT JSON hợp lệ khớp schema.`;
 
-    const rawGeo = await callAiTextOrJsonWithEngine({
-      engine,
-      prompt: userPrompt,
-      systemInstruction: sysPrompt,
-      images: imgBlock ? [imgBlock] : [],
-      jsonSchema: geometrySchemaJson,
-    });
-
-    const parsedPlan = safeParseObjectJsonWithLatex(rawGeo);
-    if (!parsedPlan || !parsedPlan.shape) {
-      throw new Error('AI LIKI chưa nhận diện được khối hình 3D phù hợp từ mô tả này. Hãy thử mô tả rõ tên đỉnh và hình khối hơn.');
+    for (const engine of candidateEngines) {
+      try {
+        const rawGeo = await callAiTextOrJsonWithEngine({
+          engine,
+          prompt: userPrompt,
+          systemInstruction: sysPrompt,
+          images: imgBlock ? [imgBlock] : [],
+          jsonSchema: geometrySchemaJson,
+        });
+        const parsedPlan = normalizeGeometry3DPlan(safeParseObjectJsonWithLatex(rawGeo));
+        if (parsedPlan) {
+          return res.json({
+            success: true,
+            engineUsed: engine,
+            plan: parsedPlan,
+          });
+        }
+        lastError = new Error('AI LIKI chưa nhận diện được khối hình 3D phù hợp từ mô tả này.');
+      } catch (engineErr: any) {
+        lastError = engineErr;
+        primaryEngine = engine;
+        console.warn(`[LIKI Geometry 3D] Engine ${engine} failed:`, redactSecrets(String(engineErr?.message || engineErr)));
+      }
     }
 
-    return res.json({
-      success: true,
-      engineUsed: engine,
-      plan: parsedPlan,
-    });
+    // Nếu AI API tạm gián đoạn / chưa có khóa nhưng có mô tả văn bản -> dùng bộ phân tích hình học THPT trực tiếp
+    if (cleanDesc) {
+      const localPlan = parseVietnameseGeometry3DPlan(cleanDesc);
+      if (localPlan) {
+        return res.json({
+          success: true,
+          engineUsed: 'parser',
+          plan: localPlan,
+        });
+      }
+    }
+
+    throw lastError || new Error('MISSING_API_KEY');
   } catch (error: any) {
-    const errInfo = classifyGeminiError(error, true);
+    const errInfo = classifyGeminiError(error, primaryEngine !== 'gemini');
     console.warn('[LIKI Geometry 3D] Error:', errInfo.code, redactSecrets(errInfo.detail));
     return res.status(errInfo.status).json({
       success: false,

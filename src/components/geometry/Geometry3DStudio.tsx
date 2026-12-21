@@ -1323,16 +1323,21 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({
     lpRestrictSegment,
   ]);
 
-  // Chuẩn hóa ký hiệu tên đỉnh (VD: A' -> A1, O' -> O1)
+  // Chuẩn hóa ký hiệu tên đỉnh (VD: A', A’, A_1 -> A1, O' -> O1, s -> S)
   const normalizeAiPointKey = (raw?: string): string => {
-    const t = String(raw || '').trim();
+    const t = String(raw || '')
+      .trim()
+      .replace(/[’′`]/g, "'")
+      .replace(/\s+/g, '');
     if (!t) return '';
-    if (t === "A'") return 'A1';
-    if (t === "B'") return 'B1';
-    if (t === "C'") return 'C1';
-    if (t === "D'") return 'D1';
-    if (t === "O'") return 'O1';
-    return t;
+    const up = t.toUpperCase();
+    if (up === "A'" || up === 'A_1') return 'A1';
+    if (up === "B'" || up === 'B_1') return 'B1';
+    if (up === "C'" || up === 'C_1') return 'C1';
+    if (up === "D'" || up === 'D_1') return 'D1';
+    if (up === "O'" || up === 'O_1') return 'O1';
+    if (/^[A-Z][0-9]?$/.test(up)) return up;
+    return t.replace(/^([a-z])([0-9']?)$/, (_m, l, r) => l.toUpperCase() + (r === "'" ? '1' : r));
   };
 
   // Áp dụng kịch bản dựng hình 3D từ Trợ lý AI LIKI vào Studio
@@ -1364,6 +1369,32 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({
         nextDrafts[k] = String(nextConstraints[k]);
       }
     });
+
+    // Đặt sơ bộ đỉnh S thẳng trên chân đường cao TRƯỚC khi giải ràng buộc cạnh để tránh làm méo đáy
+    const preAlignApex = (vertsObj: Record<string, Point3D>) => {
+      if (!vertsObj.S || !plan.apexAlignment || plan.apexAlignment === 'center') return null;
+      const anchorKey = plan.apexAlignment.replace('over_', '');
+      let anchorCoord: { x: number; z: number } | null = null;
+      if (anchorKey === 'O' && !vertsObj.O && vertsObj.A && vertsObj.C) {
+        anchorCoord = {
+          x: (vertsObj.A.x + vertsObj.C.x) / 2,
+          z: (vertsObj.A.z + vertsObj.C.z) / 2,
+        };
+      } else if (vertsObj[anchorKey]) {
+        anchorCoord = { x: vertsObj[anchorKey].x, z: vertsObj[anchorKey].z };
+      }
+      if (!anchorCoord) return null;
+      return { anchorKey, anchorCoord };
+    };
+
+    const preAnchor = preAlignApex(baseVerts);
+    if (preAnchor && baseVerts.S) {
+      baseVerts.S = {
+        ...baseVerts.S,
+        x: Math.round(preAnchor.anchorCoord.x * 100) / 100,
+        z: Math.round(preAnchor.anchorCoord.z * 100) / 100,
+      };
+    }
 
     let activeScale = 45;
     let activeWarning: string | null = null;
@@ -1399,32 +1430,38 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({
       });
     }
 
-    // 2. Đặt chân đường cao của đỉnh S (VD: SA ⊥ đáy -> S nằm thẳng đứng trên A)
-    if (baseVerts.S && plan.apexAlignment && plan.apexAlignment !== 'center') {
-      const anchorKey = plan.apexAlignment.replace('over_', '');
-      let anchorCoord: { x: number; z: number } | null = null;
-      if (anchorKey === 'O' && !baseVerts.O && baseVerts.A && baseVerts.C) {
-        anchorCoord = {
-          x: (baseVerts.A.x + baseVerts.C.x) / 2,
-          z: (baseVerts.A.z + baseVerts.C.z) / 2,
-        };
-      } else if (baseVerts[anchorKey]) {
-        anchorCoord = { x: baseVerts[anchorKey].x, z: baseVerts[anchorKey].z };
+    // 2. Khóa chuẩn chân đường cao của đỉnh S (VD: SA ⊥ đáy -> S nằm thẳng đứng trên A)
+    // Nếu không cho SA trực tiếp nhưng có cạnh bên SB/SC/SD -> suy ra chiều cao theo Pythagore
+    const postAnchor = preAlignApex(baseVerts);
+    if (postAnchor && baseVerts.S) {
+      const { anchorKey, anchorCoord } = postAnchor;
+      const sAnchorEdgeKey = makeEdgeKey('S', anchorKey);
+      const sAnchorVal = nextConstraints[sAnchorEdgeKey];
+      let nextY = sAnchorVal && sAnchorVal > 0 ? sAnchorVal * activeScale : 0;
+
+      if (nextY <= 0) {
+        const baseCandidates = ['A', 'B', 'C', 'D'].filter((k) => k !== anchorKey && baseVerts[k]);
+        for (const ck of baseCandidates) {
+          const slantVal = nextConstraints[makeEdgeKey('S', ck)];
+          if (slantVal && slantVal > 0) {
+            const dx = baseVerts[ck].x - anchorCoord.x;
+            const dz = baseVerts[ck].z - anchorCoord.z;
+            const horizSq = dx * dx + dz * dz;
+            const slantSq = (slantVal * activeScale) ** 2;
+            if (slantSq > horizSq) {
+              nextY = Math.sqrt(slantSq - horizSq);
+              break;
+            }
+          }
+        }
       }
 
-      if (anchorCoord) {
-        const sAnchorEdgeKey = makeEdgeKey('S', anchorKey);
-        const sAnchorVal = nextConstraints[sAnchorEdgeKey];
-        baseVerts.S = {
-          ...baseVerts.S,
-          x: Math.round(anchorCoord.x * 100) / 100,
-          z: Math.round(anchorCoord.z * 100) / 100,
-          y:
-            sAnchorVal && sAnchorVal > 0
-              ? Math.max(45, Math.round(sAnchorVal * activeScale * 100) / 100)
-              : Math.max(105, baseVerts.S.y || 140),
-        };
-      }
+      baseVerts.S = {
+        ...baseVerts.S,
+        x: Math.round(anchorCoord.x * 100) / 100,
+        z: Math.round(anchorCoord.z * 100) / 100,
+        y: nextY > 0 ? Math.max(45, Math.round(nextY * 100) / 100) : Math.max(105, baseVerts.S.y || 140),
+      };
     }
 
     // Đồng bộ tham số slider heightParam / radiusParam
@@ -1506,100 +1543,113 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({
       ensureCenterO('O');
     }
 
-    (plan.points || []).forEach((spec, idx) => {
-      const pName = normalizeAiPointKey(spec?.name);
-      if (!pName || workingMap[pName]) return;
+    // Duyệt nhiều lượt để giải quyết điểm phụ thuộc không đúng thứ tự (VD: N phụ thuộc M nhưng đứng trước M)
+    const pendingPoints = [...(plan.points || [])];
+    for (let pass = 0; pass < 4 && pendingPoints.length > 0; pass++) {
+      let madeProgress = false;
+      for (let i = pendingPoints.length - 1; i >= 0; i--) {
+        const spec = pendingPoints[i];
+        const pName = normalizeAiPointKey(spec?.name);
+        if (!pName || workingMap[pName]) {
+          pendingPoints.splice(i, 1);
+          continue;
+        }
 
-      let coord: { x: number; y: number; z: number } | null = null;
-      let labelDesc = pName;
+        let coord: { x: number; y: number; z: number } | null = null;
+        let labelDesc = pName;
 
-      if (spec.mode === 'midpoint' || spec.mode === 'ratio') {
-        const k1 = normalizeAiPointKey(spec.p1);
-        const k2 = normalizeAiPointKey(spec.p2);
-        ensureCenterO(k1);
-        ensureCenterO(k2);
-        const pt1 = workingMap[k1];
-        const pt2 = workingMap[k2];
-        if (pt1 && pt2) {
-          const ratioVal = spec.mode === 'midpoint' ? 0.5 : typeof spec.k === 'number' && Number.isFinite(spec.k) ? spec.k : 0.5;
-          coord = {
-            x: roundCoord1(pt1.x + ratioVal * (pt2.x - pt1.x)),
-            y: roundCoord1(pt1.y + ratioVal * (pt2.y - pt1.y)),
-            z: roundCoord1(pt1.z + ratioVal * (pt2.z - pt1.z)),
+        if (spec.mode === 'midpoint' || spec.mode === 'ratio') {
+          const k1 = normalizeAiPointKey(spec.p1);
+          const k2 = normalizeAiPointKey(spec.p2);
+          ensureCenterO(k1);
+          ensureCenterO(k2);
+          const pt1 = workingMap[k1];
+          const pt2 = workingMap[k2];
+          if (pt1 && pt2) {
+            const ratioVal =
+              spec.mode === 'midpoint' ? 0.5 : typeof spec.k === 'number' && Number.isFinite(spec.k) ? spec.k : 0.5;
+            coord = {
+              x: roundCoord1(pt1.x + ratioVal * (pt2.x - pt1.x)),
+              y: roundCoord1(pt1.y + ratioVal * (pt2.y - pt1.y)),
+              z: roundCoord1(pt1.z + ratioVal * (pt2.z - pt1.z)),
+            };
+            labelDesc = spec.mode === 'midpoint' ? `${pName} (TĐ ${k1}${k2})` : `${pName} (${k1}${k2})`;
+          }
+        } else if (spec.mode === 'centroid') {
+          const ka = normalizeAiPointKey(spec.a);
+          const kb = normalizeAiPointKey(spec.b);
+          const kc = normalizeAiPointKey(spec.c);
+          ensureCenterO(ka);
+          ensureCenterO(kb);
+          ensureCenterO(kc);
+          const pa = workingMap[ka];
+          const pb = workingMap[kb];
+          const pc = workingMap[kc];
+          if (pa && pb && pc) {
+            coord = {
+              x: roundCoord1((pa.x + pb.x + pc.x) / 3),
+              y: roundCoord1((pa.y + pb.y + pc.y) / 3),
+              z: roundCoord1((pa.z + pb.z + pc.z) / 3),
+            };
+            labelDesc = `${pName} (Trọng tâm ${ka}${kb}${kc})`;
+          }
+        } else if (spec.mode === 'intersect_segments') {
+          const s1a = normalizeAiPointKey(spec.seg1A);
+          const s1b = normalizeAiPointKey(spec.seg1B);
+          const s2a = normalizeAiPointKey(spec.seg2A);
+          const s2b = normalizeAiPointKey(spec.seg2B);
+          [s1a, s1b, s2a, s2b].forEach(ensureCenterO);
+          const res = computeSegmentIntersection3D(
+            workingMap[s1a],
+            workingMap[s1b],
+            workingMap[s2a],
+            workingMap[s2b],
+            spec.extend !== false
+          );
+          if (res.ok && res.point) {
+            coord = res.point;
+            labelDesc = `${pName} (${s1a}${s1b} ∩ ${s2a}${s2b})`;
+          }
+        } else if (spec.mode === 'intersect_line_plane') {
+          const la = normalizeAiPointKey(spec.lineA);
+          const lb = normalizeAiPointKey(spec.lineB);
+          const p1 = normalizeAiPointKey(spec.plane1);
+          const p2 = normalizeAiPointKey(spec.plane2);
+          const p3 = normalizeAiPointKey(spec.plane3);
+          [la, lb, p1, p2, p3].forEach(ensureCenterO);
+          const res = computeLinePlaneIntersection3D(
+            workingMap[la],
+            workingMap[lb],
+            workingMap[p1],
+            workingMap[p2],
+            workingMap[p3],
+            Boolean(spec.restrictToSegment)
+          );
+          if (res.ok && res.point) {
+            coord = res.point;
+            labelDesc = `${pName} (${la}${lb} ∩ (${p1}${p2}${p3}))`;
+          }
+        }
+
+        if (coord) {
+          const newPt: Point3D = {
+            name: pName,
+            x: coord.x,
+            y: coord.y,
+            z: coord.z,
+            label: labelDesc,
+            color: palette[ptCounter % palette.length],
+            isCustom: true,
           };
-          labelDesc = spec.mode === 'midpoint' ? `${pName} (TĐ ${k1}${k2})` : `${pName} (${k1}${k2})`;
-        }
-      } else if (spec.mode === 'centroid') {
-        const ka = normalizeAiPointKey(spec.a);
-        const kb = normalizeAiPointKey(spec.b);
-        const kc = normalizeAiPointKey(spec.c);
-        ensureCenterO(ka);
-        ensureCenterO(kb);
-        ensureCenterO(kc);
-        const pa = workingMap[ka];
-        const pb = workingMap[kb];
-        const pc = workingMap[kc];
-        if (pa && pb && pc) {
-          coord = {
-            x: roundCoord1((pa.x + pb.x + pc.x) / 3),
-            y: roundCoord1((pa.y + pb.y + pc.y) / 3),
-            z: roundCoord1((pa.z + pb.z + pc.z) / 3),
-          };
-          labelDesc = `${pName} (Trọng tâm ${ka}${kb}${kc})`;
-        }
-      } else if (spec.mode === 'intersect_segments') {
-        const s1a = normalizeAiPointKey(spec.seg1A);
-        const s1b = normalizeAiPointKey(spec.seg1B);
-        const s2a = normalizeAiPointKey(spec.seg2A);
-        const s2b = normalizeAiPointKey(spec.seg2B);
-        [s1a, s1b, s2a, s2b].forEach(ensureCenterO);
-        const res = computeSegmentIntersection3D(
-          workingMap[s1a],
-          workingMap[s1b],
-          workingMap[s2a],
-          workingMap[s2b],
-          spec.extend !== false
-        );
-        if (res.ok && res.point) {
-          coord = res.point;
-          labelDesc = `${pName} (${s1a}${s1b} ∩ ${s2a}${s2b})`;
-        }
-      } else if (spec.mode === 'intersect_line_plane') {
-        const la = normalizeAiPointKey(spec.lineA);
-        const lb = normalizeAiPointKey(spec.lineB);
-        const p1 = normalizeAiPointKey(spec.plane1);
-        const p2 = normalizeAiPointKey(spec.plane2);
-        const p3 = normalizeAiPointKey(spec.plane3);
-        [la, lb, p1, p2, p3].forEach(ensureCenterO);
-        const res = computeLinePlaneIntersection3D(
-          workingMap[la],
-          workingMap[lb],
-          workingMap[p1],
-          workingMap[p2],
-          workingMap[p3],
-          Boolean(spec.restrictToSegment)
-        );
-        if (res.ok && res.point) {
-          coord = res.point;
-          labelDesc = `${pName} (${la}${lb} ∩ (${p1}${p2}${p3}))`;
+          ptCounter++;
+          workingMap[pName] = newPt;
+          nextPoints.push(newPt);
+          pendingPoints.splice(i, 1);
+          madeProgress = true;
         }
       }
-
-      if (coord) {
-        const newPt: Point3D = {
-          name: pName,
-          x: coord.x,
-          y: coord.y,
-          z: coord.z,
-          label: labelDesc,
-          color: palette[ptCounter % palette.length],
-          isCustom: true,
-        };
-        ptCounter++;
-        workingMap[pName] = newPt;
-        nextPoints.push(newPt);
-      }
-    });
+      if (!madeProgress) break;
+    }
 
     (plan.lines || []).forEach((ln, idx) => {
       const p1Key = normalizeAiPointKey(ln?.p1);
@@ -1658,7 +1708,7 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({
         })
         .filter((k, i, arr) => Boolean(workingMap[k]) && arr.indexOf(k) === i);
       if (validNames.length < 3) return;
-      const safeThemes: Array<Plane3D['colorTheme']> = ['amber', 'cyan', 'emerald', 'violet'];
+      const safeThemes: Array<Plane3D['colorTheme']> = ['amber', 'cyan', 'emerald'];
       const chosenTheme = safeThemes.includes(pl.colorTheme as any)
         ? (pl.colorTheme as Plane3D['colorTheme'])
         : safeThemes[idx % safeThemes.length];
@@ -1688,8 +1738,34 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({
   const handleAiGeoImageUpload = (file: File) => {
     const reader = new FileReader();
     reader.onload = () => {
-      setAiGeoImageUrl(String(reader.result || ''));
-      setAiGeoError(null);
+      const rawUrl = String(reader.result || '');
+      if (!rawUrl.startsWith('data:image/')) {
+        setAiGeoError('Vui lòng chọn đúng định dạng tệp ảnh (PNG, JPG, WebP).');
+        return;
+      }
+      const img = new Image();
+      img.onload = () => {
+        const maxSide = 1400;
+        const scale = Math.max(img.width, img.height) > maxSide ? maxSide / Math.max(img.width, img.height) : 1;
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          setAiGeoImageUrl(canvas.toDataURL('image/jpeg', 0.85));
+        } else {
+          setAiGeoImageUrl(rawUrl);
+        }
+        setAiGeoError(null);
+      };
+      img.onerror = () => {
+        setAiGeoImageUrl(rawUrl);
+        setAiGeoError(null);
+      };
+      img.src = rawUrl;
     };
     reader.readAsDataURL(file);
   };
