@@ -3186,8 +3186,12 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-100 flex flex-col font-sans text-slate-900">
-      {/* Top Bar (ẨN HOÀN TOÀN KHI VÀO LÀM BÀI ĐỂ CHỈ HIỂN THỊ NỘI DUNG ĐỀ THI) */}
+    <div
+      className={`min-h-screen bg-slate-100 flex font-sans text-slate-900 ${
+        isExamMode ? 'flex-col' : 'flex-col lg:flex-row'
+      }`}
+    >
+      {/* Navigation (Desktop: Left Sidebar; Mobile/Tablet: Top Bar + Left Drawer; Hidden in Exam Mode) */}
       {!isExamMode && (
         <Navbar
           currentTab={currentTab}
@@ -3216,42 +3220,45 @@ export default function App() {
         />
       )}
 
-      {/* Main Content Area (Hoàn toàn tự nhiên, co giãn responsive mượt mà trên mọi thiết bị: PC, iPad, Điện thoại) */}
-      <main
-        className={`flex-1 flex justify-center ${
-          isExamMode
-            ? 'w-full p-0'
-            : currentTab === 'notes'
-            ? 'py-2 sm:py-3 px-2 sm:px-4'
-            : 'py-3 sm:py-8 px-2 sm:px-4 pb-6 sm:pb-8'
-        }`}
-      >
-        <div className="w-full">
-          <TabErrorBoundary resetKey={currentTab}>
-            <Suspense
-              fallback={
-                <div className="max-w-5xl mx-auto px-4 py-12 flex justify-center">
-                  <div className="bg-white border border-slate-200 rounded-2xl px-6 py-4 text-sm font-semibold text-slate-600 shadow-xs">
-                    Đang tải phân hệ học tập...
+      {/* Content Column (Right side of sidebar on desktop, full-width below top bar on mobile) */}
+      <div className="flex-1 flex flex-col min-w-0 min-h-screen">
+        {/* Main Content Area (Hoàn toàn tự nhiên, co giãn responsive mượt mà trên mọi thiết bị: PC, iPad, Điện thoại) */}
+        <main
+          className={`flex-1 flex justify-center ${
+            isExamMode
+              ? 'w-full p-0'
+              : currentTab === 'notes'
+              ? 'py-2 sm:py-3 px-2 sm:px-4'
+              : 'py-3 sm:py-8 px-2 sm:px-4 pb-6 sm:pb-8'
+          }`}
+        >
+          <div className="w-full">
+            <TabErrorBoundary resetKey={currentTab}>
+              <Suspense
+                fallback={
+                  <div className="max-w-5xl mx-auto px-4 py-12 flex justify-center">
+                    <div className="bg-white border border-slate-200 rounded-2xl px-6 py-4 text-sm font-semibold text-slate-600 shadow-xs">
+                      Đang tải phân hệ học tập...
+                    </div>
                   </div>
-                </div>
-              }
-            >
-              {renderCurrentView()}
-            </Suspense>
-          </TabErrorBoundary>
-        </div>
-      </main>
-
-      {/* Footer */}
-      {currentTab !== 'exam' && (
-        <footer className="bg-white border-t border-slate-200 py-5 px-4 text-center text-xs text-slate-500">
-          <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-4">
-            <p>© 2026 Toán Học LIKI</p>
-            <span className="text-slate-400">Học, Thi &amp; Thí Nghiệm Toán · Lý · Hóa THPT</span>
+                }
+              >
+                {renderCurrentView()}
+              </Suspense>
+            </TabErrorBoundary>
           </div>
-        </footer>
-      )}
+        </main>
+
+        {/* Footer */}
+        {currentTab !== 'exam' && (
+          <footer className="bg-white border-t border-slate-200 py-5 px-4 text-center text-xs text-slate-500">
+            <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-4">
+              <p>© 2026 Toán Học LIKI</p>
+              <span className="text-slate-400">Học, Thi &amp; Thí Nghiệm Toán · Lý · Hóa THPT</span>
+            </div>
+          </footer>
+        )}
+      </div>
 
       {/* Floating Push Notification Toast Stack (Top-anchored, mobile-safe) */}
       {floatingToasts.length > 0 && (
