@@ -1633,26 +1633,15 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
                   Câu {safeActiveQuestionIndex + 1} / {orderedQuestions.length}
                 </span>
 
-                {isLastQuestion && !isSubmitted && isExamTimeActive && !isMaxAttemptsReached ? (
-                  <button
-                    type="button"
-                    onClick={() => setShowSubmitModal(true)}
-                    className="px-5 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-xs flex items-center gap-1.5 transition-colors cursor-pointer"
-                  >
-                    <Send size={14} />
-                    <span>Nộp Bài Thi</span>
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={isLastQuestion}
-                    onClick={() => setActiveQuestionIndex((prev) => Math.min(orderedQuestions.length - 1, prev + 1))}
-                    className="px-4 py-2.5 rounded-2xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 disabled:cursor-not-allowed text-white font-bold text-xs shadow-xs flex items-center gap-1.5 transition-colors cursor-pointer"
-                  >
-                    <span>Câu tiếp theo</span>
-                    <ChevronRight size={16} />
-                  </button>
-                )}
+                <button
+                  type="button"
+                  disabled={isLastQuestion}
+                  onClick={() => setActiveQuestionIndex((prev) => Math.min(orderedQuestions.length - 1, prev + 1))}
+                  className="px-4 py-2.5 rounded-2xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 disabled:cursor-not-allowed text-white font-bold text-xs shadow-xs flex items-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <span>Câu tiếp theo</span>
+                  <ChevronRight size={16} />
+                </button>
               </div>
             </div>
           );
@@ -1781,7 +1770,7 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
       })()}
 
       {/* Bottom Submission Action Bar */}
-      {!isSubmitted && isExamTimeActive && !isMaxAttemptsReached && (
+      {!isOneByOneMode && !isSubmitted && isExamTimeActive && !isMaxAttemptsReached && (
         <div className="p-6 rounded-3xl bg-white border border-slate-200 shadow-xs flex flex-col sm:flex-row items-center justify-between gap-4">
           <div>
             <h4 className="font-bold text-slate-900 text-sm">Bạn đã làm xong bài kiểm tra?</h4>
@@ -2010,7 +1999,7 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
           </div>
 
           {/* Nút thao tác nhanh */}
-          {!isSubmitted && isExamTimeActive && !isMaxAttemptsReached && (
+          {!isSubmitted && isExamTimeActive && !isMaxAttemptsReached && (unansweredQuestionCount > 0 || !isOneByOneMode) && (
             <div className="pt-2 border-t border-slate-100 space-y-2">
               {unansweredQuestionCount > 0 && (
                 <button
@@ -2024,14 +2013,16 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
                   Tới câu chưa làm tiếp theo
                 </button>
               )}
-              <button
-                type="button"
-                onClick={() => setShowSubmitModal(true)}
-                className="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs shadow-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-              >
-                <Send size={14} />
-                <span>Nộp Bài Thi ({answeredQuestionCount}/{totalQuestionCount})</span>
-              </button>
+              {!isOneByOneMode && (
+                <button
+                  type="button"
+                  onClick={() => setShowSubmitModal(true)}
+                  className="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs shadow-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <Send size={14} />
+                  <span>Nộp Bài Thi ({answeredQuestionCount}/{totalQuestionCount})</span>
+                </button>
+              )}
             </div>
           )}
         </div>
