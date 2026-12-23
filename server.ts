@@ -467,7 +467,18 @@ function extractBalancedBraces(text: string, startIndex: number, maxGroups: numb
   return groups;
 }
 
-function legacyParseExamFromLatexOrText(rawInput: string, grade: number = 12, durationMinutes: number = 90, examTitle?: string) {
+function normalizeServerExamGrade(grade: unknown): 10 | 11 | 12 | 'tong_hop' {
+  const raw = String(grade ?? '').trim().toLowerCase();
+  if (raw === 'tong_hop' || raw === 'tonghop' || raw === 'combined' || raw === '0' || raw === 'tổng hợp') {
+    return 'tong_hop';
+  }
+  const num = Number(grade);
+  if (num === 10) return 10;
+  if (num === 11) return 11;
+  return 12;
+}
+
+function legacyParseExamFromLatexOrText(rawInput: string, grade: number | string = 12, durationMinutes: number = 90, examTitle?: string) {
   const text = (rawInput || '').trim();
   const title = examTitle || (text ? 'Đề Thi Toán THPT (Trích Xuất LaTeX / PDF)' : 'Đề Thi Thử Tốt Nghiệp THPT 2025 Chuẩn BGD');
 
@@ -840,7 +851,7 @@ function legacyParseExamFromLatexOrText(rawInput: string, grade: number = 12, du
   return {
     metadata: {
       title,
-      grade: Number(grade) || 12,
+      grade: normalizeServerExamGrade(grade),
       year: 2025,
       durationMinutes: Number(durationMinutes) || 90,
       totalPoints: Number(totalPoints.toFixed(2)),
@@ -1700,7 +1711,7 @@ Trả về DUY NHẤT chuỗi JSON hợp lệ, không có văn bản giải thí
       parsedExam.metadata = {
         ...parsedExam.metadata,
         title: examTitle || parsedExam.metadata?.title || 'Đề Thi Toán THPT (Quét AI)',
-        grade: Number(grade) || 12,
+        grade: normalizeServerExamGrade(grade),
         year: 2025,
         durationMinutes: Number(durationMinutes) || 90,
         totalPoints: Number(total.toFixed(2)),

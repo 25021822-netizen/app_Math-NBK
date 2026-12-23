@@ -101,6 +101,7 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
     initialTitle || (documentData ? `Đề Thi: ${documentData.fileName.replace(/\.[^/.]+$/, '').replace(/[-_]/g, ' ')}` : 'Đề Thi Cắt Câu Hỏi Chuẩn BGD 2025')
   );
   const [examGrade, setExamGrade] = useState<ExamGrade>(initialGrade);
+  const [hasCustomGrade, setHasCustomGrade] = useState<boolean>(false);
   const [examDuration, setExamDuration] = useState<number>(initialDuration);
   const [enableScreenMonitoring, setEnableScreenMonitoring] = useState<boolean>(true);
   const [maxInfractions, setMaxInfractions] = useState<number>(3);
@@ -1171,7 +1172,7 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
         setQuestions(croppedQuestions);
         if (detectedMeta.title && !initialTitle) setExamTitle(detectedMeta.title);
         if (detectedMeta.durationMinutes) setExamDuration(detectedMeta.durationMinutes);
-        if (detectedMeta.grade) setExamGrade(detectedMeta.grade);
+        if (!hasCustomGrade && detectedMeta.grade) setExamGrade(detectedMeta.grade);
         setActiveQuestionId(croppedQuestions[0].id);
 
         const p1 = croppedQuestions.filter((q) => q.part === 'part_1_mcq').length;
@@ -1253,7 +1254,7 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
         setQuestions(parsed.questions);
         if (parsed.metadata?.title) setExamTitle(parsed.metadata.title);
         if (parsed.metadata?.durationMinutes) setExamDuration(parsed.metadata.durationMinutes);
-        if (parsed.metadata?.grade) setExamGrade(parsed.metadata.grade);
+        if (!hasCustomGrade && parsed.metadata?.grade) setExamGrade(parsed.metadata.grade);
         setActiveQuestionId(parsed.questions[0].id);
         setStatusMessage(`Đã tự động bóc tách thành công ${parsed.questions.length} câu hỏi vào đề thi!`);
       } else if (serverErrMsg) {
@@ -1782,7 +1783,10 @@ export const QuestionCropStudioView: React.FC<QuestionCropStudioViewProps> = ({
             <label className="font-bold text-slate-700">Kho Đề / Khối *</label>
             <select
               value={examGrade}
-              onChange={(e) => setExamGrade(parseExamGradeInput(e.target.value))}
+              onChange={(e) => {
+                setExamGrade(parseExamGradeInput(e.target.value));
+                setHasCustomGrade(true);
+              }}
               className="w-full h-9 px-3 rounded-xl border border-slate-300 font-bold focus:border-indigo-600 focus:outline-none bg-white cursor-pointer"
             >
               <option value={10}>Lớp 10</option>

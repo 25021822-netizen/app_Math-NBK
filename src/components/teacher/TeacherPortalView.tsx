@@ -316,6 +316,7 @@ export const TeacherPortalView: React.FC<TeacherPortalViewProps> = ({
   const [aiExamTitle, setAiExamTitle] = useState<string>('');
   const [hasCustomAiTitle, setHasCustomAiTitle] = useState<boolean>(false);
   const [aiGrade, setAiGrade] = useState<ExamGrade>(12);
+  const [hasCustomAiGrade, setHasCustomAiGrade] = useState<boolean>(false);
   const [aiDuration, setAiDuration] = useState<number>(90);
   const [isAiScanning, setIsAiScanning] = useState<boolean>(false);
   const [aiScanError, setAiScanError] = useState<string | null>(null);
@@ -545,8 +546,9 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
         const cleanTitle = file.name.replace(/\.(tex|txt|latex|ltx)$/i, '').replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim();
         const autoTitle = meta.detectedTitle || cleanTitle || 'Đề Thi LaTeX';
         const resolvedTitle = hasCustomAiTitle && aiExamTitle.trim() ? aiExamTitle.trim() : autoTitle;
-        const resolvedGrade: ExamGrade =
-          aiGrade === 'tong_hop'
+        const resolvedGrade: ExamGrade = hasCustomAiGrade
+          ? normalizeExamGrade(aiGrade)
+          : aiGrade === 'tong_hop'
             ? 'tong_hop'
             : meta.detectedGrade || normalizeExamGrade(aiGrade);
         const resolvedDuration = Math.max(1, Number(meta.detectedDuration || aiDuration) || 90);
@@ -560,7 +562,9 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
           setAiExamTitle(resolvedTitle);
         }
         setEditingAiQuestionIds({});
-        if (meta.detectedGrade && aiGrade !== 'tong_hop') setAiGrade(meta.detectedGrade);
+        if (!hasCustomAiGrade && meta.detectedGrade && aiGrade !== 'tong_hop') {
+          setAiGrade(meta.detectedGrade);
+        }
         if (meta.detectedDuration) setAiDuration(meta.detectedDuration);
 
         try {
@@ -860,10 +864,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
         id: q.id || `q_ai_${Date.now()}_${idx}`,
         questionNumber: idx + 1,
       }));
-      const effectiveExamGrade: ExamGrade =
-        aiGrade === 'tong_hop'
-          ? 'tong_hop'
-          : normalizeExamGrade(parsed.metadata?.grade || aiGrade);
+      const effectiveExamGrade: ExamGrade = normalizeExamGrade(aiGrade);
       const resolvedScannedTitle = aiExamTitle.trim() || parsed.metadata?.title || 'Đề Thi LaTeX';
 
       const createdExam: Exam = {
@@ -952,7 +953,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
           prompt,
         };
       });
-      const targetGrade = normalizeExamGrade(aiGrade || aiParsedExam.grade);
+      const targetGrade = normalizeExamGrade(aiGrade);
       const safeDuration = Math.max(1, Number(aiDuration || aiParsedExam.durationMinutes) || 90);
       const calculatedTotalPoints = Number(
         normalizedQuestions.reduce((sum, q) => sum + (Number(q.points) || 0), 0).toFixed(2)
@@ -3155,6 +3156,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                   onChange={(e) => {
                     const nextGrade = parseExamGradeInput(e.target.value);
                     setAiGrade(nextGrade);
+                    setHasCustomAiGrade(true);
                     setAiParsedExam((prev) => (prev ? { ...prev, grade: nextGrade } : prev));
                   }}
                   className="w-full h-10 px-3 rounded-xl border border-slate-300 font-bold focus:border-blue-600 focus:outline-none bg-white cursor-pointer"
@@ -3320,8 +3322,24 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                     <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase bg-emerald-600 text-white shadow-xs">
                       {aiScanSource || 'Đã Bóc Tách Thành Công'}
                     </span>
+                    <select
+                      value={aiGrade}
+                      onChange={(e) => {
+                        const nextGrade = parseExamGradeInput(e.target.value);
+                        setAiGrade(nextGrade);
+                        setHasCustomAiGrade(true);
+                        setAiParsedExam((prev) => (prev ? { ...prev, grade: nextGrade } : prev));
+                      }}
+                      title="Chọn Kho Đề / Khối Lớp lưu đề thi"
+                      className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-white text-emerald-800 border border-emerald-300 focus:border-emerald-600 focus:outline-none cursor-pointer"
+                    >
+                      <option value={10}>Lớp 10</option>
+                      <option value={11}>Lớp 11</option>
+                      <option value={12}>Lớp 12</option>
+                      <option value="tong_hop">Kho đề tổng hợp</option>
+                    </select>
                     <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-white text-emerald-800 border border-emerald-200">
-                      {formatExamGradeLabel(aiParsedExam.grade, 'full')} · {aiParsedExam.durationMinutes} phút
+                      {aiParsedExam.durationMinutes} phút
                     </span>
                   </div>
                   <div className="flex items-center gap-2 max-w-xl">
@@ -4713,6 +4731,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                               }
                               setManualGrade(section.grade);
                               setAiGrade(section.grade);
+                              setHasCustomAiGrade(true);
                               setCreationMode('manual');
                             }}
                             className="px-3 py-1.5 rounded-lg bg-white hover:bg-blue-50 hover:text-blue-700 hover:border-blue-300 text-slate-700 border border-slate-200 font-semibold text-xs flex items-center gap-1 shadow-2xs transition-colors whitespace-nowrap shrink-0 cursor-pointer"
@@ -4738,6 +4757,7 @@ Câu 5. Quãng đường vật thể đi được trong khoảng thời gian t�
                                 onClick={() => {
                                   setManualGrade(section.grade);
                                   setAiGrade(section.grade);
+                                  setHasCustomAiGrade(true);
                                   setCreationMode('manual');
                                 }}
                                 className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 font-semibold text-xs transition-colors cursor-pointer"
