@@ -23,6 +23,7 @@ import {
   getGoogleDriveAccessToken,
   getGoogleDriveAccountInfo,
   initGoogleDriveAuth,
+  isDriveAuthExpiredError,
   shareDriveFileAnyoneReader,
   signInWithGoogleDrive,
   signOutGoogleDrive,
@@ -31,9 +32,33 @@ import {
 } from '../../services/googleDriveService';
 import {
   isFirebaseStorageConfigured,
+  probeFirebaseStorageAvailability,
   uploadLessonPdfToFirebaseStorage,
 } from '../../services/cloudStorageService';
 import { dbUploadPdfBlob } from '../../services/dbSyncService';
+
+function formatPublishError(err: unknown): string {
+  const rawMsg = err instanceof Error ? err.message : String(err || 'Có lỗi xảy ra khi lưu bài học.');
+  try {
+    const parsed = JSON.parse(rawMsg);
+    if (parsed && (parsed.error || parsed.operationType)) {
+      const detail = String(parsed.error || '').trim();
+      if (detail.includes('permission-denied') || detail.includes('Missing or insufficient permissions')) {
+        return 'Không có quyền ghi dữ liệu bài học lên Firestore. Vui lòng kiểm tra cấu hình quyền truy cập.';
+      }
+      if (detail.includes('RESOURCE_EXHAUSTED') || detail.toLowerCase().includes('quota')) {
+        return 'Hệ thống đã vượt hạn ngạch Firestore tạm thời. Vui lòng thử lại sau.';
+      }
+      if (detail.toLowerCase().includes('offline')) {
+        return 'Không thể kết nối Firestore (thiết bị đang mất mạng). Vui lòng kiểm tra Internet.';
+      }
+      return `Lỗi lưu bài học (${parsed.operationType || 'write'} ${parsed.path || ''}): ${detail}`;
+    }
+  } catch {
+    // Plain error message
+  }
+  return rawMsg;
+}
 
 interface SaveNotesAsLessonModalProps {
   isOpen: boolean;
@@ -47,7 +72,7 @@ interface SaveNotesAsLessonModalProps {
   lessons: ClassroomLesson[];
   onSaveLesson: (lesson: ClassroomLesson) => Promise<void> | void;
   onOpenSavedLesson?: (classId: string, lessonId: string) => void;
-  generatePdfBlob: () => Promise<{ blob: Blob; fileName: string; fileSize: string }>;
+  generatePdfBlob: (options?: { maxSizeBytes?: number }) => Promise<{ blob: Blob; fileName: string; fileSize: string }>;
 }
 
 type StorageDestination = 'firebase_storage' | 'drive' | 'server';
@@ -96,6 +121,7 @@ export const SaveNotesAsLessonModal: React.FC<SaveNotesAsLessonModalProps> = ({
   const [examSearch, setExamSearch] = useState<string>('');
 
   const [storageDestination, setStorageDestination] = useState<StorageDestination>('server');
+  const [cloudStorageHint, setCloudStorageHint] = useState<string | null>(null);
   const [shareWithStudents, setShareWithStudents] = useState<boolean>(true);
   const [driveToken, setDriveToken] = useState<string | null>(() => getGoogleDriveAccessToken());
   const [driveAccount, setDriveAccount] = useState<GoogleDriveAccountInfo | null>(() =>
@@ -134,6 +160,21 @@ export const SaveNotesAsLessonModal: React.FC<SaveNotesAsLessonModalProps> = ({
     );
     return () => unsub();
   }, []);
+
+  useEffect(() => {
+    if (!isOpen || !storageAvailable) {
+      setCloudStorageHint(null);
+      return;
+    }
+    let cancelled = false;
+    void probeFirebaseStorageAvailability().then((probe) => {
+      if (cancelled) return;
+      setCloudStorageHint(probe.available ? null : probe.reason || 'Firebase Storage chưa được kích hoạt.');
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, storageAvailable]);
 
   const getChaptersForClass = (clsId: string): Array<{ name: string; count: number }> => {
     const cls = managedClassrooms.find((c) => c.id === clsId);
@@ -314,14 +355,22 @@ export const SaveNotesAsLessonModal: React.FC<SaveNotesAsLessonModalProps> = ({
       setErrorMsg('Vui lòng nhập tiêu đề bài học.');
       return;
     }
-    if (activeDestination === 'drive' && !driveToken) {
-      setErrorMsg('Vui lòng nhấn nút "Sign in with Google" để kết nối Google Drive trước khi tải lên.');
-      return;
+    if (activeDestination === 'drive') {
+      const liveToken = getGoogleDriveAccessToken();
+      if (!liveToken) {
+        setDriveToken(null);
+        setDriveAccount(null);
+        setErrorMsg('Phiên kết nối Google Drive chưa sẵn sàng hoặc đã hết hạn. Vui lòng nhấn "Sign in with Google".');
+        return;
+      }
     }
 
     try {
       setStage('rendering_pdf');
-      const { blob, fileName, fileSize } = await generatePdfBlob();
+      const serverPdfBudget = activeDestination === 'drive' ? undefined : 3.8 * 1024 * 1024;
+      const { blob, fileName, fileSize } = await generatePdfBlob(
+        serverPdfBudget ? { maxSizeBytes: serverPdfBudget } : undefined
+      );
       const targetFileName = safeBaseFileName || fileName;
 
       let uploadedUrl = '';
@@ -340,28 +389,47 @@ export const SaveNotesAsLessonModal: React.FC<SaveNotesAsLessonModalProps> = ({
           uploadedUrl = cloudRes.downloadUrl;
         } catch (cloudErr: any) {
           console.warn('[SaveNotesAsLessonModal] Firebase Storage không khả dụng, tự động chuyển sang Máy chủ web:', cloudErr);
+          const cloudReason = cloudErr?.message || 'Firebase Storage chưa sẵn sàng.';
+          setCloudStorageHint(cloudReason);
           setStage('uploading_server');
           const serverUpload = await dbUploadPdfBlob(targetFileName, blob);
           if (!serverUpload.success || !serverUpload.fileUrl) {
+            const serverReason = serverUpload.error || 'Máy chủ không thể lưu tệp PDF.';
             throw new Error(
-              cloudErr?.message ||
-                serverUpload.error ||
-                'Không thể tải tệp PDF lên kho lưu trữ. Vui lòng thử lại.'
+              `Kho đám mây lỗi (${cloudReason}) và lưu dự phòng Máy chủ web cũng thất bại (${serverReason})`
             );
           }
           uploadedUrl = serverUpload.fileUrl;
           resolvedDestination = 'server';
           warningNote =
-            'Firebase Storage chưa được kích hoạt nên hệ thống đã tự động lưu tệp PDF lên Máy chủ web.';
+            'Firebase Storage chưa được kích hoạt hoặc đang chặn quyền tải lên, nên hệ thống đã tự động lưu tệp PDF lên Máy chủ web.';
         }
       } else if (activeDestination === 'drive') {
-        const token = getGoogleDriveAccessToken() || driveToken;
+        const token = getGoogleDriveAccessToken();
         if (!token) {
-          throw new Error('Phiên kết nối Google Drive chưa sẵn sàng. Vui lòng đăng nhập lại.');
+          setDriveToken(null);
+          setDriveAccount(null);
+          throw new Error('Phiên kết nối Google Drive đã hết hạn. Vui lòng đăng nhập lại Google Drive.');
         }
 
         setStage('uploading_drive');
-        const folderId = await findOrCreateDriveFolder(token, DEFAULT_DRIVE_FOLDER_NAME);
+        let folderId: string | null = null;
+        try {
+          folderId = await findOrCreateDriveFolder(token, DEFAULT_DRIVE_FOLDER_NAME);
+        } catch (folderErr: any) {
+          if (isDriveAuthExpiredError(folderErr)) {
+            setDriveToken(null);
+            setDriveAccount(null);
+            throw folderErr;
+          }
+          const msg = String(folderErr?.message || '');
+          if (msg.includes('Google Drive API chưa được bật') || msg.includes('chưa cấp đủ quyền')) {
+            throw folderErr;
+          }
+          console.warn('[SaveNotesAsLessonModal] Không thể tạo/tìm thư mục Drive, tải thẳng vào Drive gốc:', folderErr);
+          warningNote = 'Không tạo được thư mục riêng trên Drive nên hệ thống đã lưu tệp vào thư mục gốc Google Drive.';
+        }
+
         const uploaded = await uploadPdfToGoogleDrive(token, {
           fileName: targetFileName,
           pdfBlob: blob,
@@ -375,8 +443,9 @@ export const SaveNotesAsLessonModal: React.FC<SaveNotesAsLessonModalProps> = ({
             await shareDriveFileAnyoneReader(token, uploaded.id);
           } catch (shareErr: any) {
             console.warn('[SaveNotesAsLessonModal] Không thể bật quyền chia sẻ công khai trên Drive:', shareErr);
-            warningNote =
-              'Tệp đã lưu vào Google Drive nhưng tài khoản của bạn hạn chế chia sẻ công khai — hãy cấp quyền xem trong Drive nếu học sinh không mở được.';
+            warningNote = warningNote
+              ? `${warningNote} Đồng thời chưa bật được quyền xem công khai — hãy kiểm tra quyền chia sẻ trong Drive.`
+              : 'Tệp đã lưu vào Google Drive nhưng tài khoản của bạn hạn chế chia sẻ công khai — hãy cấp quyền xem trong Drive nếu học sinh không mở được.';
           }
         }
 
@@ -470,7 +539,11 @@ export const SaveNotesAsLessonModal: React.FC<SaveNotesAsLessonModalProps> = ({
       });
     } catch (err: any) {
       console.error('[SaveNotesAsLessonModal] Error saving lesson:', err);
-      setErrorMsg(err?.message || 'Có lỗi xảy ra khi lưu bài học. Vui lòng thử lại.');
+      if (isDriveAuthExpiredError(err)) {
+        setDriveToken(null);
+        setDriveAccount(null);
+      }
+      setErrorMsg(formatPublishError(err));
       setOfferServerFallback(activeDestination === 'firebase_storage' || activeDestination === 'drive');
       setStage('idle');
     }
@@ -881,6 +954,12 @@ export const SaveNotesAsLessonModal: React.FC<SaveNotesAsLessonModalProps> = ({
                         </div>
                       </button>
                     </div>
+
+                    {storageDestination === 'firebase_storage' && cloudStorageHint && (
+                      <div className="rounded-xl bg-amber-50 border border-amber-200 px-3.5 py-2.5 text-[11px] text-amber-900 leading-relaxed">
+                        {cloudStorageHint} Khi bấm đăng bài, hệ thống sẽ tự động chuyển sang lưu trên Máy chủ web.
+                      </div>
+                    )}
 
                     {storageDestination === 'drive' && (
                       <div className="pt-1 space-y-3">

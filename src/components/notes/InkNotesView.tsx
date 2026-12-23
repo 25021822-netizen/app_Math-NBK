@@ -1813,7 +1813,9 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
     }
   };
 
-  const buildNotebookPdfBlob = useCallback(async (): Promise<{
+  const buildNotebookPdfBlob = useCallback(async (options?: {
+    maxSizeBytes?: number;
+  }): Promise<{
     blob: Blob;
     fileName: string;
     fileSize: string;
@@ -1827,43 +1829,97 @@ export const InkNotesView: React.FC<InkNotesViewProps> = ({
       : [createBlankPage()];
     const jspdfMod = await import('jspdf');
     const JsPdfCtor = jspdfMod.jsPDF || jspdfMod.default;
-    const firstPg = pages[0];
-    const firstH = firstPg?.height || PAGE_HEIGHT;
-    const pdf = new JsPdfCtor({
-      orientation: firstH > PAGE_WIDTH ? 'portrait' : 'landscape',
-      unit: 'px',
-      format: [PAGE_WIDTH, firstH],
-      hotfixes: ['px_scaling'],
-    });
-    const renderScale = pages.length <= 5 ? 1.15 : pages.length <= 14 ? 0.95 : 0.8;
-    const jpegQuality = pages.length <= 5 ? 0.85 : pages.length <= 14 ? 0.78 : 0.72;
-
-    for (let i = 0; i < pages.length; i++) {
-      const pg = pages[i];
-      const pgH = pg?.height || PAGE_HEIGHT;
-      if (i > 0) pdf.addPage([PAGE_WIDTH, pgH], pgH > PAGE_WIDTH ? 'portrait' : 'landscape');
-      let pageCanvas = await renderPageToCanvas(pg, renderScale);
-      let imgData = '';
-      try {
-        imgData = pageCanvas.toDataURL('image/jpeg', jpegQuality);
-      } catch {
-        pageCanvas.width = 0;
-        pageCanvas.height = 0;
-        pageCanvas = await renderPageToCanvas(pg, renderScale, { skipExternalImages: true });
-        imgData = pageCanvas.toDataURL('image/jpeg', jpegQuality);
-      }
-      pdf.addImage(imgData, 'JPEG', 0, 0, PAGE_WIDTH, pgH);
-      pageCanvas.width = 0;
-      pageCanvas.height = 0;
+    if (typeof JsPdfCtor !== 'function') {
+      throw new Error('Trình tạo tệp PDF chưa sẵn sàng. Vui lòng tải lại trang và thử lại.');
     }
+
+    const renderPdfAttempt = async (renderScale: number, jpegQuality: number, maxDim: number): Promise<Blob> => {
+      const firstPg = pages[0];
+      const rawFirstH = Number(firstPg?.height);
+      const firstH = Number.isFinite(rawFirstH) && rawFirstH > 0 ? rawFirstH : PAGE_HEIGHT;
+      const pdf = new JsPdfCtor({
+        orientation: firstH > PAGE_WIDTH ? 'portrait' : 'landscape',
+        unit: 'px',
+        format: [PAGE_WIDTH, firstH],
+        hotfixes: ['px_scaling'],
+        compress: true,
+      });
+
+      const isValidJpegDataUrl = (url: string) =>
+        typeof url === 'string' && url.startsWith('data:image/jpeg;base64,') && url.length > 64;
+
+      for (let i = 0; i < pages.length; i++) {
+        const pg = pages[i];
+        const rawPgH = Number(pg?.height);
+        const pgH = Number.isFinite(rawPgH) && rawPgH > 0 ? rawPgH : PAGE_HEIGHT;
+        if (i > 0) pdf.addPage([PAGE_WIDTH, pgH], pgH > PAGE_WIDTH ? 'portrait' : 'landscape');
+
+        let imgData = '';
+        let pageCanvas: HTMLCanvasElement | null = null;
+        try {
+          pageCanvas = await renderPageToCanvas(pg, renderScale, { maxDimension: maxDim });
+          try {
+            imgData = pageCanvas.toDataURL('image/jpeg', jpegQuality);
+          } catch {
+            imgData = '';
+          }
+          if (!isValidJpegDataUrl(imgData)) {
+            pageCanvas.width = 0;
+            pageCanvas.height = 0;
+            pageCanvas = await renderPageToCanvas(pg, Math.min(renderScale, 0.75), {
+              skipExternalImages: true,
+              maxDimension: Math.min(maxDim, 2560),
+              maxArea: 6_000_000,
+            });
+            try {
+              imgData = pageCanvas.toDataURL('image/jpeg', Math.min(jpegQuality, 0.75));
+            } catch {
+              imgData = '';
+            }
+          }
+          if (!isValidJpegDataUrl(imgData)) {
+            throw new Error(`Không thể kết xuất trang ${i + 1} thành hình ảnh PDF (trang quá lớn hoặc ảnh lỗi).`);
+          }
+          pdf.addImage(imgData, 'JPEG', 0, 0, PAGE_WIDTH, pgH, undefined, 'FAST');
+        } finally {
+          if (pageCanvas) {
+            pageCanvas.width = 0;
+            pageCanvas.height = 0;
+          }
+        }
+      }
+
+      const outBlob = pdf.output('blob') as Blob;
+      if (!outBlob || outBlob.size === 0) {
+        throw new Error('Tệp PDF tạo ra bị rỗng, vui lòng thử lại.');
+      }
+      return outBlob;
+    };
+
+    const baseScale = pages.length <= 5 ? 1.15 : pages.length <= 14 ? 0.95 : 0.78;
+    const baseQuality = pages.length <= 5 ? 0.84 : pages.length <= 14 ? 0.76 : 0.68;
+
+    let blob = await renderPdfAttempt(baseScale, baseQuality, 4096);
+
+    const maxSizeBytes = options?.maxSizeBytes;
+    if (maxSizeBytes && maxSizeBytes > 0 && blob.size > maxSizeBytes) {
+      const fallbackProfiles: Array<{ scale: number; quality: number; maxDim: number }> = [
+        { scale: Math.min(baseScale, 0.72), quality: 0.62, maxDim: 2560 },
+        { scale: 0.55, quality: 0.5, maxDim: 1920 },
+      ];
+      for (const profile of fallbackProfiles) {
+        const smaller = await renderPdfAttempt(profile.scale, profile.quality, profile.maxDim);
+        if (smaller.size < blob.size) {
+          blob = smaller;
+        }
+        if (blob.size <= maxSizeBytes) break;
+      }
+    }
+
     const rawTitle = (targetNb.title || 'ghi-chu')
       .replace(/[^a-zA-Z0-9\u00C0-\u1EF9_-]+/g, '_')
       .replace(/^_+|_+$/g, '');
     const safeTitle = rawTitle || 'ghi-chu';
-    const blob = pdf.output('blob') as Blob;
-    if (!blob || blob.size === 0) {
-      throw new Error('Tệp PDF tạo ra bị rỗng, vui lòng thử lại.');
-    }
     const sizeMb = blob.size / (1024 * 1024);
     const fileSize = sizeMb >= 0.1 ? `${sizeMb.toFixed(2)} MB` : `${Math.max(1, Math.round(blob.size / 1024))} KB`;
     return {

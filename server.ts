@@ -7393,6 +7393,18 @@ const INLINE_SAFE_MIME_MAP: Record<string, string> = {
   '.gif': 'image/gif',
 };
 
+function toAsciiUploadSlug(rawBaseName: string, fallback = 'document'): string {
+  const ascii = String(rawBaseName || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .replace(/[^a-zA-Z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 50);
+  return ascii || fallback;
+}
+
 // 13. Tải lên file tài liệu PDF bài học / luyện tập (Lưu file nhị phân chuẩn vào data/uploads)
 app.post('/api/upload/file', (req, res) => {
   try {
@@ -7414,11 +7426,7 @@ app.post('/api/upload/file', (req, res) => {
       fs.mkdirSync(UPLOADS_DIR, { recursive: true });
     }
 
-    const baseName = path
-      .basename(String(fileName), path.extname(String(fileName)))
-      .replace(/[^a-zA-Z0-9_\-\u00C0-\u024F\u1E00-\u1EFF]/g, '_')
-      .replace(/^_+|_+$/g, '');
-    const safeBaseName = baseName.substring(0, 50) || 'document';
+    const safeBaseName = toAsciiUploadSlug(path.basename(String(fileName), path.extname(String(fileName))));
     const uniqueFileName = `${Date.now()}-${crypto.randomBytes(4).toString('hex')}-${safeBaseName}${ext}`;
     const resolvedUploadsDir = path.resolve(UPLOADS_DIR);
     const targetPath = path.resolve(UPLOADS_DIR, uniqueFileName);
@@ -7437,7 +7445,8 @@ app.post('/api/upload/file', (req, res) => {
     fs.writeFileSync(targetPath, buffer);
 
     const sizeInMB = (buffer.length / (1024 * 1024)).toFixed(2);
-    const fileSizeStr = buffer.length >= 1024 * 1024 ? `${sizeInMB} MB` : `${Math.round(buffer.length / 1024)} KB`;
+    const fileSizeStr =
+      buffer.length >= 1024 * 1024 ? `${sizeInMB} MB` : `${Math.max(1, Math.round(buffer.length / 1024))} KB`;
 
     console.log(`[Math&NBK File Upload] Đã lưu tệp ${fileName} (${fileSizeStr}) vào ${uniqueFileName}`);
 
@@ -7446,6 +7455,7 @@ app.post('/api/upload/file', (req, res) => {
       fileUrl: `/api/files/${uniqueFileName}`,
       fileName: fileName,
       fileSize: fileSizeStr,
+      storageMode: IS_VERCEL ? 'ephemeral_tmp' : 'disk',
     });
   } catch (err: any) {
     console.error('Lỗi khi lưu file PDF tải lên:', err);
@@ -7483,11 +7493,7 @@ app.post(
         fs.mkdirSync(UPLOADS_DIR, { recursive: true });
       }
 
-      const baseName = path
-        .basename(fileName, path.extname(fileName))
-        .replace(/[^a-zA-Z0-9_\-\u00C0-\u024F\u1E00-\u1EFF]/g, '_')
-        .replace(/^_+|_+$/g, '');
-      const safeBaseName = baseName.substring(0, 50) || 'document';
+      const safeBaseName = toAsciiUploadSlug(path.basename(fileName, path.extname(fileName)));
       const uniqueFileName = `${Date.now()}-${crypto.randomBytes(4).toString('hex')}-${safeBaseName}${ext}`;
       const resolvedUploadsDir = path.resolve(UPLOADS_DIR);
       const targetPath = path.resolve(UPLOADS_DIR, uniqueFileName);
@@ -7505,6 +7511,7 @@ app.post(
         fileUrl: `/api/files/${uniqueFileName}`,
         fileName,
         fileSize: fileSizeStr,
+        storageMode: IS_VERCEL ? 'ephemeral_tmp' : 'disk',
       });
     } catch (err: any) {
       console.error('Lỗi khi lưu file nhị phân tải lên:', err);
@@ -7516,7 +7523,13 @@ app.post(
 // 14. Phục vụ file PDF nhị phân với đầy đủ Content-Type & Content-Disposition
 app.get('/api/files/:filename', (req, res) => {
   try {
-    const safeFileName = path.basename(req.params.filename);
+    let rawParam = String(req.params.filename || '');
+    try {
+      rawParam = decodeURIComponent(rawParam);
+    } catch {
+      // keep raw param
+    }
+    const safeFileName = path.basename(rawParam);
     const resolvedUploadsDir = path.resolve(UPLOADS_DIR);
     const filePath = path.resolve(UPLOADS_DIR, safeFileName);
     if (!filePath.startsWith(resolvedUploadsDir + path.sep)) {
@@ -7539,6 +7552,8 @@ app.get('/api/files/:filename', (req, res) => {
     const dispositionType = inlineMime ? 'inline' : 'attachment';
 
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Cache-Control', 'public, max-age=86400');
     res.setHeader('Content-Type', contentType);
     res.setHeader(
       'Content-Disposition',

@@ -26,22 +26,34 @@ export interface UploadedDriveFileResult {
   sizeBytes?: number;
 }
 
-const provider = new GoogleAuthProvider();
-for (const scope of DRIVE_SCOPES) {
-  provider.addScope(scope);
-}
-
 // In-memory OAuth token cache ONLY (never persisted to localStorage or sessionStorage)
 let cachedAccessToken: string | null = null;
+let cachedTokenExpiresAt = 0;
 let cachedAccount: GoogleDriveAccountInfo | null = null;
+let cachedFirebaseUid: string | null = null;
 let isSigningIn = false;
 
+function isTokenStillValid(): boolean {
+  if (!cachedAccessToken) return false;
+  if (cachedTokenExpiresAt > 0 && Date.now() >= cachedTokenExpiresAt) {
+    cachedAccessToken = null;
+    cachedTokenExpiresAt = 0;
+    return false;
+  }
+  return true;
+}
+
+export function clearGoogleDriveTokenCache(): void {
+  cachedAccessToken = null;
+  cachedTokenExpiresAt = 0;
+}
+
 export function getGoogleDriveAccessToken(): string | null {
-  return cachedAccessToken;
+  return isTokenStillValid() ? cachedAccessToken : null;
 }
 
 export function getGoogleDriveAccountInfo(): GoogleDriveAccountInfo | null {
-  return cachedAccount;
+  return isTokenStillValid() ? cachedAccount : null;
 }
 
 export function initGoogleDriveAuth(
@@ -49,20 +61,31 @@ export function initGoogleDriveAuth(
   onAuthCleared?: () => void
 ): Unsubscribe {
   return onAuthStateChanged(auth, (user: User | null) => {
-    if (user && cachedAccessToken) {
-      const account: GoogleDriveAccountInfo = {
-        email: user.email || cachedAccount?.email || null,
-        displayName: user.displayName || cachedAccount?.displayName || null,
-        photoURL: user.photoURL || cachedAccount?.photoURL || null,
-      };
-      cachedAccount = account;
-      onAuthSuccess?.(user, cachedAccessToken, account);
+    if (isTokenStillValid() && cachedAccessToken) {
+      // Only clear if Firebase switched to a different authenticated user
+      if (user && cachedFirebaseUid && user.uid !== cachedFirebaseUid && !isSigningIn) {
+        clearGoogleDriveTokenCache();
+        cachedAccount = null;
+        cachedFirebaseUid = null;
+        onAuthCleared?.();
+        return;
+      }
+      if (user) {
+        const account: GoogleDriveAccountInfo = {
+          email: user.email || cachedAccount?.email || null,
+          displayName: user.displayName || cachedAccount?.displayName || null,
+          photoURL: user.photoURL || cachedAccount?.photoURL || null,
+        };
+        cachedAccount = account;
+        onAuthSuccess?.(user, cachedAccessToken, account);
+      }
       return;
     }
 
     if (!isSigningIn) {
-      cachedAccessToken = null;
+      clearGoogleDriveTokenCache();
       cachedAccount = null;
+      cachedFirebaseUid = null;
       onAuthCleared?.();
     }
   });
@@ -75,13 +98,27 @@ export async function signInWithGoogleDrive(): Promise<{
 }> {
   try {
     isSigningIn = true;
-    const result = await signInWithPopup(auth, provider);
+    const driveProvider = new GoogleAuthProvider();
+    for (const scope of DRIVE_SCOPES) {
+      driveProvider.addScope(scope);
+    }
+    driveProvider.setCustomParameters({
+      prompt: 'select_account consent',
+      include_granted_scopes: 'true',
+    });
+
+    const result = await signInWithPopup(auth, driveProvider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
     if (!credential?.accessToken) {
-      throw new Error('Không nhận được mã truy cập Google Drive. Vui lòng thử lại.');
+      throw new Error(
+        'Google không trả về mã truy cập Drive (có thể bạn chưa tick quyền truy cập Google Drive). Vui lòng thử lại và nhấn "Cho phép".'
+      );
     }
 
     cachedAccessToken = credential.accessToken;
+    // Google OAuth access tokens typically expire in 60 minutes; cache for 50 minutes safely
+    cachedTokenExpiresAt = Date.now() + 50 * 60 * 1000;
+    cachedFirebaseUid = result.user.uid;
     const account: GoogleDriveAccountInfo = {
       email: result.user.email,
       displayName: result.user.displayName,
@@ -94,18 +131,39 @@ export async function signInWithGoogleDrive(): Promise<{
       account,
     };
   } catch (error: any) {
-    const code = String(error?.code || '');
+    const code = String(error?.code || '').toLowerCase();
     if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
       throw new Error('Bạn đã đóng cửa sổ đăng nhập Google trước khi hoàn tất.');
     }
     if (code === 'auth/popup-blocked') {
-      throw new Error('Trình duyệt đang chặn cửa sổ bật lên (pop-up). Vui lòng cho phép pop-up và thử lại.');
+      const inIframe =
+        typeof window !== 'undefined' &&
+        (() => {
+          try {
+            return window.self !== window.top;
+          } catch {
+            return true;
+          }
+        })();
+      throw new Error(
+        inIframe
+          ? 'Trình duyệt hoặc khung xem trước đang chặn cửa sổ bật lên (pop-up). Hãy mở trang ở tab mới hoặc cho phép pop-up rồi thử lại!'
+          : 'Trình duyệt đang chặn cửa sổ bật lên (pop-up). Vui lòng cho phép pop-up và thử lại.'
+      );
+    }
+    if (code === 'auth/operation-not-supported-in-this-environment') {
+      throw new Error(
+        'Môi trường trình duyệt này không hỗ trợ cửa sổ đăng nhập Google Drive. Vui lòng mở trang ở tab trình duyệt mới.'
+      );
     }
     if (code === 'auth/unauthorized-domain') {
       const host = typeof window !== 'undefined' ? window.location.hostname : '';
       throw new Error(
         `Tên miền "${host}" chưa được cấp phép trong Firebase Auth Authorized Domains (Project: ${resolvedFirebaseProjectId || 'Firebase'}). Vui lòng thêm tên miền này trong Firebase Console → Authentication → Settings → Authorized domains.`
       );
+    }
+    if (code === 'auth/network-request-failed') {
+      throw new Error('Lỗi kết nối mạng khi đăng nhập Google Drive. Vui lòng kiểm tra Internet và thử lại.');
     }
     throw new Error(error?.message || 'Không thể kết nối tài khoản Google Drive.');
   } finally {
@@ -114,23 +172,46 @@ export async function signInWithGoogleDrive(): Promise<{
 }
 
 export async function signOutGoogleDrive(): Promise<void> {
-  cachedAccessToken = null;
+  const tokenToRevoke = cachedAccessToken;
+  clearGoogleDriveTokenCache();
   cachedAccount = null;
-  try {
-    await auth.signOut();
-  } catch {
-    // Token has already been cleared from memory
+  cachedFirebaseUid = null;
+
+  // Revoke only the in-memory Google Drive access token — do NOT sign the user out of the app's Firebase session
+  if (tokenToRevoke) {
+    try {
+      await fetch(`https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(tokenToRevoke)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      });
+    } catch {
+      // Token has already been cleared from memory
+    }
   }
+}
+
+export function isDriveAuthExpiredError(err: unknown): boolean {
+  const msg = String((err as any)?.message || err || '');
+  return msg.includes('hết hạn') || msg.includes('401') || msg.includes('UNAUTHENTICATED');
 }
 
 async function parseDriveError(res: Response, fallbackMsg: string): Promise<string> {
   if (res.status === 401) {
-    cachedAccessToken = null;
-    return 'Phiên kết nối Google Drive đã hết hạn. Vui lòng đăng nhập lại Google Drive.';
+    clearGoogleDriveTokenCache();
+    cachedAccount = null;
+    return 'Phiên kết nối Google Drive đã hết hạn (HTTP 401). Vui lòng đăng nhập lại Google Drive.';
   }
   try {
     const data = await res.json();
-    const apiMsg = data?.error?.message;
+    const apiMsg = String(data?.error?.message || '');
+    const reason = String(data?.error?.errors?.[0]?.reason || '');
+    if (res.status === 403 && (reason === 'accessNotConfigured' || apiMsg.includes('has not been used in project') || apiMsg.includes('disabled'))) {
+      return `Google Drive API chưa được bật trong Google Cloud project (${resolvedFirebaseProjectId || 'dự án'}). Vui lòng bật "Google Drive API" trong Google Cloud Console hoặc chọn "Máy chủ web".`;
+    }
+    if (res.status === 403 && (reason === 'insufficientPermissions' || apiMsg.toLowerCase().includes('insufficient'))) {
+      clearGoogleDriveTokenCache();
+      return 'Tài khoản chưa cấp đủ quyền Google Drive. Vui lòng ngắt kết nối và nhấn "Sign in with Google", sau đó tích chọn quyền truy cập Drive.';
+    }
     if (apiMsg) return `${fallbackMsg}: ${apiMsg}`;
   } catch {}
   return `${fallbackMsg} (HTTP ${res.status})`;
@@ -140,7 +221,7 @@ export async function findOrCreateDriveFolder(
   accessToken: string,
   folderName: string = DEFAULT_DRIVE_FOLDER_NAME
 ): Promise<string | null> {
-  const safeName = folderName.replace(/'/g, "\\'");
+  const safeName = folderName.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
   const q = encodeURIComponent(
     `mimeType='application/vnd.google-apps.folder' and trashed=false and name='${safeName}'`
   );
@@ -189,8 +270,9 @@ export async function uploadPdfToGoogleDrive(
     description?: string;
   }
 ): Promise<UploadedDriveFileResult> {
+  const cleanName = (options.fileName || 'bai_hoc.pdf').trim();
   const metadata: Record<string, unknown> = {
-    name: options.fileName,
+    name: cleanName.toLowerCase().endsWith('.pdf') ? cleanName : `${cleanName}.pdf`,
     mimeType: 'application/pdf',
   };
   if (options.folderId) {
@@ -200,9 +282,21 @@ export async function uploadPdfToGoogleDrive(
     metadata.description = options.description;
   }
 
-  const form = new FormData();
-  form.append('metadata', new Blob([JSON.stringify(metadata)], { type: 'application/json' }));
-  form.append('file', options.pdfBlob, options.fileName);
+  // Google Drive v3 uploadType=multipart strictly requires multipart/related (NOT FormData / multipart/form-data)
+  const boundary = `mathnbk_drive_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+  const metadataPart =
+    `--${boundary}\r\n` +
+    'Content-Type: application/json; charset=UTF-8\r\n\r\n' +
+    `${JSON.stringify(metadata)}\r\n` +
+    `--${boundary}\r\n` +
+    'Content-Type: application/pdf\r\n\r\n';
+  const closingPart = `\r\n--${boundary}--`;
+  const pdfBinary = options.pdfBlob.type === 'application/pdf'
+    ? options.pdfBlob
+    : new Blob([options.pdfBlob], { type: 'application/pdf' });
+  const multipartBody = new Blob([metadataPart, pdfBinary, closingPart], {
+    type: `multipart/related; boundary=${boundary}`,
+  });
 
   const uploadRes = await fetch(
     'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,webViewLink,webContentLink,size',
@@ -210,8 +304,9 @@ export async function uploadPdfToGoogleDrive(
       method: 'POST',
       headers: {
         Authorization: `Bearer ${accessToken}`,
+        'Content-Type': `multipart/related; boundary=${boundary}`,
       },
-      body: form,
+      body: multipartBody,
     }
   );
 
@@ -239,7 +334,7 @@ export async function uploadPdfToGoogleDrive(
 
   return {
     id: fileId,
-    name: data.name || options.fileName,
+    name: data.name || (metadata.name as string),
     webViewLink: viewUrl,
     webContentLink: downloadUrl,
     previewUrl,

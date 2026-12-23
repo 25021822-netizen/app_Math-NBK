@@ -2216,13 +2216,30 @@ export async function dbUploadPdfFile(
     });
     if (res.ok) {
       const data = await res.json();
-      return data;
+      if (data?.success && data?.fileUrl) {
+        return data;
+      }
+      return { success: false, error: data?.error || 'Máy chủ không trả về liên kết tệp hợp lệ.' };
     }
-    const errData = await res.json().catch(() => ({}));
-    return { success: false, error: errData.error || 'Máy chủ không thể lưu file' };
+    if (res.status === 413) {
+      return {
+        success: false,
+        error: 'Dung lượng tệp PDF vượt giới hạn tải lên của máy chủ (HTTP 413). Hãy giảm số trang hoặc chuyển sang Google Drive.',
+      };
+    }
+    const rawText = await res.text().catch(() => '');
+    try {
+      const errData = JSON.parse(rawText);
+      return { success: false, error: errData?.error || `Máy chủ từ chối tệp (HTTP ${res.status})` };
+    } catch {
+      return {
+        success: false,
+        error: rawText.trim().slice(0, 180) || `Máy chủ không thể lưu file (HTTP ${res.status})`,
+      };
+    }
   } catch (err: any) {
     console.warn('Lỗi khi tải file lên máy chủ:', err);
-    return { success: false, error: err.message };
+    return { success: false, error: err?.message || 'Lỗi kết nối khi tải tệp lên máy chủ.' };
   }
 }
 
@@ -2230,23 +2247,52 @@ export async function dbUploadPdfBlob(
   fileName: string,
   pdfBlob: Blob
 ): Promise<{ success: boolean; fileUrl?: string; fileName?: string; fileSize?: string; error?: string }> {
+  let binaryError = '';
   try {
+    const safeBlob =
+      pdfBlob.type === 'application/pdf'
+        ? pdfBlob
+        : new Blob([pdfBlob], { type: 'application/pdf' });
     const res = await fetch('/api/upload/file-binary', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/pdf',
         'X-File-Name': encodeURIComponent(fileName || 'tai_lieu.pdf'),
       },
-      body: pdfBlob,
+      body: safeBlob,
     });
     if (res.ok) {
       const data = await res.json();
       if (data?.success && data?.fileUrl) {
         return data;
       }
+      binaryError = data?.error || 'Máy chủ không trả về liên kết PDF hợp lệ.';
+    } else if (res.status === 413) {
+      const sizeMb = (pdfBlob.size / (1024 * 1024)).toFixed(2);
+      return {
+        success: false,
+        error: `Tệp PDF (${sizeMb} MB) vượt giới hạn tải lên của máy chủ web (HTTP 413). Vui lòng chọn lưu qua Google Drive hoặc bớt trang ghi chú.`,
+      };
+    } else {
+      const rawText = await res.text().catch(() => '');
+      try {
+        const parsed = JSON.parse(rawText);
+        binaryError = parsed?.error || `HTTP ${res.status}`;
+      } catch {
+        binaryError = `HTTP ${res.status}${rawText ? `: ${rawText.trim().slice(0, 120)}` : ''}`;
+      }
     }
-  } catch (err) {
+  } catch (err: any) {
+    binaryError = err?.message || 'Lỗi kết nối khi tải nhị phân.';
     console.warn('Lỗi upload nhị phân, thử lại bằng JSON base64:', err);
+  }
+
+  // Only retry base64 fallback for modest PDFs (base64 expands payload by ~33%)
+  if (pdfBlob.size > 3.2 * 1024 * 1024) {
+    return {
+      success: false,
+      error: binaryError || 'Không thể tải tệp PDF lớn lên máy chủ web. Vui lòng thử lưu qua Google Drive.',
+    };
   }
 
   try {
@@ -2259,9 +2305,16 @@ export async function dbUploadPdfBlob(
       reader.onerror = () => reject(new Error('Lỗi đọc dữ liệu PDF.'));
       reader.readAsDataURL(pdfBlob);
     });
-    return await dbUploadPdfFile(fileName, dataUrl);
+    const fallbackRes = await dbUploadPdfFile(fileName, dataUrl);
+    if (!fallbackRes.success && binaryError && !fallbackRes.error) {
+      return { ...fallbackRes, error: binaryError };
+    }
+    return fallbackRes;
   } catch (err: any) {
-    return { success: false, error: err?.message || 'Không thể tải tệp PDF lên máy chủ.' };
+    return {
+      success: false,
+      error: err?.message || binaryError || 'Không thể tải tệp PDF lên máy chủ.',
+    };
   }
 }
 

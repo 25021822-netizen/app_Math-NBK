@@ -1346,16 +1346,33 @@ function loadExportImage(src: string): Promise<HTMLImageElement | null> {
 export async function renderPageToCanvas(
   page: NotePage,
   scale: number = 1.5,
-  options?: { skipExternalImages?: boolean }
+  options?: { skipExternalImages?: boolean; maxDimension?: number; maxArea?: number }
 ): Promise<HTMLCanvasElement> {
-  const pageHeight = page.height || PAGE_HEIGHT;
+  const rawHeight = Number(page.height);
+  const pageHeight = Number.isFinite(rawHeight) && rawHeight > 0 ? rawHeight : PAGE_HEIGHT;
+  const maxDim = options?.maxDimension ?? 4096;
+  const maxArea = options?.maxArea ?? 12_000_000;
+
+  let safeScale = Number.isFinite(scale) && scale > 0 ? scale : 1;
+  if (PAGE_WIDTH * safeScale > maxDim) {
+    safeScale = Math.min(safeScale, maxDim / PAGE_WIDTH);
+  }
+  if (pageHeight * safeScale > maxDim) {
+    safeScale = Math.min(safeScale, maxDim / pageHeight);
+  }
+  const area = PAGE_WIDTH * safeScale * (pageHeight * safeScale);
+  if (area > maxArea) {
+    safeScale = Math.min(safeScale, Math.sqrt(maxArea / (PAGE_WIDTH * pageHeight)));
+  }
+  safeScale = Math.max(0.2, safeScale);
+
   const canvas = document.createElement('canvas');
-  canvas.width = Math.round(PAGE_WIDTH * scale);
-  canvas.height = Math.round(pageHeight * scale);
+  canvas.width = Math.max(1, Math.round(PAGE_WIDTH * safeScale));
+  canvas.height = Math.max(1, Math.round(pageHeight * safeScale));
   const ctx = canvas.getContext('2d');
   if (!ctx) return canvas;
 
-  ctx.scale(scale, scale);
+  ctx.scale(safeScale, safeScale);
   drawPaperBackground(
     ctx,
     PAGE_WIDTH,
@@ -1370,7 +1387,11 @@ export async function renderPageToCanvas(
   if (page.backgroundDataUrl && (!skipExt || /^(data:|blob:)/i.test(page.backgroundDataUrl))) {
     const bgImg = await loadExportImage(page.backgroundDataUrl);
     if (bgImg && bgImg.naturalWidth > 0) {
-      ctx.drawImage(bgImg, 0, 0, PAGE_WIDTH, pageHeight);
+      try {
+        ctx.drawImage(bgImg, 0, 0, PAGE_WIDTH, pageHeight);
+      } catch {
+        // Ignore broken/tainted background during export
+      }
     }
   }
 
@@ -1397,10 +1418,25 @@ export async function renderPageToCanvas(
     ctx.restore();
   }
 
-  // Render images first, then shapes/strokes/text in natural order
+  // Render images first ONLY from successfully preloaded cache so skipExternalImages never re-attaches external URLs
   for (const el of elements) {
     if (el.kind === 'image') {
-      drawInkImage(ctx, el, imgCache);
+      const cached = imgCache.get(el.id);
+      if (cached && cached.complete && cached.naturalWidth > 0) {
+        try {
+          ctx.save();
+          ctx.drawImage(cached, el.x, el.y, el.width, el.height);
+          ctx.restore();
+        } catch {
+          // Ignore broken image draw
+        }
+      } else if (!skipExt) {
+        ctx.save();
+        ctx.strokeStyle = 'rgba(100, 116, 139, 0.35)';
+        ctx.setLineDash([6, 4]);
+        ctx.strokeRect(el.x, el.y, el.width, el.height);
+        ctx.restore();
+      }
     }
   }
   for (const el of elements) {
