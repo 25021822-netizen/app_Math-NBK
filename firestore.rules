@@ -57,6 +57,44 @@ service cloud.firestore {
         && request.resource.data.message.size() <= 1500
         && request.resource.data.isRead is bool;
     }
+    match /game_questions/{questionId} {
+      allow read, delete: if true;
+      allow create, update: if request.resource.data.id is string
+        && request.resource.data.id.size() > 0
+        && request.resource.data.id.size() <= 128
+        && request.resource.data.grade in [10, 11, 12]
+        && request.resource.data.topic is string
+        && request.resource.data.topic.size() <= 160
+        && request.resource.data.difficulty in ['nb', 'th', 'vd', 'vdc']
+        && request.resource.data.type in ['mcq', 'short_answer']
+        && request.resource.data.prompt is string
+        && request.resource.data.prompt.size() > 0
+        && request.resource.data.prompt.size() <= 4000
+        && request.resource.data.correctAnswer is string
+        && request.resource.data.correctAnswer.size() > 0
+        && request.resource.data.correctAnswer.size() <= 120
+        && request.resource.data.createdById is string
+        && request.resource.data.createdById.size() <= 128;
+    }
+    match /game_leaderboard/{playerKey} {
+      allow read: if true;
+      allow create, update: if request.resource.data.studentId is string
+        && request.resource.data.studentId.size() > 0
+        && request.resource.data.studentId.size() <= 128
+        && request.resource.data.studentName is string
+        && request.resource.data.studentName.size() <= 160
+        && request.resource.data.grade in [10, 11, 12]
+        && request.resource.data.totalAnswered is number
+        && request.resource.data.totalAnswered >= 0
+        && request.resource.data.totalCorrect is number
+        && request.resource.data.totalCorrect >= 0
+        && request.resource.data.totalScore is number
+        && request.resource.data.totalScore >= 0
+        && request.resource.data.bestStreak is number
+        && request.resource.data.bestStreak >= 0
+        && request.resource.data.gamesPlayed is number
+        && request.resource.data.gamesPlayed >= 0;
+    }
     match /test/{docId} {
       allow read: if true;
     }

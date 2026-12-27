@@ -30,6 +30,8 @@ import {
   AdminBroadcastMessage,
   QuestionBankItem,
   LiveQuizSession,
+  GameQuestion,
+  GamePlayerStats,
   DatabaseHealthReport,
   PasswordResetRequest,
   resolveBroadcastCategory,
@@ -470,6 +472,8 @@ export interface DatabaseState {
   exams: Exam[];
   questionBank?: QuestionBankItem[];
   liveQuizzes?: LiveQuizSession[];
+  gameQuestions?: GameQuestion[];
+  gameLeaderboard?: Record<string, GamePlayerStats>;
   deletedExamIds?: string[];
   deletedSubmissionIds?: string[];
   deletedCheatLogIds?: string[];
@@ -4210,6 +4214,277 @@ export async function dbClearQuestionBank(knownItemIds: string[] = []): Promise<
 }
 
 /**
+ * Trò chơi luyện tập & Bảng xếp hạng toàn server theo khối lớp
+ */
+const DELETED_GAME_QUESTION_IDS = new Set<string>();
+
+export function safeGamePlayerKey(studentId: string): string {
+  const cleaned = String(studentId || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, '_');
+  return cleaned || `student_${Date.now()}`;
+}
+
+function normalizeGameGrade(val: unknown): 10 | 11 | 12 {
+  const num = Number(val);
+  if (num === 10) return 10;
+  if (num === 11) return 11;
+  return 12;
+}
+
+export async function dbSaveGameQuestions(items: GameQuestion[]): Promise<boolean> {
+  const nowIso = new Date().toISOString();
+  const valid = items
+    .filter((it) => it && it.id && it.prompt?.trim() && it.correctAnswer?.trim())
+    .map((it) => {
+      DELETED_GAME_QUESTION_IDS.delete(it.id);
+      return cleanForFirestore({
+        ...it,
+        id: String(it.id).trim().slice(0, 128),
+        grade: normalizeGameGrade(it.grade),
+        topic: String(it.topic || 'Tổng hợp').trim().slice(0, 160),
+        difficulty: ['nb', 'th', 'vd', 'vdc'].includes(it.difficulty) ? it.difficulty : 'th',
+        type: it.type === 'short_answer' ? 'short_answer' : 'mcq',
+        prompt: String(it.prompt).trim().slice(0, 4000),
+        correctAnswer:
+          it.type === 'short_answer'
+            ? String(it.correctAnswer).trim().slice(0, 120)
+            : String(it.correctAnswer).trim().toUpperCase().slice(0, 120),
+        explanation: typeof it.explanation === 'string' ? it.explanation.trim().slice(0, 4000) : '',
+        createdById: String(it.createdById || 'teacher').trim().slice(0, 128),
+        createdByName: String(it.createdByName || 'Giáo viên').trim().slice(0, 160),
+        createdAt: it.createdAt || nowIso,
+        updatedAt: nowIso,
+        totalAttempts: Math.max(0, Number(it.totalAttempts) || 0),
+        totalCorrect: Math.max(0, Number(it.totalCorrect) || 0),
+      }) as GameQuestion;
+    });
+  if (valid.length === 0) return false;
+
+  if (activeAccumulatorRef) {
+    const map = new Map<string, GameQuestion>();
+    (activeAccumulatorRef.gameQuestions || []).forEach((it) => {
+      if (it && it.id) map.set(it.id, it);
+    });
+    valid.forEach((it) => map.set(it.id, it));
+    activeAccumulatorRef.gameQuestions = Array.from(map.values()).sort(
+      (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+    );
+    activeDispatchRef?.();
+  }
+
+  const serverPromise = fetch('/api/db/game/questions/save', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ items: valid }),
+  }).catch(() => null);
+
+  const firestorePromise = Promise.allSettled(
+    valid.map((it) =>
+      setDoc(doc(db, 'game_questions', it.id), it, { merge: true }).catch((err) => {
+        console.warn('Firestore game_questions save warning:', err?.message || err);
+        return null;
+      })
+    )
+  );
+
+  const [serverRes] = await Promise.all([serverPromise, firestorePromise]);
+  if (serverRes && !serverRes.ok) {
+    return false;
+  }
+  return true;
+}
+
+export async function dbDeleteGameQuestion(questionId: string): Promise<boolean> {
+  if (!questionId) return false;
+  DELETED_GAME_QUESTION_IDS.add(questionId);
+  if (activeAccumulatorRef) {
+    activeAccumulatorRef.gameQuestions = (activeAccumulatorRef.gameQuestions || []).filter(
+      (it) => it.id !== questionId
+    );
+    activeDispatchRef?.();
+  }
+  const serverPromise = fetch('/api/db/game/questions/delete', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ questionId }),
+  }).catch(() => null);
+  const firestorePromise = deleteDoc(doc(db, 'game_questions', questionId)).catch(() => null);
+  await Promise.allSettled([serverPromise, firestorePromise]);
+  return true;
+}
+
+export interface RecordGameStatsPayload {
+  studentId: string;
+  studentName: string;
+  grade: 10 | 11 | 12;
+  avatar?: string;
+  schoolName?: string;
+  answeredDelta: number;
+  correctDelta: number;
+  scoreDelta: number;
+  currentStreak: number;
+  bestStreak: number;
+  gamesPlayedDelta?: number;
+  questionId?: string;
+  isCorrect?: boolean;
+}
+
+export async function dbRecordGameStats(
+  payload: RecordGameStatsPayload
+): Promise<GamePlayerStats | null> {
+  const sid = String(payload.studentId || '').trim().slice(0, 128);
+  if (!sid) return null;
+  const key = safeGamePlayerKey(sid);
+  const nowIso = new Date().toISOString();
+
+  // Cập nhật lạc quan (optimistic) ngay trong RAM để UI phản hồi tức thì
+  let optimisticRecord: GamePlayerStats | null = null;
+  if (activeAccumulatorRef) {
+    const map = { ...(activeAccumulatorRef.gameLeaderboard || {}) };
+    const prev = map[key];
+    const nextSolved = Array.isArray(prev?.answeredCorrectQuestionIds)
+      ? [...prev.answeredCorrectQuestionIds]
+      : [];
+    if (payload.isCorrect && payload.questionId && !nextSolved.includes(payload.questionId)) {
+      nextSolved.push(payload.questionId);
+    }
+    const nextRec: GamePlayerStats = {
+      studentId: sid,
+      studentName: String(payload.studentName || prev?.studentName || 'Học sinh').trim().slice(0, 160),
+      grade: normalizeGameGrade(payload.grade ?? prev?.grade),
+      avatar: payload.avatar || prev?.avatar,
+      schoolName: payload.schoolName || prev?.schoolName,
+      totalAnswered: (Number(prev?.totalAnswered) || 0) + Math.max(0, Math.floor(payload.answeredDelta || 0)),
+      totalCorrect: (Number(prev?.totalCorrect) || 0) + Math.max(0, Math.floor(payload.correctDelta || 0)),
+      totalScore: (Number(prev?.totalScore) || 0) + Math.max(0, Math.floor(payload.scoreDelta || 0)),
+      currentStreak: Math.max(0, Math.floor(payload.currentStreak || 0)),
+      bestStreak: Math.max(Number(prev?.bestStreak) || 0, Math.floor(payload.bestStreak || 0)),
+      gamesPlayed: (Number(prev?.gamesPlayed) || 0) + Math.max(0, Math.floor(payload.gamesPlayedDelta || 0)),
+      lastPlayedAt: nowIso,
+      updatedAt: nowIso,
+      answeredCorrectQuestionIds: nextSolved.slice(-200),
+    };
+    map[key] = nextRec;
+    activeAccumulatorRef.gameLeaderboard = map;
+
+    if (payload.questionId && payload.answeredDelta > 0 && Array.isArray(activeAccumulatorRef.gameQuestions)) {
+      activeAccumulatorRef.gameQuestions = activeAccumulatorRef.gameQuestions.map((q) =>
+        q.id === payload.questionId
+          ? {
+              ...q,
+              totalAttempts: (Number(q.totalAttempts) || 0) + payload.answeredDelta,
+              totalCorrect: (Number(q.totalCorrect) || 0) + payload.correctDelta,
+            }
+          : q
+      );
+    }
+    optimisticRecord = nextRec;
+    activeDispatchRef?.();
+  }
+
+  let serverStats: GamePlayerStats | null = null;
+  const serverPromise = fetch('/api/db/game/stats/record', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+    .then(async (res) => {
+      if (!res.ok) return null;
+      const json = await res.json();
+      if (json?.success && json?.stats) {
+        serverStats = json.stats as GamePlayerStats;
+      }
+      return serverStats;
+    })
+    .catch(() => null);
+
+  const firestorePromise = (async () => {
+    try {
+      const ref = doc(db, 'game_leaderboard', key);
+      await runTransaction(db, async (tx) => {
+        const snap = await tx.get(ref);
+        const prev = snap.exists() ? (snap.data() as GamePlayerStats) : undefined;
+        const solvedIds = Array.isArray(prev?.answeredCorrectQuestionIds)
+          ? prev.answeredCorrectQuestionIds.filter((x): x is string => typeof x === 'string')
+          : [];
+        if (payload.isCorrect && payload.questionId && !solvedIds.includes(payload.questionId)) {
+          solvedIds.push(payload.questionId);
+        }
+        const merged = cleanForFirestore({
+          studentId: sid,
+          studentName: String(payload.studentName || prev?.studentName || 'Học sinh').trim().slice(0, 160),
+          grade: normalizeGameGrade(payload.grade ?? prev?.grade),
+          avatar: payload.avatar || prev?.avatar,
+          schoolName: payload.schoolName || prev?.schoolName,
+          totalAnswered: (Number(prev?.totalAnswered) || 0) + Math.max(0, Math.floor(payload.answeredDelta || 0)),
+          totalCorrect: (Number(prev?.totalCorrect) || 0) + Math.max(0, Math.floor(payload.correctDelta || 0)),
+          totalScore: (Number(prev?.totalScore) || 0) + Math.max(0, Math.floor(payload.scoreDelta || 0)),
+          currentStreak: Math.max(0, Math.floor(payload.currentStreak || 0)),
+          bestStreak: Math.max(Number(prev?.bestStreak) || 0, Math.floor(payload.bestStreak || 0)),
+          gamesPlayed: (Number(prev?.gamesPlayed) || 0) + Math.max(0, Math.floor(payload.gamesPlayedDelta || 0)),
+          lastPlayedAt: nowIso,
+          updatedAt: nowIso,
+          answeredCorrectQuestionIds: solvedIds.slice(-200),
+        }) as GamePlayerStats;
+        tx.set(ref, merged);
+      });
+    } catch {
+      if (optimisticRecord) {
+        await setDoc(doc(db, 'game_leaderboard', key), cleanForFirestore(optimisticRecord), {
+          merge: true,
+        }).catch(() => null);
+      }
+    }
+  })();
+
+  await Promise.allSettled([serverPromise, firestorePromise]);
+  if (serverStats && activeAccumulatorRef) {
+    activeAccumulatorRef.gameLeaderboard = {
+      ...(activeAccumulatorRef.gameLeaderboard || {}),
+      [key]: serverStats,
+    };
+    activeDispatchRef?.();
+    return serverStats;
+  }
+  return optimisticRecord;
+}
+
+export async function dbFetchGameState(): Promise<{
+  gameQuestions: GameQuestion[];
+  gameLeaderboard: Record<string, GamePlayerStats>;
+}> {
+  try {
+    const res = await fetch('/api/db/game/state', { cache: 'no-store' });
+    if (res.ok) {
+      const json = await res.json();
+      if (json?.success && json?.data) {
+        const questions = Array.isArray(json.data.gameQuestions)
+          ? (json.data.gameQuestions as GameQuestion[]).filter(
+              (q) => q && q.id && !DELETED_GAME_QUESTION_IDS.has(q.id)
+            )
+          : [];
+        const leaderboard =
+          json.data.gameLeaderboard && typeof json.data.gameLeaderboard === 'object'
+            ? (json.data.gameLeaderboard as Record<string, GamePlayerStats>)
+            : {};
+        if (activeAccumulatorRef) {
+          activeAccumulatorRef.gameQuestions = questions;
+          activeAccumulatorRef.gameLeaderboard = leaderboard;
+          activeDispatchRef?.();
+        }
+        return { gameQuestions: questions, gameLeaderboard: leaderboard };
+      }
+    }
+  } catch {}
+  return {
+    gameQuestions: activeAccumulatorRef?.gameQuestions || [],
+    gameLeaderboard: activeAccumulatorRef?.gameLeaderboard || {},
+  };
+}
+
+/**
  * Đấu trường Live Quiz trong nhóm lớp
  */
 function safeLiveParticipantKey(studentId: string): string {
@@ -4575,6 +4850,8 @@ export function startDbPolling(
     exams: initialCachedExams.filter((e) => e && e.id && e.id !== 'exam_bgd_2025_01' && !deletedExamIdsSet.has(e.id)),
     questionBank: [],
     liveQuizzes: [],
+    gameQuestions: [],
+    gameLeaderboard: {},
     deletedExamIds: Array.from(deletedExamIdsSet),
     deletedCheatLogIds: Array.from(deletedCheatLogIdsSet),
     adminBroadcasts: initialCachedBroadcasts.filter((b) => b && b.id && !deletedBroadcastIdsSet.has(b.id)),
@@ -5019,6 +5296,70 @@ export function startDbPolling(
   }, (err) => {
     console.warn('Lỗi Firestore question_bank onSnapshot:', err);
   });
+
+  const unsubGameQuestions = onSnapshot(
+    query(collection(db, 'game_questions'), limit(300)),
+    (snapshot) => {
+      const map = new Map<string, GameQuestion>();
+      (stateAccumulator.gameQuestions || []).forEach((q) => {
+        if (q && q.id && !DELETED_GAME_QUESTION_IDS.has(q.id)) map.set(q.id, q);
+      });
+      snapshot.forEach((d) => {
+        const q = d.data() as GameQuestion;
+        if (q && q.id && !DELETED_GAME_QUESTION_IDS.has(q.id)) {
+          map.set(q.id, q);
+        }
+      });
+      const nextList = Array.from(map.values()).sort(
+        (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+      );
+      if (JSON.stringify(nextList) !== JSON.stringify(stateAccumulator.gameQuestions || [])) {
+        stateAccumulator.gameQuestions = nextList;
+        dispatchUpdate();
+      }
+    },
+    (err) => {
+      console.warn('Lỗi Firestore game_questions onSnapshot:', err);
+    }
+  );
+
+  const unsubGameLeaderboard = onSnapshot(
+    query(collection(db, 'game_leaderboard'), limit(500)),
+    (snapshot) => {
+      const nextMap: Record<string, GamePlayerStats> = {
+        ...(stateAccumulator.gameLeaderboard || {}),
+      };
+      let changed = false;
+      snapshot.forEach((d) => {
+        const raw = d.data() as GamePlayerStats;
+        const sid = String(raw?.studentId || d.id || '').trim();
+        if (!raw || !sid) return;
+        const key = safeGamePlayerKey(sid);
+        const prev = nextMap[key];
+        const merged: GamePlayerStats = {
+          ...prev,
+          ...raw,
+          studentId: raw.studentId || prev?.studentId || sid,
+          totalAnswered: Math.max(Number(prev?.totalAnswered) || 0, Number(raw.totalAnswered) || 0),
+          totalCorrect: Math.max(Number(prev?.totalCorrect) || 0, Number(raw.totalCorrect) || 0),
+          totalScore: Math.max(Number(prev?.totalScore) || 0, Number(raw.totalScore) || 0),
+          bestStreak: Math.max(Number(prev?.bestStreak) || 0, Number(raw.bestStreak) || 0),
+          gamesPlayed: Math.max(Number(prev?.gamesPlayed) || 0, Number(raw.gamesPlayed) || 0),
+        };
+        if (!prev || JSON.stringify(merged) !== JSON.stringify(prev)) {
+          nextMap[key] = merged;
+          changed = true;
+        }
+      });
+      if (changed) {
+        stateAccumulator.gameLeaderboard = nextMap;
+        dispatchUpdate();
+      }
+    },
+    (err) => {
+      console.warn('Lỗi Firestore game_leaderboard onSnapshot:', err);
+    }
+  );
 
   const unsubLiveQuizzes = onSnapshot(collection(db, 'live_quizzes'), (snapshot) => {
     if (snapshot.metadata.fromCache && Date.now() - lastLiveQuizSaveAt < 5000) {
@@ -5506,6 +5847,52 @@ export function startDbPolling(
               hasChanges = true;
             }
           }
+          if (Array.isArray(json.data.gameQuestions)) {
+            const gqMap = new Map<string, GameQuestion>();
+            (stateAccumulator.gameQuestions || []).forEach((it) => {
+              if (it && it.id && !DELETED_GAME_QUESTION_IDS.has(it.id)) gqMap.set(it.id, it);
+            });
+            (json.data.gameQuestions as GameQuestion[]).forEach((it) => {
+              if (it && it.id && !DELETED_GAME_QUESTION_IDS.has(it.id)) gqMap.set(it.id, it);
+            });
+            const mergedGq = Array.from(gqMap.values()).sort(
+              (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+            );
+            if (JSON.stringify(mergedGq) !== JSON.stringify(stateAccumulator.gameQuestions || [])) {
+              stateAccumulator.gameQuestions = mergedGq;
+              hasChanges = true;
+            }
+          }
+          if (json.data.gameLeaderboard && typeof json.data.gameLeaderboard === 'object') {
+            const lbMap: Record<string, GamePlayerStats> = {
+              ...(stateAccumulator.gameLeaderboard || {}),
+            };
+            let lbChanged = false;
+            Object.entries(json.data.gameLeaderboard as Record<string, GamePlayerStats>).forEach(
+              ([k, raw]) => {
+                if (!raw || !raw.studentId) return;
+                const key = safeGamePlayerKey(raw.studentId || k);
+                const prev = lbMap[key];
+                const merged: GamePlayerStats = {
+                  ...prev,
+                  ...raw,
+                  totalAnswered: Math.max(Number(prev?.totalAnswered) || 0, Number(raw.totalAnswered) || 0),
+                  totalCorrect: Math.max(Number(prev?.totalCorrect) || 0, Number(raw.totalCorrect) || 0),
+                  totalScore: Math.max(Number(prev?.totalScore) || 0, Number(raw.totalScore) || 0),
+                  bestStreak: Math.max(Number(prev?.bestStreak) || 0, Number(raw.bestStreak) || 0),
+                  gamesPlayed: Math.max(Number(prev?.gamesPlayed) || 0, Number(raw.gamesPlayed) || 0),
+                };
+                if (!prev || JSON.stringify(merged) !== JSON.stringify(prev)) {
+                  lbMap[key] = merged;
+                  lbChanged = true;
+                }
+              }
+            );
+            if (lbChanged) {
+              stateAccumulator.gameLeaderboard = lbMap;
+              hasChanges = true;
+            }
+          }
           if (hasChanges) {
             dispatchUpdate();
           }
@@ -5532,6 +5919,8 @@ export function startDbPolling(
     unsubDeletedExamsMeta();
     unsubExams();
     unsubQuestionBank();
+    unsubGameQuestions();
+    unsubGameLeaderboard();
     unsubLiveQuizzes();
     unsubMessages();
     unsubBroadcasts();

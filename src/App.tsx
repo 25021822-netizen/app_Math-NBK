@@ -22,6 +22,8 @@ import {
   BroadcastCategory,
   QuestionBankItem,
   LiveQuizSession,
+  GameQuestion,
+  GamePlayerStats,
   sortAdminBroadcasts,
   sortExamsByTitle,
   isBroadcastVisibleToRole,
@@ -144,6 +146,9 @@ const AdminBroadcastView = lazy(() =>
 );
 const AuthLoginView = lazy(() =>
   import('./components/auth/AuthLoginView').then((m) => ({ default: m.AuthLoginView }))
+);
+const GameArenaView = lazy(() =>
+  import('./components/game/GameArenaView').then((m) => ({ default: m.GameArenaView }))
 );
 import {
   triggerPushNotification,
@@ -406,6 +411,8 @@ export default function App() {
   const [broadcastDismissTick, setBroadcastDismissTick] = useState<number>(0);
   const [questionBank, setQuestionBank] = useState<QuestionBankItem[]>([]);
   const [liveQuizzes, setLiveQuizzes] = useState<LiveQuizSession[]>([]);
+  const [gameQuestions, setGameQuestions] = useState<GameQuestion[]>([]);
+  const [gameLeaderboard, setGameLeaderboard] = useState<Record<string, GamePlayerStats>>({});
   const [practiceOverrideExam, setPracticeOverrideExam] = useState<Exam | null>(null);
 
   // Cấu hình Duyệt Tự Động của Admin (Auto-Approval Settings)
@@ -1497,6 +1504,14 @@ export default function App() {
       if (Array.isArray(remoteData.liveQuizzes)) {
         setLiveQuizzes(remoteData.liveQuizzes);
       }
+
+      if (Array.isArray(remoteData.gameQuestions)) {
+        setGameQuestions(remoteData.gameQuestions);
+      }
+
+      if (remoteData.gameLeaderboard && typeof remoteData.gameLeaderboard === 'object') {
+        setGameLeaderboard(remoteData.gameLeaderboard);
+      }
     });
 
     return () => {
@@ -1511,13 +1526,14 @@ export default function App() {
       if (
         currentTab !== 'admin_dashboard' &&
         currentTab !== 'admin_broadcasts' &&
+        currentTab !== 'game_arena' &&
         currentTab !== 'notes' &&
         currentTab !== 'profile'
       ) {
         setCurrentTab('admin_dashboard');
       }
     } else if (userRole === 'teacher') {
-      const baseTeacherTabs = ['classroom', 'teacher_gradebook', 'ranking', 'teacher_portal', 'exam_repository', 'notes', 'profile', 'exam'];
+      const baseTeacherTabs = ['classroom', 'teacher_gradebook', 'ranking', 'game_arena', 'teacher_portal', 'exam_repository', 'notes', 'profile', 'exam'];
       const isAllowedBase = baseTeacherTabs.includes(currentTab);
       const isAllowedSubject =
         ['geometry', 'physics_sim', 'chemistry_lab'].includes(currentTab) &&
@@ -1526,7 +1542,7 @@ export default function App() {
         setCurrentTab('classroom');
       }
     } else if (userRole === 'student') {
-      const allowedStudentTabs = ['classroom', 'student_history', 'geometry', 'physics_sim', 'chemistry_lab', 'notes', 'profile', 'exam'];
+      const allowedStudentTabs = ['classroom', 'game_arena', 'student_history', 'geometry', 'physics_sim', 'chemistry_lab', 'notes', 'profile', 'exam'];
       if (!allowedStudentTabs.includes(currentTab)) {
         setCurrentTab('classroom');
       }
@@ -2701,6 +2717,20 @@ export default function App() {
           examsList={examsList}
           onNavigateToClassroom={() => setCurrentTab('classroom')}
           onLogout={handleLogout}
+        />
+      );
+    }
+
+    // 1b. Trò Chơi Luyện Tập & Bảng Xếp Hạng Toàn Server (Tất cả vai trò)
+    if (currentTab === 'game_arena') {
+      return (
+        <GameArenaView
+          currentUser={userProfile}
+          allUsers={allUsers}
+          examsList={userRole === 'teacher' ? visibleTeacherExams : examsList}
+          questionBank={questionBank}
+          gameQuestions={gameQuestions}
+          gameLeaderboard={gameLeaderboard}
         />
       );
     }

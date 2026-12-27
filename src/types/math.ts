@@ -738,3 +738,53 @@ export interface DatabaseHealthReport {
   estimatedFirestoreMB: number;
   inlineBase64ImagesCount: number;
 }
+
+// ==========================================
+// TRÒ CHƠI LUYỆN TẬP & BẢNG XẾP HẠNG TOÀN SERVER
+// ==========================================
+export type GameMode = 'speed_60' | 'survival_3' | 'practice';
+
+export type GameQuestionType = 'mcq' | 'short_answer';
+
+export interface GameQuestionOption {
+  key: 'A' | 'B' | 'C' | 'D';
+  text: string;
+  imageUrl?: string;
+}
+
+export interface GameQuestion {
+  id: string;
+  grade: 10 | 11 | 12;
+  subject?: TeachingSubject;
+  topic: string;
+  difficulty: QuestionDifficulty;
+  type: GameQuestionType;
+  prompt: string;
+  options?: GameQuestionOption[];
+  correctAnswer: string;
+  explanation?: string;
+  imageUrl?: string;
+  createdById: string;
+  createdByName: string;
+  createdAt: string;
+  updatedAt?: string;
+  totalAttempts?: number;
+  totalCorrect?: number;
+}
+
+export interface GamePlayerStats {
+  studentId: string;
+  studentName: string;
+  grade: 10 | 11 | 12;
+  avatar?: string;
+  schoolName?: string;
+  totalAnswered: number;
+  totalCorrect: number;
+  totalScore: number;
+  currentStreak: number;
+  bestStreak: number;
+  gamesPlayed: number;
+  lastPlayedAt: string;
+  updatedAt: string;
+  answeredCorrectQuestionIds?: string[];
+}

@@ -267,6 +267,51 @@
         "score": { "type": "number" }
       },
       "required": ["id", "userId", "title", "message", "type", "timestamp", "isRead"]
+    },
+    "GameQuestion": {
+      "title": "GameQuestion",
+      "description": "Teacher-uploaded quiz game question tagged by grade, subject, and difficulty",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "grade": { "type": "number" },
+        "subject": { "type": "string", "maxLength": 64 },
+        "topic": { "type": "string", "maxLength": 160 },
+        "difficulty": { "type": "string", "enum": ["nb", "th", "vd", "vdc"] },
+        "type": { "type": "string", "enum": ["mcq", "short_answer"] },
+        "prompt": { "type": "string", "maxLength": 4000 },
+        "correctAnswer": { "type": "string", "maxLength": 120 },
+        "explanation": { "type": "string", "maxLength": 4000 },
+        "imageUrl": { "type": "string", "maxLength": 2000 },
+        "createdById": { "type": "string", "maxLength": 128 },
+        "createdByName": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" },
+        "totalAttempts": { "type": "number" },
+        "totalCorrect": { "type": "number" }
+      },
+      "required": ["id", "grade", "topic", "difficulty", "type", "prompt", "correctAnswer", "createdById", "createdAt"]
+    },
+    "GamePlayerStats": {
+      "title": "GamePlayerStats",
+      "description": "Persistent per-student game stats and total questions solved for server-wide grade leaderboard",
+      "type": "object",
+      "properties": {
+        "studentId": { "type": "string", "maxLength": 128 },
+        "studentName": { "type": "string", "maxLength": 160 },
+        "grade": { "type": "number" },
+        "avatar": { "type": "string", "maxLength": 2000 },
+        "schoolName": { "type": "string", "maxLength": 200 },
+        "totalAnswered": { "type": "number" },
+        "totalCorrect": { "type": "number" },
+        "totalScore": { "type": "number" },
+        "currentStreak": { "type": "number" },
+        "bestStreak": { "type": "number" },
+        "gamesPlayed": { "type": "number" },
+        "lastPlayedAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["studentId", "studentName", "grade", "totalAnswered", "totalCorrect", "totalScore", "bestStreak", "gamesPlayed", "updatedAt"]
     }
   },
   "firestore": {
@@ -325,6 +370,14 @@
     "/user_notifications/{notificationId}": {
       "schema": { "$ref": "#/entities/UserNotification" },
       "description": "Independent per-user notifications isolated by userId"
+    },
+    "/game_questions/{questionId}": {
+      "schema": { "$ref": "#/entities/GameQuestion" },
+      "description": "Questions uploaded by teachers for the practice game arena"
+    },
+    "/game_leaderboard/{playerKey}": {
+      "schema": { "$ref": "#/entities/GamePlayerStats" },
+      "description": "Server-wide student game stats and total questions solved by grade"
     }
   }
 }

@@ -3671,6 +3671,8 @@ interface ServerDatabase {
   exams: any[];
   questionBank?: any[];
   liveQuizzes?: any[];
+  gameQuestions?: any[];
+  gameLeaderboard?: Record<string, any>;
   deletedExamIds?: string[];
   deletedClassIds?: string[];
   deletedLessonIds?: string[];
@@ -3949,6 +3951,8 @@ function getCleanInitialDb(): ServerDatabase {
     exams: [],
     questionBank: [],
     liveQuizzes: [],
+    gameQuestions: [],
+    gameLeaderboard: {},
     deletedExamIds: [],
     deletedClassIds: [],
     deletedLessonIds: [],
@@ -4011,6 +4015,11 @@ function loadDatabase(): ServerDatabase {
       (l: any) => l && l.id && !deletedLessonSet.has(l.id) && (!l.classId || !deletedClassSet.has(l.classId))
     );
     parsed.questionBank = Array.isArray(parsed.questionBank) ? parsed.questionBank : [];
+    parsed.gameQuestions = Array.isArray(parsed.gameQuestions) ? parsed.gameQuestions : [];
+    parsed.gameLeaderboard =
+      parsed.gameLeaderboard && typeof parsed.gameLeaderboard === 'object' && !Array.isArray(parsed.gameLeaderboard)
+        ? parsed.gameLeaderboard
+        : {};
     parsed.liveQuizzes = (Array.isArray(parsed.liveQuizzes) ? parsed.liveQuizzes : []).filter(
       (q: any) => q && q.id && (!q.classId || !deletedClassSet.has(q.classId))
     );
@@ -4343,6 +4352,8 @@ async function hydrateDatabaseFromFirestoreOnBoot() {
       broadcastsRes,
       questionBankRes,
       liveQuizzesRes,
+      gameQuestionsRes,
+      gameLeaderboardRes,
     ] = await Promise.allSettled([
       getDoc(doc(fsDb, 'meta', 'deleted_exams')),
       getDoc(doc(fsDb, 'meta', 'deleted_classrooms')),
@@ -4359,6 +4370,8 @@ async function hydrateDatabaseFromFirestoreOnBoot() {
       getDocs(collection(fsDb, 'admin_broadcasts')),
       getDocs(collection(fsDb, 'question_bank')),
       getDocs(collection(fsDb, 'live_quizzes')),
+      getDocs(collection(fsDb, 'game_questions')),
+      getDocs(collection(fsDb, 'game_leaderboard')),
     ]);
 
     let changed = false;
@@ -4768,6 +4781,56 @@ async function hydrateDatabaseFromFirestoreOnBoot() {
         }
       });
       serverDb.liveQuizzes = Array.from(lqMap.values()).slice(0, 40);
+    }
+
+    // 10b. Hydrate Game Questions & Global Leaderboard
+    if (gameQuestionsRes.status === 'fulfilled') {
+      const gqMap = new Map<string, any>();
+      (serverDb.gameQuestions || []).forEach((it: any) => {
+        if (it && it.id) gqMap.set(it.id, it);
+      });
+      gameQuestionsRes.value.forEach((d) => {
+        const raw = d.data();
+        const gid = String(raw?.id || d.id || '').trim();
+        if (!raw || !gid) return;
+        const existing = gqMap.get(gid);
+        const normalized = { ...raw, id: gid };
+        if (!existing || JSON.stringify(normalized) !== JSON.stringify(existing)) {
+          gqMap.set(gid, normalized);
+          changed = true;
+        }
+      });
+      serverDb.gameQuestions = Array.from(gqMap.values());
+    }
+
+    if (gameLeaderboardRes.status === 'fulfilled') {
+      const lbMap: Record<string, any> = { ...(serverDb.gameLeaderboard || {}) };
+      gameLeaderboardRes.value.forEach((d) => {
+        const raw = d.data();
+        const sid = String(raw?.studentId || d.id || '').trim();
+        if (!raw || !sid) return;
+        const key = sid.toLowerCase().replace(/[^a-z0-9_-]/g, '_') || 'student';
+        const prev = lbMap[key];
+        if (
+          !prev ||
+          (Number(raw.totalAnswered) || 0) > (Number(prev.totalAnswered) || 0) ||
+          (Number(raw.totalScore) || 0) > (Number(prev.totalScore) || 0) ||
+          new Date(raw.updatedAt || 0).getTime() > new Date(prev.updatedAt || 0).getTime()
+        ) {
+          lbMap[key] = {
+            ...prev,
+            ...raw,
+            studentId: raw.studentId || prev?.studentId || sid,
+            totalAnswered: Math.max(Number(prev?.totalAnswered) || 0, Number(raw.totalAnswered) || 0),
+            totalCorrect: Math.max(Number(prev?.totalCorrect) || 0, Number(raw.totalCorrect) || 0),
+            totalScore: Math.max(Number(prev?.totalScore) || 0, Number(raw.totalScore) || 0),
+            bestStreak: Math.max(Number(prev?.bestStreak) || 0, Number(raw.bestStreak) || 0),
+            gamesPlayed: Math.max(Number(prev?.gamesPlayed) || 0, Number(raw.gamesPlayed) || 0),
+          };
+          changed = true;
+        }
+      });
+      serverDb.gameLeaderboard = lbMap;
     }
 
     // 11. Hydrate Password Reset Requests (từ system_settings/password_reset_requests)
@@ -7189,6 +7252,211 @@ app.post('/api/db/question-bank/clear', (_req, res) => {
   serverDb.version = (serverDb.version || 1) + 1;
   saveDatabase(serverDb);
   res.json({ success: true, count: 0, version: serverDb.version });
+});
+
+// 11e-2. Trò chơi luyện tập & Bảng xếp hạng toàn server theo khối lớp
+const safeServerGamePlayerKey = (studentId: string) =>
+  String(studentId || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, '_') || 'student';
+
+const normalizeServerGameGrade = (val: unknown): 10 | 11 | 12 => {
+  const num = Number(val);
+  if (num === 10) return 10;
+  if (num === 11) return 11;
+  return 12;
+};
+
+app.get('/api/db/game/state', async (_req, res) => {
+  await withTimeout(bootHydrationPromise, 2500, undefined);
+  res.json({
+    success: true,
+    data: {
+      gameQuestions: serverDb.gameQuestions || [],
+      gameLeaderboard: serverDb.gameLeaderboard || {},
+    },
+  });
+});
+
+app.post('/api/db/game/questions/save', (req, res) => {
+  const { items } = req.body || {};
+  if (!Array.isArray(items)) {
+    return res.status(400).json({ success: false, error: 'Danh sách câu hỏi trò chơi không hợp lệ!' });
+  }
+  const map = new Map<string, any>();
+  (serverDb.gameQuestions || []).forEach((it: any) => {
+    if (it && it.id) map.set(it.id, it);
+  });
+  let savedCount = 0;
+  const nowIso = new Date().toISOString();
+  items.slice(0, 200).forEach((raw: any) => {
+    if (!raw || typeof raw !== 'object') return;
+    const id = String(raw.id || '').trim().slice(0, 128);
+    const prompt = String(raw.prompt || '').trim().slice(0, 4000);
+    const correctAnswer = String(raw.correctAnswer || '').trim().slice(0, 120);
+    if (!id || !prompt || !correctAnswer) return;
+    const prev = map.get(id);
+    const type = raw.type === 'short_answer' ? 'short_answer' : 'mcq';
+    const diff = ['nb', 'th', 'vd', 'vdc'].includes(raw.difficulty) ? raw.difficulty : 'th';
+    const sanitizedOptions =
+      type === 'mcq' && Array.isArray(raw.options)
+        ? raw.options.slice(0, 4).map((o: any, idx: number) => ({
+            key: (['A', 'B', 'C', 'D'].includes(String(o?.key || '').toUpperCase())
+              ? String(o.key).toUpperCase()
+              : ['A', 'B', 'C', 'D'][idx]) as 'A' | 'B' | 'C' | 'D',
+            text: String(o?.text || '').trim().slice(0, 1200),
+            ...(typeof o?.imageUrl === 'string' && o.imageUrl.trim()
+              ? { imageUrl: o.imageUrl.trim().slice(0, 2000) }
+              : {}),
+          }))
+        : undefined;
+    map.set(id, {
+      id,
+      grade: normalizeServerGameGrade(raw.grade),
+      subject: ['Toán Học', 'Vật Lý', 'Hóa Học'].includes(raw.subject) ? raw.subject : 'Toán Học',
+      topic: String(raw.topic || 'Tổng hợp').trim().slice(0, 160),
+      difficulty: diff,
+      type,
+      prompt,
+      ...(sanitizedOptions ? { options: sanitizedOptions } : {}),
+      correctAnswer: type === 'mcq' ? correctAnswer.toUpperCase() : correctAnswer,
+      explanation: typeof raw.explanation === 'string' ? raw.explanation.trim().slice(0, 4000) : '',
+      ...(typeof raw.imageUrl === 'string' && raw.imageUrl.trim()
+        ? { imageUrl: raw.imageUrl.trim().slice(0, 2000) }
+        : {}),
+      createdById: String(raw.createdById || prev?.createdById || 'teacher').trim().slice(0, 128),
+      createdByName: String(raw.createdByName || prev?.createdByName || 'Giáo viên').trim().slice(0, 160),
+      createdAt: String(raw.createdAt || prev?.createdAt || nowIso),
+      updatedAt: nowIso,
+      totalAttempts: Math.max(0, Number(prev?.totalAttempts ?? raw.totalAttempts) || 0),
+      totalCorrect: Math.max(0, Number(prev?.totalCorrect ?? raw.totalCorrect) || 0),
+    });
+    savedCount += 1;
+  });
+  serverDb.gameQuestions = Array.from(map.values()).sort(
+    (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+  );
+  serverDb.version = (serverDb.version || 1) + 1;
+  saveDatabase(serverDb);
+  res.json({ success: true, savedCount, count: serverDb.gameQuestions.length, version: serverDb.version });
+});
+
+app.post('/api/db/game/questions/delete', (req, res) => {
+  const { questionId } = req.body || {};
+  if (!questionId) {
+    return res.status(400).json({ success: false, error: 'Thiếu questionId!' });
+  }
+  serverDb.gameQuestions = (serverDb.gameQuestions || []).filter((it: any) => it.id !== String(questionId));
+  serverDb.version = (serverDb.version || 1) + 1;
+  saveDatabase(serverDb);
+  res.json({ success: true, version: serverDb.version });
+});
+
+app.post('/api/db/game/stats/record', (req, res) => {
+  const {
+    studentId,
+    studentName,
+    grade,
+    avatar,
+    schoolName,
+    answeredDelta,
+    correctDelta,
+    scoreDelta,
+    currentStreak,
+    bestStreak,
+    gamesPlayedDelta,
+    questionId,
+    isCorrect,
+  } = req.body || {};
+
+  const sid = String(studentId || '').trim().slice(0, 128);
+  if (!sid) {
+    return res.status(400).json({ success: false, error: 'Thiếu studentId!' });
+  }
+  const key = safeServerGamePlayerKey(sid);
+  const nowIso = new Date().toISOString();
+  if (!serverDb.gameLeaderboard || typeof serverDb.gameLeaderboard !== 'object') {
+    serverDb.gameLeaderboard = {};
+  }
+  const prev = serverDb.gameLeaderboard[key] || {
+    studentId: sid,
+    studentName: String(studentName || 'Học sinh').trim().slice(0, 160),
+    grade: normalizeServerGameGrade(grade),
+    totalAnswered: 0,
+    totalCorrect: 0,
+    totalScore: 0,
+    currentStreak: 0,
+    bestStreak: 0,
+    gamesPlayed: 0,
+    lastPlayedAt: nowIso,
+    updatedAt: nowIso,
+    answeredCorrectQuestionIds: [],
+  };
+
+  const aDelta = Math.max(0, Math.min(200, Math.floor(Number(answeredDelta) || 0)));
+  const cDelta = Math.max(0, Math.min(aDelta || 200, Math.floor(Number(correctDelta) || 0)));
+  const sDelta = Math.max(0, Math.min(50000, Math.floor(Number(scoreDelta) || 0)));
+  const gDelta = Math.max(0, Math.min(10, Math.floor(Number(gamesPlayedDelta) || 0)));
+  const nextStreak =
+    currentStreak !== undefined && Number.isFinite(Number(currentStreak))
+      ? Math.max(0, Math.floor(Number(currentStreak)))
+      : Number(prev.currentStreak) || 0;
+  const nextBestStreak = Math.max(
+    Number(prev.bestStreak) || 0,
+    nextStreak,
+    Math.max(0, Math.floor(Number(bestStreak) || 0))
+  );
+
+  let solvedIds: string[] = Array.isArray(prev.answeredCorrectQuestionIds)
+    ? prev.answeredCorrectQuestionIds.filter((x: unknown): x is string => typeof x === 'string')
+    : [];
+  if (isCorrect && typeof questionId === 'string' && questionId.trim()) {
+    const qid = questionId.trim().slice(0, 128);
+    if (!solvedIds.includes(qid)) {
+      solvedIds = [...solvedIds.slice(-199), qid];
+    }
+  }
+
+  const nextRecord = {
+    ...prev,
+    studentId: sid,
+    studentName: String(studentName || prev.studentName || 'Học sinh').trim().slice(0, 160),
+    grade: normalizeServerGameGrade(grade ?? prev.grade),
+    ...(typeof avatar === 'string' && avatar.trim() ? { avatar: avatar.trim().slice(0, 2000) } : {}),
+    ...(typeof schoolName === 'string' && schoolName.trim()
+      ? { schoolName: schoolName.trim().slice(0, 200) }
+      : {}),
+    totalAnswered: (Number(prev.totalAnswered) || 0) + aDelta,
+    totalCorrect: (Number(prev.totalCorrect) || 0) + cDelta,
+    totalScore: (Number(prev.totalScore) || 0) + sDelta,
+    currentStreak: nextStreak,
+    bestStreak: nextBestStreak,
+    gamesPlayed: (Number(prev.gamesPlayed) || 0) + gDelta,
+    lastPlayedAt: nowIso,
+    updatedAt: nowIso,
+    answeredCorrectQuestionIds: solvedIds,
+  };
+
+  serverDb.gameLeaderboard[key] = nextRecord;
+
+  // Cập nhật thống kê câu hỏi tương ứng nếu có
+  if (typeof questionId === 'string' && questionId.trim() && aDelta > 0) {
+    const qid = questionId.trim();
+    const list = serverDb.gameQuestions || [];
+    const qIdx = list.findIndex((it: any) => it && it.id === qid);
+    if (qIdx >= 0) {
+      list[qIdx] = {
+        ...list[qIdx],
+        totalAttempts: (Number(list[qIdx].totalAttempts) || 0) + aDelta,
+        totalCorrect: (Number(list[qIdx].totalCorrect) || 0) + cDelta,
+      };
+    }
+  }
+
+  serverDb.version = (serverDb.version || 1) + 1;
+  saveDatabase(serverDb);
+  res.json({ success: true, stats: nextRecord, version: serverDb.version });
 });
 
 // 11f. Đấu trường Live Quiz trong nhóm lớp

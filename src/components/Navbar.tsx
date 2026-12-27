@@ -38,6 +38,7 @@ import {
   Menu,
   PanelLeftClose,
   PanelLeftOpen,
+  Gamepad2,
 } from 'lucide-react';
 import { UserGuideModal } from './common/UserGuideModal';
 
@@ -239,6 +240,15 @@ export const Navbar: React.FC<NavbarProps> = ({
           badgeClass: 'bg-rose-500 text-white',
         },
         {
+          id: 'game_arena',
+          label: 'Trò Chơi & Đua Top',
+          shortLabel: 'Trò Chơi',
+          description: 'Luyện nhanh & xếp hạng toàn server',
+          icon: Gamepad2,
+          activeClass: 'bg-blue-600 text-white shadow-sm shadow-blue-600/20',
+          iconBgClass: 'bg-amber-100 text-amber-600',
+        },
+        {
           id: 'student_history',
           label: 'Bài Đã Làm',
           shortLabel: 'Bài Đã Làm',
@@ -324,6 +334,15 @@ export const Navbar: React.FC<NavbarProps> = ({
           description: 'Tổng kết điểm theo nhóm lớp',
           icon: Trophy,
           activeClass: 'bg-amber-500 text-white shadow-sm shadow-amber-500/20',
+          iconBgClass: 'bg-amber-100 text-amber-600',
+        },
+        {
+          id: 'game_arena',
+          label: 'Trò Chơi & Đua Top',
+          shortLabel: 'Trò Chơi',
+          description: 'Tải câu hỏi & BXH toàn server',
+          icon: Gamepad2,
+          activeClass: 'bg-blue-600 text-white shadow-sm shadow-blue-600/20',
           iconBgClass: 'bg-amber-100 text-amber-600',
         },
         {
@@ -426,6 +445,15 @@ export const Navbar: React.FC<NavbarProps> = ({
         iconBgClass: 'bg-blue-100 text-blue-600',
         badge: adminBroadcastsCount,
         badgeClass: 'bg-blue-100 text-blue-700',
+      },
+      {
+        id: 'game_arena',
+        label: 'Trò Chơi & Đua Top',
+        shortLabel: 'Trò Chơi',
+        description: 'Câu hỏi trò chơi & BXH toàn server',
+        icon: Gamepad2,
+        activeClass: 'bg-blue-600 text-white shadow-sm shadow-blue-600/20',
+        iconBgClass: 'bg-amber-100 text-amber-600',
       },
       {
         id: 'notes',
