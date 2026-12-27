@@ -7537,7 +7537,15 @@ app.get('/api/files/:filename', (req, res) => {
     }
 
     if (!fs.existsSync(filePath)) {
-      return res.status(404).send('Không tìm thấy tài liệu PDF trên máy chủ!');
+      const safeDisplayName = safeFileName
+        .replace(/^\d+-[a-f0-9]+-/, '')
+        .replace(/[&<>"']/g, (ch) =>
+          ch === '&' ? '&amp;' : ch === '<' ? '&lt;' : ch === '>' ? '&gt;' : ch === '"' ? '&quot;' : '&#39;'
+        ) || 'tai_lieu.pdf';
+      return res
+        .status(404)
+        .setHeader('Content-Type', 'text/html; charset=utf-8')
+        .send(`<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Không tìm thấy tài liệu</title><style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#f8fafc;font-family:system-ui,-apple-system,sans-serif;color:#0f172a;padding:24px;box-sizing:border-box}.card{max-width:460px;background:#fff;border:1px solid #e2e8f0;border-radius:16px;padding:24px;text-align:center;box-shadow:0 4px 20px rgba(15,23,42,.06)}h1{font-size:17px;margin:0 0 8px}p{font-size:13px;line-height:1.6;color:#475569;margin:0}.name{font-family:ui-monospace,monospace;font-size:12px;background:#f1f5f9;padding:4px 8px;border-radius:8px;display:inline-block;margin:10px 0;color:#0f172a;word-break:break-all}</style></head><body><div class="card"><h1>Không tìm thấy tài liệu PDF trên máy chủ</h1><div class="name">${safeDisplayName}</div><p>Tệp PDF cũ được lưu cục bộ trên ổ đĩa máy chủ nên đã bị mất sau khi khởi động lại hoặc chuyển môi trường. Vui lòng mở lại sổ trong mục <strong>Ghi chú</strong> và đăng lại bài học, hoặc chọn <strong>Google Drive</strong> để lưu trữ lâu dài.</p></div></body></html>`);
     }
 
     // Lấy tên hiển thị gốc nếu có

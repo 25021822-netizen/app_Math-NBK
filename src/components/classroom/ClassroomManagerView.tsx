@@ -48,6 +48,10 @@ import {
   toGoogleDrivePreviewUrl,
 } from '../../services/googleDriveService';
 import {
+  extractFsPdfId,
+  fetchPdfBlobFromFirestore,
+} from '../../services/pdfCloudCacheService';
+import {
   compareTitlesNatural,
   compareVietnamesePersonNames,
   loadPersistedSortMode,
@@ -329,6 +333,8 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
     isBlob: boolean;
     fileData?: string;
     fileUrl?: string;
+    isLoading?: boolean;
+    missingMessage?: string;
   } | null>(null);
   const [showLuckyWheelModal, setShowLuckyWheelModal] = useState<boolean>(false);
 
@@ -1305,8 +1311,29 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
         try {
           const res = await fetch(fileUrl);
           if (res.ok) {
-            const blob = await res.blob();
-            const url = URL.createObjectURL(blob);
+            const ct = (res.headers.get('content-type') || '').toLowerCase();
+            if (!ct.includes('text/html')) {
+              const blob = await res.blob();
+              const url = URL.createObjectURL(blob);
+              const link = document.createElement('a');
+              link.href = url;
+              link.download = finalFileName;
+              document.body.appendChild(link);
+              link.click();
+              document.body.removeChild(link);
+              setTimeout(() => URL.revokeObjectURL(url), 2000);
+              return;
+            }
+          }
+        } catch (fetchErr) {
+          console.warn('Không thể tải trực tiếp bằng fetch từ fileUrl:', fetchErr);
+        }
+
+        const fsPdfId = extractFsPdfId(fileUrl);
+        if (fsPdfId) {
+          const recoveredBlob = await fetchPdfBlobFromFirestore(fsPdfId);
+          if (recoveredBlob) {
+            const url = URL.createObjectURL(recoveredBlob);
             const link = document.createElement('a');
             link.href = url;
             link.download = finalFileName;
@@ -1316,8 +1343,13 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
             setTimeout(() => URL.revokeObjectURL(url), 2000);
             return;
           }
-        } catch (fetchErr) {
-          console.warn('Không thể tải trực tiếp bằng fetch từ fileUrl:', fetchErr);
+        }
+
+        if (fileUrl.startsWith('/api/files/') || fileUrl.startsWith('fspdf://')) {
+          setPdfPreviewError(
+            `Không tìm thấy tệp "${finalFileName}" trên máy chủ. Tệp cũ có thể đã bị mất sau khi khởi động lại — vui lòng đăng lại bài học từ Ghi chú hoặc tải lên tệp PDF thay thế.`
+          );
+          return;
         }
 
         if (fileUrl.startsWith('http://') || fileUrl.startsWith('https://')) {
@@ -1418,7 +1450,62 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
     try {
       if (fileUrl) {
         const drivePreviewUrl = toGoogleDrivePreviewUrl(fileUrl);
-        openOrEmbed(drivePreviewUrl || fileUrl, false);
+        if (drivePreviewUrl) {
+          openOrEmbed(drivePreviewUrl, false);
+          return;
+        }
+
+        const isServerFile = fileUrl.startsWith('/api/files/') || fileUrl.startsWith('fspdf://');
+        if (isServerFile) {
+          const safeDisplayName = fileName || 'Tai_Lieu.pdf';
+          setPdfPreviewModal({
+            fileName: safeDisplayName,
+            url: '',
+            isBlob: false,
+            fileData,
+            fileUrl,
+            isLoading: true,
+          });
+
+          if (fileUrl.startsWith('/api/files/')) {
+            try {
+              const res = await fetch(fileUrl);
+              const ct = (res.headers.get('content-type') || '').toLowerCase();
+              if (res.ok && !ct.includes('text/html')) {
+                const blob = await res.blob();
+                const blobUrl = URL.createObjectURL(blob);
+                openOrEmbed(blobUrl, true);
+                return;
+              }
+            } catch {
+              // Fall through to Firestore backup recovery
+            }
+          }
+
+          const fsPdfId = extractFsPdfId(fileUrl);
+          if (fsPdfId) {
+            const recoveredBlob = await fetchPdfBlobFromFirestore(fsPdfId);
+            if (recoveredBlob) {
+              const blobUrl = URL.createObjectURL(recoveredBlob);
+              openOrEmbed(blobUrl, true);
+              return;
+            }
+          }
+
+          setPdfPreviewModal({
+            fileName: safeDisplayName,
+            url: '',
+            isBlob: false,
+            fileData,
+            fileUrl,
+            isLoading: false,
+            missingMessage:
+              'Tệp PDF này được đăng trước đây và chỉ lưu cục bộ trên ổ đĩa máy chủ nên đã bị mất khi máy chủ khởi động lại hoặc chuyển môi trường.',
+          });
+          return;
+        }
+
+        openOrEmbed(fileUrl, false);
         return;
       }
 
@@ -6868,20 +6955,22 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                       <span>{isGoogleDriveUrl(pdfPreviewModal.fileUrl) ? 'Mở Drive' : 'Mở tab mới'}</span>
                     </a>
                   )}
-                <button
-                  type="button"
-                  onClick={() =>
-                    handleDownloadPdf(
-                      pdfPreviewModal.fileName,
-                      pdfPreviewModal.fileData,
-                      pdfPreviewModal.fileUrl
-                    )
-                  }
-                  className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  <Download size={14} />
-                  <span>Tải PDF</span>
-                </button>
+                {!pdfPreviewModal.missingMessage && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleDownloadPdf(
+                        pdfPreviewModal.fileName,
+                        pdfPreviewModal.fileData,
+                        pdfPreviewModal.fileUrl
+                      )
+                    }
+                    className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <Download size={14} />
+                    <span>Tải PDF</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={closePdfPreviewModal}
@@ -6892,12 +6981,49 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                 </button>
               </div>
             </div>
-            <div className="flex-1 bg-slate-100">
-              <iframe
-                src={pdfPreviewModal.url}
-                title={pdfPreviewModal.fileName}
-                className="w-full h-full border-0"
-              />
+            <div className="flex-1 bg-slate-100 flex items-center justify-center">
+              {pdfPreviewModal.isLoading ? (
+                <div className="text-center space-y-2 p-6 text-slate-600">
+                  <div className="w-8 h-8 border-2 border-blue-600 border-t-transparent rounded-full animate-spin mx-auto" />
+                  <p className="text-xs sm:text-sm font-semibold">Đang tải tài liệu PDF...</p>
+                </div>
+              ) : pdfPreviewModal.missingMessage ? (
+                <div className="max-w-md mx-auto p-6 bg-white rounded-2xl border border-slate-200 shadow-sm text-center space-y-3">
+                  <div className="w-11 h-11 rounded-2xl bg-amber-50 text-amber-600 border border-amber-200 flex items-center justify-center mx-auto">
+                    <FileText size={20} />
+                  </div>
+                  <h3 className="text-sm sm:text-base font-bold text-slate-900">
+                    Không tìm thấy tài liệu PDF trên máy chủ
+                  </h3>
+                  <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                    {pdfPreviewModal.missingMessage}
+                  </p>
+                  <p className="text-xs text-slate-500 leading-relaxed">
+                    Hãy mở lại sổ ghi chú gốc trong mục <strong>Ghi chú</strong> để đăng lại bài học, hoặc tải tệp PDF thay thế bằng nút chỉnh sửa bài học.
+                  </p>
+                  {userRole === 'teacher' && selectedLessonDetail && (
+                    <div className="pt-1 flex justify-center">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const targetLesson = selectedLessonDetail;
+                          closePdfPreviewModal();
+                          handleOpenEditLesson(targetLesson);
+                        }}
+                        className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer transition-colors"
+                      >
+                        Sửa bài học &amp; tải lại PDF
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <iframe
+                  src={pdfPreviewModal.url}
+                  title={pdfPreviewModal.fileName}
+                  className="w-full h-full border-0"
+                />
+              )}
             </div>
           </div>
         </div>

@@ -708,6 +708,8 @@ export interface LiveQuizSession {
   questionStartedAt?: string;
   secondsPerQuestion: number;
   timeByQuestionType?: Partial<LiveQuizTimeByType>;
+  autoAdvance?: boolean;
+  autoAdvanceDelaySeconds?: number;
   stateVersion?: number;
   questions: Question[];
   participants: Record<string, LiveQuizParticipant>;

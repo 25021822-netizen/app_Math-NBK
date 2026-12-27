@@ -43,6 +43,7 @@ import {
   deleteExamImagesFromFirestore,
   pickPreferredImageUrl,
 } from './examImageService';
+import { attachFsPdfParam, backupPdfBlobToFirestore } from './pdfCloudCacheService';
 
 // Theo dõi các đề thi đã bị xóa và đề thi vừa lưu cục bộ để chống sync ngược / tái sinh sau khi xóa
 const DELETED_EXAMS_STORAGE_KEY = 'math_liki_deleted_exam_ids';
@@ -2264,7 +2265,10 @@ export async function dbUploadPdfBlob(
     if (res.ok) {
       const data = await res.json();
       if (data?.success && data?.fileUrl) {
-        return data;
+        const fsPdfId = await backupPdfBlobToFirestore(safeBlob, fileName);
+        return fsPdfId
+          ? { ...data, fileUrl: attachFsPdfParam(data.fileUrl, fsPdfId) }
+          : data;
       }
       binaryError = data?.error || 'Máy chủ không trả về liên kết PDF hợp lệ.';
     } else if (res.status === 413) {
@@ -2296,6 +2300,10 @@ export async function dbUploadPdfBlob(
   }
 
   try {
+    const safeBlob =
+      pdfBlob.type === 'application/pdf'
+        ? pdfBlob
+        : new Blob([pdfBlob], { type: 'application/pdf' });
     const dataUrl = await new Promise<string>((resolve, reject) => {
       const reader = new FileReader();
       reader.onload = () => {
@@ -2303,9 +2311,15 @@ export async function dbUploadPdfBlob(
         else reject(new Error('Không thể đọc dữ liệu PDF.'));
       };
       reader.onerror = () => reject(new Error('Lỗi đọc dữ liệu PDF.'));
-      reader.readAsDataURL(pdfBlob);
+      reader.readAsDataURL(safeBlob);
     });
     const fallbackRes = await dbUploadPdfFile(fileName, dataUrl);
+    if (fallbackRes.success && fallbackRes.fileUrl) {
+      const fsPdfId = await backupPdfBlobToFirestore(safeBlob, fileName);
+      return fsPdfId
+        ? { ...fallbackRes, fileUrl: attachFsPdfParam(fallbackRes.fileUrl, fsPdfId) }
+        : fallbackRes;
+    }
     if (!fallbackRes.success && binaryError && !fallbackRes.error) {
       return { ...fallbackRes, error: binaryError };
     }

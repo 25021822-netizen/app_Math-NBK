@@ -103,10 +103,22 @@ const DEFAULT_TIME_BY_TYPE: LiveQuizTimeByType = {
   part_3_short_answer: 45,
 };
 
+const DEFAULT_AUTO_ADVANCE_DELAY_SECONDS = 3;
+const AUTO_ADVANCE_DELAY_OPTIONS = [0, 2, 3, 5] as const;
+
 function clampLiveSeconds(val: unknown, fallback = 30): number {
   const num = Number(val);
   if (!Number.isFinite(num)) return fallback;
   return Math.max(5, Math.min(300, Math.round(num)));
+}
+
+function clampAutoAdvanceDelay(
+  val: unknown,
+  fallback = DEFAULT_AUTO_ADVANCE_DELAY_SECONDS
+): number {
+  const num = Number(val);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(0, Math.min(15, Math.round(num)));
 }
 
 function getLiveQuestionPart(q: Question | null): keyof LiveQuizTimeByType {
@@ -423,12 +435,18 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
   const [timePart3ShortAnswer, setTimePart3ShortAnswer] = useState<number>(
     DEFAULT_TIME_BY_TYPE.part_3_short_answer
   );
+  const [autoAdvanceEnabled, setAutoAdvanceEnabled] = useState<boolean>(true);
+  const [autoAdvanceDelaySec, setAutoAdvanceDelaySec] = useState<number>(
+    DEFAULT_AUTO_ADVANCE_DELAY_SECONDS
+  );
   const [questionCountInput, setQuestionCountInput] = useState<string>('10');
   const [createError, setCreateError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [isCreating, setIsCreating] = useState<boolean>(false);
   const [isUpdatingRoom, setIsUpdatingRoom] = useState<boolean>(false);
   const transitionLockRef = useRef<boolean>(false);
+  const autoAdvancedQuestionKeyRef = useRef<string>('');
+  const handleNextQuestionRef = useRef<() => Promise<void>>(async () => {});
 
   const selectedSourceExam = useMemo(
     () => eligibleExams.find((ex) => ex.id === sourceExamId) || null,
@@ -559,6 +577,33 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
     if (!currentQuiz || currentQuiz.status !== 'in_progress') return 0;
     return Math.max(0, Math.min(100, Math.round((remainingSeconds / totalSec) * 100)));
   }, [currentQuiz, remainingSeconds, totalSec]);
+
+  const isAutoAdvanceEnabled = currentQuiz ? currentQuiz.autoAdvance !== false : true;
+  const currentAutoAdvanceDelaySec = clampAutoAdvanceDelay(
+    currentQuiz?.autoAdvanceDelaySeconds,
+    DEFAULT_AUTO_ADVANCE_DELAY_SECONDS
+  );
+  const isLastQuestion = currentQuiz
+    ? safeQuestionIndex + 1 >= currentQuiz.questions.length
+    : false;
+  const currentQuestionKey = currentQuiz
+    ? `${currentQuiz.id}_${safeQuestionIndex}_${currentQuiz.questionStartedAt || ''}`
+    : '';
+
+  const autoAdvanceTiming = useMemo(() => {
+    if (!currentQuiz || currentQuiz.status !== 'in_progress' || !currentQuiz.questionStartedAt) {
+      return { elapsedMs: 0, remainingSeconds: currentAutoAdvanceDelaySec };
+    }
+    const startedAt = new Date(currentQuiz.questionStartedAt).getTime();
+    const elapsedMs = Number.isFinite(startedAt) ? Math.max(0, nowMs - startedAt) : 0;
+    const targetMs = (totalSec + currentAutoAdvanceDelaySec) * 1000;
+    const remainingMs = Math.max(0, targetMs - elapsedMs);
+    return {
+      elapsedMs,
+      remainingSeconds: remainingMs === 0 ? 0 : Math.ceil(remainingMs / 1000),
+    };
+  }, [currentQuiz, nowMs, totalSec, currentAutoAdvanceDelaySec]);
+  const autoAdvanceRemainingSeconds = autoAdvanceTiming.remainingSeconds;
 
   const leaderboard: LiveQuizParticipant[] = useMemo(() => {
     if (!currentQuiz?.participants) return [];
@@ -695,6 +740,8 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
         currentQuestionIndex: 0,
         secondsPerQuestion: normalizedTimeByType.part_1_mcq,
         timeByQuestionType: normalizedTimeByType,
+        autoAdvance: autoAdvanceEnabled,
+        autoAdvanceDelaySeconds: clampAutoAdvanceDelay(autoAdvanceDelaySec),
         stateVersion: 1,
         questions: pickedQuestions,
         participants: {},
@@ -759,6 +806,39 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
       });
     } catch {
       setActionError('Không thể cập nhật thời gian lúc này. Vui lòng thử lại.');
+    } finally {
+      setIsUpdatingRoom(false);
+      transitionLockRef.current = false;
+    }
+  };
+
+  const handleUpdateAutoAdvance = async (enabled: boolean, delaySec?: number) => {
+    if (
+      !currentQuiz ||
+      (currentQuiz.status !== 'waiting' && currentQuiz.status !== 'in_progress') ||
+      !onSaveLiveQuiz ||
+      transitionLockRef.current ||
+      isUpdatingRoom
+    ) {
+      return;
+    }
+    const nextDelay = clampAutoAdvanceDelay(
+      delaySec !== undefined ? delaySec : currentQuiz.autoAdvanceDelaySeconds,
+      DEFAULT_AUTO_ADVANCE_DELAY_SECONDS
+    );
+    transitionLockRef.current = true;
+    setIsUpdatingRoom(true);
+    setActionError(null);
+    try {
+      await onSaveLiveQuiz({
+        ...currentQuiz,
+        autoAdvance: enabled,
+        autoAdvanceDelaySeconds: nextDelay,
+        stateVersion: (currentQuiz.stateVersion || 1) + 1,
+        updatedAt: new Date().toISOString(),
+      });
+    } catch {
+      setActionError('Không thể cập nhật chế độ tự chuyển câu lúc này. Vui lòng thử lại.');
     } finally {
       setIsUpdatingRoom(false);
       transitionLockRef.current = false;
@@ -838,6 +918,45 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
       transitionLockRef.current = false;
     }
   };
+
+  handleNextQuestionRef.current = handleNextQuestion;
+
+  // Giáo viên (host) tự động chuyển câu tiếp theo khi hết thời gian + khoảng nghỉ xem đáp án
+  useEffect(() => {
+    if (!currentQuiz || currentQuiz.status !== 'in_progress') {
+      autoAdvancedQuestionKeyRef.current = '';
+      return;
+    }
+    if (
+      !isTeacher ||
+      !isAutoAdvanceEnabled ||
+      !currentQuiz.questionStartedAt ||
+      !onSaveLiveQuiz ||
+      isUpdatingRoom ||
+      transitionLockRef.current
+    ) {
+      return;
+    }
+    if (remainingSeconds > 0) return;
+    if (autoAdvanceTiming.elapsedMs < (totalSec + currentAutoAdvanceDelaySec) * 1000) return;
+    if (!currentQuestionKey || autoAdvancedQuestionKeyRef.current === currentQuestionKey) return;
+
+    autoAdvancedQuestionKeyRef.current = currentQuestionKey;
+    void handleNextQuestionRef.current();
+  }, [
+    isTeacher,
+    currentQuiz?.id,
+    currentQuiz?.status,
+    currentQuiz?.questionStartedAt,
+    isAutoAdvanceEnabled,
+    onSaveLiveQuiz,
+    isUpdatingRoom,
+    remainingSeconds,
+    autoAdvanceTiming.elapsedMs,
+    totalSec,
+    currentAutoAdvanceDelaySec,
+    currentQuestionKey,
+  ]);
 
   const handleFinishQuiz = async () => {
     if (
@@ -1304,6 +1423,8 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
                     setTimePart1Mcq(DEFAULT_TIME_BY_TYPE.part_1_mcq);
                     setTimePart2TrueFalse(DEFAULT_TIME_BY_TYPE.part_2_true_false);
                     setTimePart3ShortAnswer(DEFAULT_TIME_BY_TYPE.part_3_short_answer);
+                    setAutoAdvanceEnabled(true);
+                    setAutoAdvanceDelaySec(DEFAULT_AUTO_ADVANCE_DELAY_SECONDS);
                   }}
                   className="text-[11px] font-semibold text-indigo-600 hover:underline cursor-pointer"
                 >
@@ -1426,6 +1547,39 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
                   </div>
                 </div>
               </div>
+
+              <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2.5">
+                <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={autoAdvanceEnabled}
+                    onChange={(e) => setAutoAdvanceEnabled(e.target.checked)}
+                    className="w-4 h-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+                  />
+                  <span className="font-bold text-slate-800 text-[11px]">
+                    Tự động chuyển sang câu mới khi hết thời gian
+                  </span>
+                </label>
+                {autoAdvanceEnabled && (
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="text-[11px] text-slate-500 font-semibold">Nghỉ xem đáp án:</span>
+                    {AUTO_ADVANCE_DELAY_OPTIONS.map((sec) => (
+                      <button
+                        key={sec}
+                        type="button"
+                        onClick={() => setAutoAdvanceDelaySec(sec)}
+                        className={`px-2 py-0.5 rounded-md text-[10px] font-bold border cursor-pointer tabular-nums ${
+                          autoAdvanceDelaySec === sec
+                            ? 'bg-indigo-600 border-indigo-600 text-white'
+                            : 'bg-white border-slate-200 text-slate-600 hover:border-indigo-300'
+                        }`}
+                      >
+                        {sec === 0 ? 'Ngay' : `${sec}s`}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
           </div>
 
@@ -1520,6 +1674,18 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
                   )}
                   s
                 </span>
+                <span className="text-slate-300">·</span>
+                <span
+                  className={`normal-case font-semibold ${
+                    isAutoAdvanceEnabled ? 'text-emerald-700' : 'text-slate-500'
+                  }`}
+                >
+                  {isAutoAdvanceEnabled
+                    ? currentAutoAdvanceDelaySec === 0
+                      ? 'Tự chuyển ngay'
+                      : `Tự chuyển sau ${currentAutoAdvanceDelaySec}s`
+                    : 'Chuyển thủ công'}
+                </span>
               </div>
               <h4 className="text-base font-extrabold text-slate-900 mt-0.5 truncate">{currentQuiz.title}</h4>
             </div>
@@ -1542,14 +1708,34 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
                     <button
                       type="button"
                       disabled={isUpdatingRoom}
+                      onClick={() => void handleUpdateAutoAdvance(!isAutoAdvanceEnabled)}
+                      className={`px-3 py-2 rounded-xl border font-bold text-xs flex items-center gap-1.5 disabled:opacity-50 cursor-pointer transition-colors ${
+                        isAutoAdvanceEnabled
+                          ? 'bg-emerald-50 border-emerald-300 text-emerald-800 hover:bg-emerald-100'
+                          : 'bg-white border-slate-300 text-slate-600 hover:bg-slate-100'
+                      }`}
+                      title={
+                        isAutoAdvanceEnabled
+                          ? 'Bấm để tắt tự động chuyển câu (giữ câu lại để giảng bài)'
+                          : 'Bấm để bật tự động chuyển câu khi hết giờ'
+                      }
+                    >
+                      <Clock size={13} />
+                      <span>
+                        {isAutoAdvanceEnabled
+                          ? `Tự chuyển: Bật (${currentAutoAdvanceDelaySec}s)`
+                          : 'Tự chuyển: Tắt'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isUpdatingRoom}
                       onClick={handleNextQuestion}
                       className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-bold text-xs flex items-center gap-1.5 shadow-2xs cursor-pointer"
                     >
                       <SkipForward size={14} />
                       <span>
-                        {safeQuestionIndex + 1 >= currentQuiz.questions.length
-                          ? 'Kết Thúc & Tổng Kết'
-                          : 'Chuyển Câu Tiếp Theo'}
+                        {isLastQuestion ? 'Kết Thúc & Tổng Kết' : 'Chuyển Câu Tiếp Theo'}
                       </span>
                     </button>
                     <button
@@ -1703,6 +1889,45 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
                         );
                       })}
                     </div>
+                    <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          disabled={isUpdatingRoom}
+                          checked={isAutoAdvanceEnabled}
+                          onChange={(e) => void handleUpdateAutoAdvance(e.target.checked)}
+                          className="w-4 h-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 disabled:opacity-50 cursor-pointer"
+                        />
+                        <span className="text-[11px] font-bold text-slate-800">
+                          Tự động chuyển sang câu mới khi hết thời gian
+                        </span>
+                      </label>
+                      {isAutoAdvanceEnabled && (
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[11px] font-semibold text-slate-500">
+                            Nghỉ xem đáp án:
+                          </span>
+                          <select
+                            disabled={isUpdatingRoom}
+                            value={currentAutoAdvanceDelaySec}
+                            onChange={(e) =>
+                              void handleUpdateAutoAdvance(true, Number(e.target.value))
+                            }
+                            className="h-7 px-2 rounded-md border border-slate-300 bg-white font-mono font-bold text-[11px] text-indigo-700 focus:outline-none focus:border-indigo-500 disabled:opacity-50"
+                          >
+                            {Array.from(
+                              new Set([...AUTO_ADVANCE_DELAY_OPTIONS, currentAutoAdvanceDelaySec])
+                            )
+                              .sort((a, b) => a - b)
+                              .map((s) => (
+                                <option key={s} value={s}>
+                                  {s === 0 ? 'Ngay lập tức' : `${s}s`}
+                                </option>
+                              ))}
+                          </select>
+                        </div>
+                      )}
+                    </div>
                   </div>
                 </div>
               )}
@@ -1780,6 +2005,33 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
                       style={{ width: `${timerProgressPercent}%` }}
                     />
                   </div>
+
+                  {remainingSeconds === 0 && isAutoAdvanceEnabled && (
+                    <div className="px-3 py-2 rounded-xl bg-sky-50 border border-sky-200 text-sky-900 text-xs font-bold flex items-center justify-between gap-2 tabular-nums">
+                      <span className="flex items-center gap-1.5">
+                        <SkipForward size={14} className="text-sky-600 shrink-0" />
+                        <span>
+                          {autoAdvanceRemainingSeconds > 0
+                            ? isLastQuestion
+                              ? `Hết giờ · Tự động kết thúc & tổng kết sau ${autoAdvanceRemainingSeconds}s...`
+                              : `Hết giờ · Tự động chuyển sang câu ${safeQuestionIndex + 2} sau ${autoAdvanceRemainingSeconds}s...`
+                            : isLastQuestion
+                              ? 'Đang tổng kết bảng điểm...'
+                              : `Đang chuyển sang câu ${safeQuestionIndex + 2}...`}
+                        </span>
+                      </span>
+                      {isTeacher && autoAdvanceRemainingSeconds > 0 && (
+                        <button
+                          type="button"
+                          disabled={isUpdatingRoom}
+                          onClick={() => void handleUpdateAutoAdvance(false)}
+                          className="px-2 py-0.5 rounded-lg bg-white border border-sky-300 text-sky-800 hover:bg-sky-100 text-[11px] font-bold cursor-pointer shrink-0"
+                        >
+                          Giữ câu này
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {/* Prompt & Attachments */}
@@ -2079,7 +2331,20 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
                         <span>
                           Đúng {evaluatedTrueFalseResult.correctCount}/{evaluatedTrueFalseResult.totalItems} ý (
                           {formatTrueFalseSummary(submittedAnswerForCurrentQ)})
-                          {localAttempt?.scoreDelta ? ` · +${localAttempt.scoreDelta} điểm` : ''}. Chờ giáo viên chuyển câu...
+                          {localAttempt?.scoreDelta ? ` · +${localAttempt.scoreDelta} điểm` : ''}.{' '}
+                          {isAutoAdvanceEnabled
+                            ? remainingSeconds === 0
+                              ? autoAdvanceRemainingSeconds > 0
+                                ? isLastQuestion
+                                  ? `Tự tổng kết sau ${autoAdvanceRemainingSeconds}s...`
+                                  : `Tự chuyển câu sau ${autoAdvanceRemainingSeconds}s...`
+                                : isLastQuestion
+                                  ? 'Đang tổng kết...'
+                                  : 'Đang chuyển câu...'
+                              : isLastQuestion
+                                ? 'Sẽ tự kết thúc khi hết giờ.'
+                                : 'Sẽ tự chuyển câu khi hết giờ.'
+                            : 'Chờ giáo viên chuyển câu...'}
                         </span>
                       </>
                     ) : evaluatedSubmittedIsCorrect === true ? (
@@ -2087,7 +2352,20 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
                         <CheckCircle2 size={16} className="text-emerald-600 shrink-0" />
                         <span>
                           Chính xác!
-                          {localAttempt?.scoreDelta ? ` (+${localAttempt.scoreDelta} điểm)` : ''} Chờ giáo viên chuyển câu tiếp theo...
+                          {localAttempt?.scoreDelta ? ` (+${localAttempt.scoreDelta} điểm)` : ''}{' '}
+                          {isAutoAdvanceEnabled
+                            ? remainingSeconds === 0
+                              ? autoAdvanceRemainingSeconds > 0
+                                ? isLastQuestion
+                                  ? `Tự tổng kết sau ${autoAdvanceRemainingSeconds}s...`
+                                  : `Tự chuyển câu sau ${autoAdvanceRemainingSeconds}s...`
+                                : isLastQuestion
+                                  ? 'Đang tổng kết...'
+                                  : 'Đang chuyển câu...'
+                              : isLastQuestion
+                                ? 'Sẽ tự kết thúc khi hết giờ.'
+                                : 'Sẽ tự chuyển câu tiếp theo khi hết giờ.'
+                            : 'Chờ giáo viên chuyển câu tiếp theo...'}
                         </span>
                       </>
                     ) : evaluatedSubmittedIsCorrect === false ? (
@@ -2095,13 +2373,39 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
                         <XCircle size={16} className="text-rose-600 shrink-0" />
                         <span>
                           Chưa chính xác (đã chọn:{' '}
-                          <strong className="font-mono">{submittedAnswerForCurrentQ}</strong>). Chờ giáo viên chuyển câu...
+                          <strong className="font-mono">{submittedAnswerForCurrentQ}</strong>).{' '}
+                          {isAutoAdvanceEnabled
+                            ? remainingSeconds === 0
+                              ? autoAdvanceRemainingSeconds > 0
+                                ? isLastQuestion
+                                  ? `Tự tổng kết sau ${autoAdvanceRemainingSeconds}s...`
+                                  : `Tự chuyển câu sau ${autoAdvanceRemainingSeconds}s...`
+                                : isLastQuestion
+                                  ? 'Đang tổng kết...'
+                                  : 'Đang chuyển câu...'
+                              : isLastQuestion
+                                ? 'Sẽ tự kết thúc khi hết giờ.'
+                                : 'Sẽ tự chuyển câu khi hết giờ.'
+                            : 'Chờ giáo viên chuyển câu...'}
                         </span>
                       </>
                     ) : (
                       <span>
                         Đã ghi nhận đáp án:{' '}
-                        <strong className="font-mono">{submittedAnswerForCurrentQ}</strong>. Chờ câu tiếp theo...
+                        <strong className="font-mono">{submittedAnswerForCurrentQ}</strong>.{' '}
+                        {isAutoAdvanceEnabled
+                          ? remainingSeconds === 0
+                            ? autoAdvanceRemainingSeconds > 0
+                              ? isLastQuestion
+                                ? `Tự tổng kết sau ${autoAdvanceRemainingSeconds}s...`
+                                : `Tự chuyển câu sau ${autoAdvanceRemainingSeconds}s...`
+                              : isLastQuestion
+                                ? 'Đang tổng kết...'
+                                : 'Đang chuyển câu...'
+                            : isLastQuestion
+                              ? 'Sẽ tự kết thúc khi hết giờ.'
+                              : 'Sẽ tự chuyển câu khi hết giờ.'
+                          : 'Chờ câu tiếp theo...'}
                       </span>
                     )}
                   </div>
@@ -2110,7 +2414,17 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
                 {!isTeacher && submittedAnswerForCurrentQ === undefined && remainingSeconds === 0 && (
                   <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs font-semibold flex items-center gap-2">
                     <Clock size={15} className="shrink-0" />
-                    <span>Đã hết thời gian cho câu này. Chờ giáo viên bấm chuyển câu tiếp theo.</span>
+                    <span>
+                      {isAutoAdvanceEnabled
+                        ? autoAdvanceRemainingSeconds > 0
+                          ? isLastQuestion
+                            ? `Đã hết thời gian cho câu này. Hệ thống sẽ tự kết thúc sau ${autoAdvanceRemainingSeconds}s...`
+                            : `Đã hết thời gian cho câu này. Hệ thống sẽ tự chuyển sang câu tiếp theo sau ${autoAdvanceRemainingSeconds}s...`
+                          : isLastQuestion
+                            ? 'Đã hết thời gian cho câu này. Đang tổng kết kết quả...'
+                            : 'Đã hết thời gian cho câu này. Đang chuyển sang câu tiếp theo...'
+                        : 'Đã hết thời gian cho câu này. Chờ giáo viên bấm chuyển câu tiếp theo.'}
+                    </span>
                   </div>
                 )}
 
