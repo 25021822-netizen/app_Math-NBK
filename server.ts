@@ -4335,7 +4335,7 @@ async function syncMigratedUserHashToFirestore(userId: string, passwordHash: str
   }
 }
 
-const SERVER_FIRESTORE_HYDRATE_COOLDOWN_MS = 30 * 60 * 1000;
+const SERVER_FIRESTORE_HYDRATE_COOLDOWN_MS = 6 * 60 * 60 * 1000;
 
 function isServerFirestoreQuotaError(err: unknown): boolean {
   const code = String((err as { code?: unknown } | null)?.code || '').toLowerCase();

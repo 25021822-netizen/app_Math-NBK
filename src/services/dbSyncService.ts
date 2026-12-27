@@ -439,6 +439,7 @@ export interface FirestoreErrorInfo {
   };
 }
 
+const ENABLE_CLIENT_FIRESTORE_LISTENERS = false;
 const FIRESTORE_QUOTA_COOLDOWN_KEY = 'math_liki_fs_quota_until';
 const FIRESTORE_QUOTA_COOLDOWN_MS = 15 * 60 * 1000;
 let firestoreQuotaExhaustedUntil = 0;
@@ -560,7 +561,7 @@ export const DEFAULT_ADMIN_PROFILE: UserProfile = {
 // Đảm bảo luôn có tài khoản Admin trên Firestore khi khởi động (không lưu plaintext password)
 let adminSeeded = false;
 async function ensureAdminSeeded() {
-  if (adminSeeded || isFirestoreQuotaCoolingDown()) return;
+  if (!ENABLE_CLIENT_FIRESTORE_LISTENERS || adminSeeded || isFirestoreQuotaCoolingDown()) return;
   adminSeeded = true;
   try {
     try {
@@ -3490,7 +3491,7 @@ export async function dbFetchClassMessages(classId: string): Promise<ClassroomCh
 
 let connectionTested = false;
 async function testConnection() {
-  if (connectionTested || isFirestoreQuotaCoolingDown()) return;
+  if (!ENABLE_CLIENT_FIRESTORE_LISTENERS || connectionTested || isFirestoreQuotaCoolingDown()) return;
   connectionTested = true;
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
@@ -3893,24 +3894,32 @@ export function subscribeUserNotifications(
     onUpdate(combined);
   };
 
-  // Nạp từ Server API làm lớp dự phòng đa thiết bị
-  fetch(`/api/db/notifications?userId=${encodeURIComponent(uid)}`)
-    .then((r) => (r.ok ? r.json() : null))
-    .then((json) => {
-      if (disposed || !json?.success) return;
-      if (Array.isArray(json.deletedIds) && json.deletedIds.length > 0) {
-        markUserNotificationsDeletedLocally(uid, json.deletedIds);
-      }
-      if (Array.isArray(json.data)) {
-        serverItems = json.data;
-        emitMerged();
-      }
+  // Nạp từ Server API làm lớp dự phòng đa thiết bị (0 lượt đọc Firestore)
+  const pollServerNotifications = () => {
+    if (disposed) return;
+    fetch(`/api/db/notifications?userId=${encodeURIComponent(uid)}`, {
+      headers: { 'Cache-Control': 'no-cache' },
     })
-    .catch(() => {});
+      .then((r) => (r.ok ? r.json() : null))
+      .then((json) => {
+        if (disposed || !json?.success) return;
+        if (Array.isArray(json.deletedIds) && json.deletedIds.length > 0) {
+          markUserNotificationsDeletedLocally(uid, json.deletedIds);
+        }
+        if (Array.isArray(json.data)) {
+          serverItems = json.data;
+          emitMerged();
+        }
+      })
+      .catch(() => {});
+  };
+  pollServerNotifications();
 
-  if (isFirestoreQuotaCoolingDown()) {
+  if (!ENABLE_CLIENT_FIRESTORE_LISTENERS || isFirestoreQuotaCoolingDown()) {
+    const notifTimer = window.setInterval(pollServerNotifications, 30_000);
     return () => {
       disposed = true;
+      window.clearInterval(notifTimer);
     };
   }
 
@@ -5000,7 +5009,7 @@ export function startDbPolling(
     }
     console.warn(`Lỗi Firestore ${label} onSnapshot:`, err);
   };
-  const quotaBlockedOnStart = isFirestoreQuotaCoolingDown();
+  const quotaBlockedOnStart = !ENABLE_CLIENT_FIRESTORE_LISTENERS || isFirestoreQuotaCoolingDown();
   const noopUnsub = () => {};
 
   // 1. Lắng nghe thay đổi User trên Firestore Real-time (ẩn mật khẩu plaintext)
@@ -5404,6 +5413,7 @@ export function startDbPolling(
   // 5c. Đọc dự phòng 1 lần từ published_exams cũ CHỈ khi cả Firestore exams & Server chưa có đề (tiết kiệm quota đọc Firestore lúc khởi động)
   const legacyPublishedTimer = setTimeout(() => {
     if (
+      !ENABLE_CLIENT_FIRESTORE_LISTENERS ||
       isFirestoreQuotaCoolingDown() ||
       stateAccumulator.exams.length > 0 ||
       firestoreExamIdSet.size > 0 ||
@@ -6090,7 +6100,8 @@ export function startDbPolling(
   // Kích hoạt nạp ngay lập tức khi mở trang / F5 để không bị trễ
   fallbackPoll(true);
 
-  const timer = setInterval(() => fallbackPoll(false), Math.max(8000, intervalMs));
+  const pollMs = !ENABLE_CLIENT_FIRESTORE_LISTENERS ? 5000 : Math.max(8000, intervalMs);
+  const timer = setInterval(() => fallbackPoll(false), pollMs);
 
   return () => {
     detachAllFirestoreListeners();
