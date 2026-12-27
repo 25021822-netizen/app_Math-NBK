@@ -4811,8 +4811,18 @@ async function hydrateDatabaseFromFirestoreOnBoot() {
         if (!raw || !sid) return;
         const key = sid.toLowerCase().replace(/[^a-z0-9_-]/g, '_') || 'student';
         const prev = lbMap[key];
+        const prevSolved = Array.isArray(prev?.answeredCorrectQuestionIds)
+          ? prev.answeredCorrectQuestionIds.filter((x: unknown): x is string => typeof x === 'string')
+          : [];
+        const rawSolved = Array.isArray(raw.answeredCorrectQuestionIds)
+          ? raw.answeredCorrectQuestionIds.filter((x: unknown): x is string => typeof x === 'string')
+          : [];
+        const unionSolvedSet = new Set<string>([...prevSolved, ...rawSolved]);
+        const unionSolved = Array.from(unionSolvedSet).slice(-5000);
+        const solvedChanged = unionSolved.length !== prevSolved.length;
         if (
           !prev ||
+          solvedChanged ||
           (Number(raw.totalAnswered) || 0) > (Number(prev.totalAnswered) || 0) ||
           (Number(raw.totalScore) || 0) > (Number(prev.totalScore) || 0) ||
           new Date(raw.updatedAt || 0).getTime() > new Date(prev.updatedAt || 0).getTime()
@@ -4826,6 +4836,7 @@ async function hydrateDatabaseFromFirestoreOnBoot() {
             totalScore: Math.max(Number(prev?.totalScore) || 0, Number(raw.totalScore) || 0),
             bestStreak: Math.max(Number(prev?.bestStreak) || 0, Number(raw.bestStreak) || 0),
             gamesPlayed: Math.max(Number(prev?.gamesPlayed) || 0, Number(raw.gamesPlayed) || 0),
+            answeredCorrectQuestionIds: unionSolved,
           };
           changed = true;
         }
@@ -7297,7 +7308,12 @@ app.post('/api/db/game/questions/save', (req, res) => {
     const correctAnswer = String(raw.correctAnswer || '').trim().slice(0, 120);
     if (!id || !prompt || !correctAnswer) return;
     const prev = map.get(id);
-    const type = raw.type === 'short_answer' ? 'short_answer' : 'mcq';
+    const type =
+      raw.type === 'short_answer'
+        ? 'short_answer'
+        : raw.type === 'true_false'
+          ? 'true_false'
+          : 'mcq';
     const diff = ['nb', 'th', 'vd', 'vdc'].includes(raw.difficulty) ? raw.difficulty : 'th';
     const sanitizedOptions =
       type === 'mcq' && Array.isArray(raw.options)
@@ -7311,6 +7327,24 @@ app.post('/api/db/game/questions/save', (req, res) => {
               : {}),
           }))
         : undefined;
+    const sanitizedTfItems =
+      type === 'true_false' && Array.isArray(raw.tfItems)
+        ? raw.tfItems.slice(0, 4).map((item: any, idx: number) => {
+            const rawSub = String(item?.subKey || '').toLowerCase();
+            const subKey = (['a', 'b', 'c', 'd'].includes(rawSub)
+              ? rawSub
+              : ['a', 'b', 'c', 'd'][idx]) as 'a' | 'b' | 'c' | 'd';
+            return {
+              subKey,
+              text: String(item?.text || '').trim().slice(0, 1200),
+              isCorrect: Boolean(item?.isCorrect),
+              ...(typeof item?.imageUrl === 'string' && item.imageUrl.trim()
+                ? { imageUrl: item.imageUrl.trim().slice(0, 2000) }
+                : {}),
+            };
+          })
+        : undefined;
+    if (type === 'true_false' && (!sanitizedTfItems || sanitizedTfItems.length < 4)) return;
     map.set(id, {
       id,
       grade: normalizeServerGameGrade(raw.grade),
@@ -7320,6 +7354,7 @@ app.post('/api/db/game/questions/save', (req, res) => {
       type,
       prompt,
       ...(sanitizedOptions ? { options: sanitizedOptions } : {}),
+      ...(sanitizedTfItems ? { tfItems: sanitizedTfItems } : {}),
       correctAnswer: type === 'mcq' ? correctAnswer.toUpperCase() : correctAnswer,
       explanation: typeof raw.explanation === 'string' ? raw.explanation.trim().slice(0, 4000) : '',
       ...(typeof raw.imageUrl === 'string' && raw.imageUrl.trim()
@@ -7414,7 +7449,7 @@ app.post('/api/db/game/stats/record', (req, res) => {
   if (isCorrect && typeof questionId === 'string' && questionId.trim()) {
     const qid = questionId.trim().slice(0, 128);
     if (!solvedIds.includes(qid)) {
-      solvedIds = [...solvedIds.slice(-199), qid];
+      solvedIds = [...solvedIds.slice(-4999), qid];
     }
   }
 

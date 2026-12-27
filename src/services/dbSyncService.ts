@@ -4239,18 +4239,36 @@ export async function dbSaveGameQuestions(items: GameQuestion[]): Promise<boolea
     .filter((it) => it && it.id && it.prompt?.trim() && it.correctAnswer?.trim())
     .map((it) => {
       DELETED_GAME_QUESTION_IDS.delete(it.id);
+      const normalizedType =
+        it.type === 'short_answer'
+          ? 'short_answer'
+          : it.type === 'true_false'
+            ? 'true_false'
+            : 'mcq';
       return cleanForFirestore({
         ...it,
         id: String(it.id).trim().slice(0, 128),
         grade: normalizeGameGrade(it.grade),
         topic: String(it.topic || 'Tổng hợp').trim().slice(0, 160),
         difficulty: ['nb', 'th', 'vd', 'vdc'].includes(it.difficulty) ? it.difficulty : 'th',
-        type: it.type === 'short_answer' ? 'short_answer' : 'mcq',
+        type: normalizedType,
         prompt: String(it.prompt).trim().slice(0, 4000),
+        ...(normalizedType === 'true_false' && Array.isArray(it.tfItems)
+          ? {
+              tfItems: it.tfItems.slice(0, 4).map((item, idx) => ({
+                subKey: (['a', 'b', 'c', 'd'].includes(item.subKey)
+                  ? item.subKey
+                  : ['a', 'b', 'c', 'd'][idx]) as 'a' | 'b' | 'c' | 'd',
+                text: String(item.text || '').trim().slice(0, 1200),
+                isCorrect: Boolean(item.isCorrect),
+                ...(item.imageUrl ? { imageUrl: String(item.imageUrl).trim().slice(0, 2000) } : {}),
+              })),
+            }
+          : {}),
         correctAnswer:
-          it.type === 'short_answer'
-            ? String(it.correctAnswer).trim().slice(0, 120)
-            : String(it.correctAnswer).trim().toUpperCase().slice(0, 120),
+          normalizedType === 'mcq'
+            ? String(it.correctAnswer).trim().toUpperCase().slice(0, 120)
+            : String(it.correctAnswer).trim().slice(0, 120),
         explanation: typeof it.explanation === 'string' ? it.explanation.trim().slice(0, 4000) : '',
         createdById: String(it.createdById || 'teacher').trim().slice(0, 128),
         createdByName: String(it.createdByName || 'Giáo viên').trim().slice(0, 160),
@@ -4364,7 +4382,7 @@ export async function dbRecordGameStats(
       gamesPlayed: (Number(prev?.gamesPlayed) || 0) + Math.max(0, Math.floor(payload.gamesPlayedDelta || 0)),
       lastPlayedAt: nowIso,
       updatedAt: nowIso,
-      answeredCorrectQuestionIds: nextSolved.slice(-200),
+      answeredCorrectQuestionIds: nextSolved.slice(-5000),
     };
     map[key] = nextRec;
     activeAccumulatorRef.gameLeaderboard = map;
@@ -4426,7 +4444,7 @@ export async function dbRecordGameStats(
           gamesPlayed: (Number(prev?.gamesPlayed) || 0) + Math.max(0, Math.floor(payload.gamesPlayedDelta || 0)),
           lastPlayedAt: nowIso,
           updatedAt: nowIso,
-          answeredCorrectQuestionIds: solvedIds.slice(-200),
+          answeredCorrectQuestionIds: solvedIds.slice(-5000),
         }) as GamePlayerStats;
         tx.set(ref, merged);
       });
@@ -5336,6 +5354,13 @@ export function startDbPolling(
         if (!raw || !sid) return;
         const key = safeGamePlayerKey(sid);
         const prev = nextMap[key];
+        const prevSolved = Array.isArray(prev?.answeredCorrectQuestionIds)
+          ? prev.answeredCorrectQuestionIds.filter((x): x is string => typeof x === 'string')
+          : [];
+        const rawSolved = Array.isArray(raw.answeredCorrectQuestionIds)
+          ? raw.answeredCorrectQuestionIds.filter((x): x is string => typeof x === 'string')
+          : [];
+        const mergedSolved = Array.from(new Set<string>([...prevSolved, ...rawSolved])).slice(-5000);
         const merged: GamePlayerStats = {
           ...prev,
           ...raw,
@@ -5345,6 +5370,7 @@ export function startDbPolling(
           totalScore: Math.max(Number(prev?.totalScore) || 0, Number(raw.totalScore) || 0),
           bestStreak: Math.max(Number(prev?.bestStreak) || 0, Number(raw.bestStreak) || 0),
           gamesPlayed: Math.max(Number(prev?.gamesPlayed) || 0, Number(raw.gamesPlayed) || 0),
+          answeredCorrectQuestionIds: mergedSolved,
         };
         if (!prev || JSON.stringify(merged) !== JSON.stringify(prev)) {
           nextMap[key] = merged;
@@ -5873,6 +5899,13 @@ export function startDbPolling(
                 if (!raw || !raw.studentId) return;
                 const key = safeGamePlayerKey(raw.studentId || k);
                 const prev = lbMap[key];
+                const prevSolved = Array.isArray(prev?.answeredCorrectQuestionIds)
+                  ? prev.answeredCorrectQuestionIds.filter((x): x is string => typeof x === 'string')
+                  : [];
+                const rawSolved = Array.isArray(raw.answeredCorrectQuestionIds)
+                  ? raw.answeredCorrectQuestionIds.filter((x): x is string => typeof x === 'string')
+                  : [];
+                const mergedSolved = Array.from(new Set<string>([...prevSolved, ...rawSolved])).slice(-5000);
                 const merged: GamePlayerStats = {
                   ...prev,
                   ...raw,
@@ -5881,6 +5914,7 @@ export function startDbPolling(
                   totalScore: Math.max(Number(prev?.totalScore) || 0, Number(raw.totalScore) || 0),
                   bestStreak: Math.max(Number(prev?.bestStreak) || 0, Number(raw.bestStreak) || 0),
                   gamesPlayed: Math.max(Number(prev?.gamesPlayed) || 0, Number(raw.gamesPlayed) || 0),
+                  answeredCorrectQuestionIds: mergedSolved,
                 };
                 if (!prev || JSON.stringify(merged) !== JSON.stringify(prev)) {
                   lbMap[key] = merged;

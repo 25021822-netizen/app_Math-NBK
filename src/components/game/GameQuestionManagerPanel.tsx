@@ -2,15 +2,21 @@ import React, { useMemo, useState } from 'react';
 import {
   Exam,
   GameQuestion,
-  GameQuestionOption,
   GameQuestionType,
-  Question,
+  GameTrueFalseItem,
   QuestionBankItem,
   QuestionDifficulty,
   TeachingSubject,
   UserProfile,
 } from '../../types/math';
 import { MathView } from '../MathView';
+import {
+  formatTrueFalseAnswerKey,
+  formatTrueFalseReadable,
+  getGameQuestionTimeLimit,
+  getGameQuestionTypeLabel,
+  mapExamQuestionToGameQuestion,
+} from './gamePool';
 import {
   CheckCircle2,
   Edit3,
@@ -55,82 +61,12 @@ C. -3
 D. 6
 Đáp án: B`;
 
-function mapQuestionToGameQuestion(
-  q: Question,
-  fallbackGrade: 10 | 11 | 12,
-  fallbackTopic: string,
-  fallbackSubject: TeachingSubject,
-  user: UserProfile,
-  idPrefix: string
-): GameQuestion | null {
-  if (q.part !== 'part_1_mcq' && q.part !== 'part_3_short_answer') return null;
-  const promptText = [q.prompt, q.latex ? `$$${q.latex}$$` : '']
-    .filter((s) => s && s.trim())
-    .join('\n')
-    .trim();
-  const correct = String(q.correctAnswer || '').trim();
-  if (!promptText || !correct) return null;
-
-  const grade: 10 | 11 | 12 =
-    q.grade === 10 || q.grade === 11 || q.grade === 12 ? q.grade : fallbackGrade;
-  const difficulty: QuestionDifficulty =
-    q.difficulty && ['nb', 'th', 'vd', 'vdc'].includes(q.difficulty) ? q.difficulty : 'th';
-  const nowIso = new Date().toISOString();
-  const imgUrl = q.imageAttachment || q.pdfAttachmentUrl;
-
-  if (q.part === 'part_1_mcq') {
-    const opts: GameQuestionOption[] = (['A', 'B', 'C', 'D'] as const).map((k) => {
-      const found = (q.options || []).find((o) => o.key === k);
-      const txt = [found?.text || '', found?.latex ? `$${found.latex}$` : '']
-        .filter((s) => s.trim())
-        .join(' ')
-        .trim();
-      return {
-        key: k,
-        text: txt || k,
-        ...(found?.imageUrl ? { imageUrl: found.imageUrl } : {}),
-      };
-    });
-    return {
-      id: `${idPrefix}_${q.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      grade,
-      subject: fallbackSubject,
-      topic: (q.topic || fallbackTopic || 'Tổng hợp').trim().slice(0, 160),
-      difficulty,
-      type: 'mcq',
-      prompt: promptText.slice(0, 4000),
-      options: opts,
-      correctAnswer: correct.toUpperCase().slice(0, 1),
-      explanation: (q.explanation || '').trim().slice(0, 4000),
-      ...(imgUrl ? { imageUrl: imgUrl } : {}),
-      createdById: user.id,
-      createdByName: user.name,
-      createdAt: nowIso,
-      updatedAt: nowIso,
-      totalAttempts: 0,
-      totalCorrect: 0,
-    };
-  }
-
-  return {
-    id: `${idPrefix}_${q.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-    grade,
-    subject: fallbackSubject,
-    topic: (q.topic || fallbackTopic || 'Tổng hợp').trim().slice(0, 160),
-    difficulty,
-    type: 'short_answer',
-    prompt: promptText.slice(0, 4000),
-    correctAnswer: correct.slice(0, 120),
-    explanation: (q.explanation || '').trim().slice(0, 4000),
-    ...(imgUrl ? { imageUrl: imgUrl } : {}),
-    createdById: user.id,
-    createdByName: user.name,
-    createdAt: nowIso,
-    updatedAt: nowIso,
-    totalAttempts: 0,
-    totalCorrect: 0,
-  };
-}
+const EMPTY_TF_ITEMS = (): GameTrueFalseItem[] => [
+  { subKey: 'a', text: '', isCorrect: true },
+  { subKey: 'b', text: '', isCorrect: false },
+  { subKey: 'c', text: '', isCorrect: true },
+  { subKey: 'd', text: '', isCorrect: false },
+];
 
 function parseBulkMcqText(
   rawText: string,
@@ -247,6 +183,7 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
   const [optC, setOptC] = useState<string>('');
   const [optD, setOptD] = useState<string>('');
   const [correctMcq, setCorrectMcq] = useState<'A' | 'B' | 'C' | 'D'>('A');
+  const [tfItems, setTfItems] = useState<GameTrueFalseItem[]>(() => EMPTY_TF_ITEMS());
   const [correctShort, setCorrectShort] = useState<string>('');
   const [explanation, setExplanation] = useState<string>('');
 
@@ -277,6 +214,7 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
     setOptC('');
     setOptD('');
     setCorrectMcq('A');
+    setTfItems(EMPTY_TF_ITEMS());
     setCorrectShort('');
     setExplanation('');
   };
@@ -293,12 +231,21 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
       setNotice({ type: 'error', text: 'Vui lòng nhập đầy đủ cả 4 phương án A, B, C, D.' });
       return;
     }
+    if (qType === 'true_false' && tfItems.some((it) => !it.text.trim())) {
+      setNotice({ type: 'error', text: 'Vui lòng nhập đầy đủ cả 4 mệnh đề a, b, c, d.' });
+      return;
+    }
     if (qType === 'short_answer' && !correctShort.trim()) {
       setNotice({ type: 'error', text: 'Vui lòng nhập đáp án đúng cho câu trả lời ngắn.' });
       return;
     }
 
     const nowIso = new Date().toISOString();
+    const cleanedTfItems = tfItems.map((it) => ({
+      subKey: it.subKey,
+      text: it.text.trim(),
+      isCorrect: Boolean(it.isCorrect),
+    }));
     const item: GameQuestion = {
       id: editingId || `gq_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       grade,
@@ -316,8 +263,15 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
               { key: 'D', text: optD.trim() },
             ],
           }
-        : {}),
-      correctAnswer: qType === 'mcq' ? correctMcq : correctShort.trim(),
+        : qType === 'true_false'
+          ? { tfItems: cleanedTfItems }
+          : {}),
+      correctAnswer:
+        qType === 'mcq'
+          ? correctMcq
+          : qType === 'true_false'
+            ? formatTrueFalseAnswerKey(cleanedTfItems)
+            : correctShort.trim(),
       explanation: explanation.trim(),
       createdById: currentUser.id,
       createdByName: currentUser.name,
@@ -394,7 +348,12 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
       const exGrade: 10 | 11 | 12 =
         selectedExam.grade === 10 || selectedExam.grade === 11 ? selectedExam.grade : importGrade;
       return (selectedExam.questions || [])
-        .filter((q) => q.part === 'part_1_mcq' || q.part === 'part_3_short_answer')
+        .filter(
+          (q) =>
+            q.part === 'part_1_mcq' ||
+            q.part === 'part_2_true_false' ||
+            q.part === 'part_3_short_answer'
+        )
         .map((q) => ({
           id: q.id,
           question: q,
@@ -403,7 +362,12 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
         }));
     }
     return (questionBank || [])
-      .filter((b) => b.question?.part === 'part_1_mcq' || b.question?.part === 'part_3_short_answer')
+      .filter(
+        (b) =>
+          b.question?.part === 'part_1_mcq' ||
+          b.question?.part === 'part_2_true_false' ||
+          b.question?.part === 'part_3_short_answer'
+      )
       .map((b) => ({
         id: b.id,
         question: b.question,
@@ -419,15 +383,17 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
       setNotice({ type: 'error', text: 'Vui lòng tick chọn ít nhất 1 câu hỏi để đưa vào trò chơi.' });
       return;
     }
+    const prefix = importSource === 'exams' ? 'gq_ex' : 'gq_qb';
     const converted = picked
       .map((c) =>
-        mapQuestionToGameQuestion(
+        mapExamQuestionToGameQuestion(
           c.question,
           c.grade,
           c.topic,
           importSubject,
-          currentUser,
-          importSource === 'exams' ? 'gq_ex' : 'gq_qb'
+          { id: currentUser.id, name: currentUser.name },
+          `${prefix}_${c.question.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          importSource === 'exams' ? selectedExam?.title : 'Ngân hàng câu hỏi'
         )
       )
       .filter((x): x is GameQuestion => Boolean(x));
@@ -474,6 +440,18 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
         (['A', 'B', 'C', 'D'].includes(q.correctAnswer.toUpperCase())
           ? q.correctAnswer.toUpperCase()
           : 'A') as 'A' | 'B' | 'C' | 'D'
+      );
+    } else if (q.type === 'true_false') {
+      const existing = q.tfItems || [];
+      setTfItems(
+        (['a', 'b', 'c', 'd'] as const).map((subKey, idx) => {
+          const found = existing.find((it) => it.subKey === subKey) || existing[idx];
+          return {
+            subKey,
+            text: found?.text || '',
+            isCorrect: Boolean(found?.isCorrect),
+          };
+        })
       );
     } else {
       setCorrectShort(q.correctAnswer);
@@ -601,10 +579,10 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
                 onChange={(e) => setDifficulty(e.target.value as QuestionDifficulty)}
                 className="w-full h-9 px-2.5 rounded-xl border border-slate-300 bg-white focus:outline-none focus:border-blue-600"
               >
-                <option value="nb">Nhận biết (+10đ)</option>
-                <option value="th">Thông hiểu (+15đ)</option>
-                <option value="vd">Vận dụng (+20đ)</option>
-                <option value="vdc">Vận dụng cao (+25đ)</option>
+                <option value="nb">Nhận biết</option>
+                <option value="th">Thông hiểu</option>
+                <option value="vd">Vận dụng</option>
+                <option value="vdc">Vận dụng cao</option>
               </select>
             </div>
             <div className="space-y-1">
@@ -614,8 +592,9 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
                 onChange={(e) => setQType(e.target.value as GameQuestionType)}
                 className="w-full h-9 px-2.5 rounded-xl border border-slate-300 bg-white focus:outline-none focus:border-blue-600"
               >
-                <option value="mcq">Trắc nghiệm (A/B/C/D)</option>
-                <option value="short_answer">Trả lời ngắn</option>
+                <option value="mcq">Trắc nghiệm (90s)</option>
+                <option value="true_false">Đúng / Sai (180s)</option>
+                <option value="short_answer">Trả lời ngắn (180s)</option>
               </select>
             </div>
             <div className="space-y-1 col-span-2 sm:col-span-1">
@@ -687,6 +666,69 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
                 Bấm vào ô chữ cái A/B/C/D để chọn đáp án đúng (hiện đang chọn:{' '}
                 <strong className="text-emerald-700">{correctMcq}</strong>).
               </p>
+            </div>
+          ) : qType === 'true_false' ? (
+            <div className="space-y-2.5">
+              <label className="font-semibold text-slate-700 block">
+                4 mệnh đề Đúng / Sai (học sinh phải chọn đúng cả 4 ý để nhận +1 điểm)
+              </label>
+              <div className="space-y-2">
+                {tfItems.map((item, idx) => (
+                  <div key={item.subKey} className="flex items-center gap-2">
+                    <span className="w-7 h-9 rounded-lg bg-slate-100 border border-slate-200 font-mono font-bold text-slate-700 flex items-center justify-center shrink-0">
+                      {item.subKey}
+                    </span>
+                    <input
+                      type="text"
+                      value={item.text}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setTfItems((prev) =>
+                          prev.map((row, rIdx) => (rIdx === idx ? { ...row, text: val } : row))
+                        );
+                      }}
+                      placeholder={`Nội dung mệnh đề ${item.subKey}...`}
+                      className="flex-1 h-9 px-3 rounded-xl border border-slate-300 bg-white focus:outline-none focus:border-blue-600"
+                    />
+                    <div className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-slate-100 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setTfItems((prev) =>
+                            prev.map((row, rIdx) =>
+                              rIdx === idx ? { ...row, isCorrect: true } : row
+                            )
+                          )
+                        }
+                        className={`px-2.5 h-8 rounded-md text-[11px] font-bold cursor-pointer ${
+                          item.isCorrect
+                            ? 'bg-emerald-600 text-white'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Đúng
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setTfItems((prev) =>
+                            prev.map((row, rIdx) =>
+                              rIdx === idx ? { ...row, isCorrect: false } : row
+                            )
+                          )
+                        }
+                        className={`px-2.5 h-8 rounded-md text-[11px] font-bold cursor-pointer ${
+                          !item.isCorrect
+                            ? 'bg-rose-600 text-white'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Sai
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
             </div>
           ) : (
             <div className="space-y-1 max-w-xs">
@@ -894,7 +936,7 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
 
           {importCandidates.length === 0 ? (
             <div className="p-6 rounded-xl bg-slate-50 border border-dashed border-slate-300 text-center text-slate-500">
-              Nguồn này hiện chưa có câu hỏi Trắc nghiệm hoặc Trả lời ngắn phù hợp.
+              Nguồn này hiện chưa có câu hỏi Trắc nghiệm, Đúng / Sai hoặc Trả lời ngắn phù hợp.
             </div>
           ) : (
             <>
@@ -944,8 +986,12 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
                       <div className="min-w-0 flex-1 space-y-0.5">
                         <div className="text-[11px] text-slate-500">
                           Khối {c.grade} ·{' '}
-                          {c.question.part === 'part_1_mcq' ? 'Trắc nghiệm' : 'Trả lời ngắn'} ·{' '}
-                          {c.topic}
+                          {c.question.part === 'part_1_mcq'
+                            ? 'Trắc nghiệm (90s)'
+                            : c.question.part === 'part_2_true_false'
+                              ? 'Đúng / Sai (180s)'
+                              : 'Trả lời ngắn (180s)'}{' '}
+                          · {c.topic}
                         </div>
                         <div className="text-slate-800 line-clamp-2">
                           <MathView math={c.question.prompt} />
@@ -1038,7 +1084,11 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
                       <span aria-hidden="true">·</span>
                       <span>{DIFF_LABELS[q.difficulty] || 'Thông hiểu'}</span>
                       <span aria-hidden="true">·</span>
-                      <span>{q.type === 'mcq' ? 'Trắc nghiệm' : 'Trả lời ngắn'}</span>
+                      <span>
+                        {getGameQuestionTypeLabel(q.type)} ({getGameQuestionTimeLimit(q.type)}s)
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>+1đ</span>
                       {attempts > 0 && (
                         <>
                           <span aria-hidden="true">·</span>
@@ -1052,7 +1102,12 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
                       <MathView math={q.prompt} />
                     </div>
                     <div className="text-[11px] text-slate-500">
-                      Đáp án: <strong className="font-mono text-emerald-700">{q.correctAnswer}</strong>
+                      Đáp án:{' '}
+                      <strong className="font-mono text-emerald-700">
+                        {q.type === 'true_false'
+                          ? formatTrueFalseReadable(q.tfItems, q.correctAnswer)
+                          : q.correctAnswer}
+                      </strong>
                     </div>
                   </div>
 

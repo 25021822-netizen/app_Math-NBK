@@ -742,13 +742,26 @@ export interface DatabaseHealthReport {
 // ==========================================
 // TRÒ CHƠI LUYỆN TẬP & BẢNG XẾP HẠNG TOÀN SERVER
 // ==========================================
-export type GameMode = 'speed_60' | 'survival_3' | 'practice';
+export type GameMode = 'unified_random';
 
-export type GameQuestionType = 'mcq' | 'short_answer';
+export type GameQuestionType = 'mcq' | 'true_false' | 'short_answer';
+
+export const GAME_TIME_BY_TYPE: Record<GameQuestionType, number> = {
+  mcq: 90,
+  true_false: 180,
+  short_answer: 180,
+};
 
 export interface GameQuestionOption {
   key: 'A' | 'B' | 'C' | 'D';
   text: string;
+  imageUrl?: string;
+}
+
+export interface GameTrueFalseItem {
+  subKey: 'a' | 'b' | 'c' | 'd';
+  text: string;
+  isCorrect: boolean;
   imageUrl?: string;
 }
 
@@ -761,6 +774,7 @@ export interface GameQuestion {
   type: GameQuestionType;
   prompt: string;
   options?: GameQuestionOption[];
+  tfItems?: GameTrueFalseItem[];
   correctAnswer: string;
   explanation?: string;
   imageUrl?: string;
@@ -770,6 +784,7 @@ export interface GameQuestion {
   updatedAt?: string;
   totalAttempts?: number;
   totalCorrect?: number;
+  sourceLabel?: string;
 }
 
 export interface GamePlayerStats {

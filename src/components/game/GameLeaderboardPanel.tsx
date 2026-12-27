@@ -10,7 +10,7 @@ interface GameLeaderboardPanelProps {
 }
 
 type GradeFilter = 'all' | 10 | 11 | 12;
-type SortBy = 'totalAnswered' | 'totalCorrect' | 'totalScore' | 'bestStreak';
+type SortBy = 'totalScore' | 'totalAnswered' | 'bestStreak';
 
 interface RankedStudentRow {
   studentId: string;
@@ -42,7 +42,7 @@ export const GameLeaderboardPanel: React.FC<GameLeaderboardPanelProps> = ({
   gameLeaderboard,
 }) => {
   const [gradeFilter, setGradeFilter] = useState<GradeFilter>('all');
-  const [sortBy, setSortBy] = useState<SortBy>('totalAnswered');
+  const [sortBy, setSortBy] = useState<SortBy>('totalScore');
   const [searchQuery, setSearchQuery] = useState<string>('');
 
   const myKey = safeGamePlayerKey(currentUser.id);
@@ -108,9 +108,9 @@ export const GameLeaderboardPanel: React.FC<GameLeaderboardPanelProps> = ({
     // Sắp xếp theo tiêu chí chính + tiêu chí phụ ổn định
     list.sort((a, b) => {
       if (b[sortBy] !== a[sortBy]) return b[sortBy] - a[sortBy];
-      if (b.totalAnswered !== a.totalAnswered) return b.totalAnswered - a.totalAnswered;
-      if (b.totalCorrect !== a.totalCorrect) return b.totalCorrect - a.totalCorrect;
       if (b.totalScore !== a.totalScore) return b.totalScore - a.totalScore;
+      if (b.totalCorrect !== a.totalCorrect) return b.totalCorrect - a.totalCorrect;
+      if (b.totalAnswered !== a.totalAnswered) return b.totalAnswered - a.totalAnswered;
       return a.studentName.localeCompare(b.studentName, 'vi');
     });
 
@@ -205,7 +205,7 @@ export const GameLeaderboardPanel: React.FC<GameLeaderboardPanelProps> = ({
               </div>
             </div>
             <div>
-              <div className="text-slate-400">Điểm game</div>
+              <div className="text-slate-400">Điểm (Câu đúng)</div>
               <div className="text-base font-mono font-extrabold text-amber-300">
                 {myGlobalRow.totalScore}
               </div>
@@ -244,9 +244,8 @@ export const GameLeaderboardPanel: React.FC<GameLeaderboardPanelProps> = ({
           <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100">
             {(
               [
+                { id: 'totalScore' as const, label: 'Điểm (Câu đúng)' },
                 { id: 'totalAnswered' as const, label: 'Tổng câu làm' },
-                { id: 'totalCorrect' as const, label: 'Câu đúng' },
-                { id: 'totalScore' as const, label: 'Điểm game' },
                 { id: 'bestStreak' as const, label: 'Chuỗi đúng' },
               ] as const
             ).map((s) => (
@@ -289,9 +288,11 @@ export const GameLeaderboardPanel: React.FC<GameLeaderboardPanelProps> = ({
           {gradeFilter === 'all' ? 'trên toàn server' : `thuộc Khối ${gradeFilter}`}
         </span>
         <span aria-hidden="true">·</span>
-        <span>{activePlayersCount} học sinh đã tham gia chơi</span>
+        <span>{activePlayersCount} học sinh đã tham gia</span>
         <span aria-hidden="true">·</span>
         <span>Tổng {totalQuestionsSolved.toLocaleString('vi-VN')} lượt câu hỏi đã hoàn thành</span>
+        <span aria-hidden="true">·</span>
+        <span>Quy tắc: 1 câu đúng = 1 điểm bất kể dạng</span>
       </div>
 
       {/* Top 3 Podium */}
@@ -349,18 +350,14 @@ export const GameLeaderboardPanel: React.FC<GameLeaderboardPanelProps> = ({
                       ? `${p.totalScore}đ`
                       : sortBy === 'bestStreak'
                         ? `${p.bestStreak}`
-                        : sortBy === 'totalCorrect'
-                          ? `${p.totalCorrect}`
-                          : `${p.totalAnswered}`}
+                        : `${p.totalAnswered}`}
                   </div>
                   <div className="text-[11px] text-slate-500">
                     {sortBy === 'totalScore'
                       ? 'điểm'
                       : sortBy === 'bestStreak'
                         ? 'chuỗi'
-                        : sortBy === 'totalCorrect'
-                          ? 'câu đúng'
-                          : 'câu làm'}
+                        : 'câu làm'}
                   </div>
                 </div>
               </div>
@@ -382,7 +379,7 @@ export const GameLeaderboardPanel: React.FC<GameLeaderboardPanelProps> = ({
                 <th className="py-3 px-3 font-semibold text-right whitespace-nowrap">Câu đúng</th>
                 <th className="py-3 px-3 font-semibold text-right whitespace-nowrap">Tỉ lệ</th>
                 <th className="py-3 px-3 font-semibold text-right whitespace-nowrap">Chuỗi cao nhất</th>
-                <th className="py-3 px-4 font-semibold text-right whitespace-nowrap">Điểm game</th>
+                <th className="py-3 px-4 font-semibold text-right whitespace-nowrap">Điểm (Câu đúng)</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">

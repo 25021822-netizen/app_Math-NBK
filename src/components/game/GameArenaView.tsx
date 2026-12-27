@@ -16,6 +16,7 @@ import {
 import { GamePlayPanel } from './GamePlayPanel';
 import { GameLeaderboardPanel } from './GameLeaderboardPanel';
 import { GameQuestionManagerPanel } from './GameQuestionManagerPanel';
+import { buildSharedGamePool } from './gamePool';
 import { Gamepad2, RefreshCw, Trophy, Upload } from 'lucide-react';
 
 interface GameArenaViewProps {
@@ -47,6 +48,16 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
 
   const myKey = safeGamePlayerKey(currentUser.id);
   const myStats = gameLeaderboard[myKey] || null;
+
+  const sharedPool = useMemo(
+    () => buildSharedGamePool(gameQuestions, questionBank, examsList),
+    [gameQuestions, questionBank, examsList]
+  );
+
+  const mySolvedInPoolCount = useMemo(() => {
+    const solvedSet = new Set(myStats?.answeredCorrectQuestionIds || []);
+    return sharedPool.reduce((sum, q) => (solvedSet.has(q.id) ? sum + 1 : sum), 0);
+  }, [myStats?.answeredCorrectQuestionIds, sharedPool]);
 
   const totalServerStudents = useMemo(
     () => (allUsers || []).filter((u) => u && u.role === 'student' && u.status !== 'rejected').length,
@@ -98,10 +109,9 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                 Trò Chơi Luyện Tập & Đua Top Server
               </h1>
               <p className="text-xs text-slate-500 tabular-nums">
-                {gameQuestions.length} câu hỏi trong kho
-                {' · '}
-                {totalServerStudents} học sinh trên toàn server
-                {myStats ? ` · Bạn đã làm ${myStats.totalAnswered} câu` : ''}
+                Đã làm đúng {mySolvedInPoolCount}/{sharedPool.length} câu trong kho đề chung
+                {' · '}Mỗi câu đúng +1 điểm
+                {' · '}{totalServerStudents} học sinh trên toàn server
               </p>
             </div>
           </div>
@@ -165,7 +175,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       {activeTab === 'play' && (
         <GamePlayPanel
           currentUser={currentUser}
-          gameQuestions={gameQuestions}
+          sharedPool={sharedPool}
           myStats={myStats}
           isTeacherOrAdmin={isTeacherOrAdmin}
           onRecordAnswer={handleRecordAnswer}

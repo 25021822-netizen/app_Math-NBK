@@ -66,7 +66,7 @@ service cloud.firestore {
         && request.resource.data.topic is string
         && request.resource.data.topic.size() <= 160
         && request.resource.data.difficulty in ['nb', 'th', 'vd', 'vdc']
-        && request.resource.data.type in ['mcq', 'short_answer']
+        && request.resource.data.type in ['mcq', 'true_false', 'short_answer']
         && request.resource.data.prompt is string
         && request.resource.data.prompt.size() > 0
         && request.resource.data.prompt.size() <= 4000
