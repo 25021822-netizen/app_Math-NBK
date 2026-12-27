@@ -439,7 +439,63 @@ export interface FirestoreErrorInfo {
   };
 }
 
+const FIRESTORE_QUOTA_COOLDOWN_KEY = 'math_liki_fs_quota_until';
+const FIRESTORE_QUOTA_COOLDOWN_MS = 15 * 60 * 1000;
+let firestoreQuotaExhaustedUntil = 0;
+let lastQuotaWarnAt = 0;
+
+function readQuotaCooldownFromStorage(): number {
+  if (firestoreQuotaExhaustedUntil > Date.now()) return firestoreQuotaExhaustedUntil;
+  try {
+    const raw = typeof sessionStorage !== 'undefined'
+      ? sessionStorage.getItem(FIRESTORE_QUOTA_COOLDOWN_KEY)
+      : null;
+    const parsed = raw ? Number(raw) : 0;
+    if (Number.isFinite(parsed) && parsed > Date.now()) {
+      firestoreQuotaExhaustedUntil = parsed;
+      return parsed;
+    }
+  } catch {}
+  return 0;
+}
+
+export function isFirestoreQuotaError(error: unknown): boolean {
+  const code = String((error as { code?: unknown } | null)?.code || '').toLowerCase();
+  const msg = String((error as { message?: unknown } | null)?.message || error || '').toLowerCase();
+  return (
+    code === 'resource-exhausted' ||
+    msg.includes('resource-exhausted') ||
+    msg.includes('quota limit exceeded') ||
+    msg.includes('quota exceeded') ||
+    msg.includes('free daily read units')
+  );
+}
+
+export function isFirestoreQuotaCoolingDown(): boolean {
+  return readQuotaCooldownFromStorage() > Date.now();
+}
+
+export function markFirestoreQuotaExhausted(source?: string): void {
+  const until = Date.now() + FIRESTORE_QUOTA_COOLDOWN_MS;
+  firestoreQuotaExhaustedUntil = until;
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.setItem(FIRESTORE_QUOTA_COOLDOWN_KEY, String(until));
+    }
+  } catch {}
+  if (Date.now() - lastQuotaWarnAt > 30_000) {
+    lastQuotaWarnAt = Date.now();
+    console.warn(
+      `[Firestore Quota] Đã chạm giới hạn lượt đọc miễn phí trong ngày${source ? ` (${source})` : ''}. Ứng dụng tự động chuyển sang đồng bộ qua máy chủ cục bộ (/api/db/*) trong 15 phút.`
+    );
+  }
+}
+
 export function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null): never {
+  if (isFirestoreQuotaError(error)) {
+    markFirestoreQuotaExhausted(path || operationType);
+    throw new Error('Firestore daily read quota exceeded; falling back to server sync.');
+  }
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
@@ -504,7 +560,7 @@ export const DEFAULT_ADMIN_PROFILE: UserProfile = {
 // Đảm bảo luôn có tài khoản Admin trên Firestore khi khởi động (không lưu plaintext password)
 let adminSeeded = false;
 async function ensureAdminSeeded() {
-  if (adminSeeded) return;
+  if (adminSeeded || isFirestoreQuotaCoolingDown()) return;
   adminSeeded = true;
   try {
     try {
@@ -513,7 +569,12 @@ async function ensureAdminSeeded() {
       if (oldSnap.exists()) {
         await deleteDoc(oldRef);
       }
-    } catch {}
+    } catch (e) {
+      if (isFirestoreQuotaError(e)) {
+        markFirestoreQuotaExhausted('ensureAdminSeeded');
+        return;
+      }
+    }
 
     const adminRef = doc(db, 'users', DEFAULT_ADMIN_PROFILE.id);
     const snap = await getDoc(adminRef);
@@ -527,6 +588,10 @@ async function ensureAdminSeeded() {
       }
     }
   } catch (err) {
+    if (isFirestoreQuotaError(err)) {
+      markFirestoreQuotaExhausted('ensureAdminSeeded');
+      return;
+    }
     console.warn('Lỗi kiểm tra admin Firestore:', err);
   }
 }
@@ -3425,11 +3490,15 @@ export async function dbFetchClassMessages(classId: string): Promise<ClassroomCh
 
 let connectionTested = false;
 async function testConnection() {
-  if (connectionTested) return;
+  if (connectionTested || isFirestoreQuotaCoolingDown()) return;
   connectionTested = true;
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
+    if (isFirestoreQuotaError(error)) {
+      markFirestoreQuotaExhausted('testConnection');
+      return;
+    }
     if (error instanceof Error && error.message.includes('the client is offline')) {
       console.error('Please check your Firebase configuration.');
     }
@@ -3839,13 +3908,20 @@ export function subscribeUserNotifications(
     })
     .catch(() => {});
 
+  if (isFirestoreQuotaCoolingDown()) {
+    return () => {
+      disposed = true;
+    };
+  }
+
   const q = query(
     collection(db, 'user_notifications'),
     where('userId', '==', uid),
     limit(MAX_USER_NOTIFICATIONS)
   );
 
-  const unsub = onSnapshot(
+  let unsub: (() => void) | null = null;
+  unsub = onSnapshot(
     q,
     (snapshot) => {
       const next: PushNotificationItem[] = [];
@@ -3859,6 +3935,12 @@ export function subscribeUserNotifications(
       emitMerged();
     },
     (err) => {
+      if (isFirestoreQuotaError(err)) {
+        markFirestoreQuotaExhausted('user_notifications');
+        unsub?.();
+        unsub = null;
+        return;
+      }
       try {
         handleFirestoreError(err, OperationType.LIST, 'user_notifications');
       } catch (wrapped) {
@@ -3869,7 +3951,7 @@ export function subscribeUserNotifications(
 
   return () => {
     disposed = true;
-    unsub();
+    unsub?.();
   };
 }
 
@@ -4888,9 +4970,44 @@ export function startDbPolling(
   activeAccumulatorRef = stateAccumulator;
   activeDispatchRef = dispatchUpdate;
 
+  const firestoreUnsubs: Array<() => void> = [];
+  let listenersDetached = false;
+  const detachAllFirestoreListeners = () => {
+    if (listenersDetached) return;
+    listenersDetached = true;
+    while (firestoreUnsubs.length > 0) {
+      const fn = firestoreUnsubs.pop();
+      try {
+        fn?.();
+      } catch {}
+    }
+  };
+  const registerUnsub = (fn: () => void) => {
+    if (listenersDetached) {
+      try {
+        fn();
+      } catch {}
+      return fn;
+    }
+    firestoreUnsubs.push(fn);
+    return fn;
+  };
+  const handleListenerError = (label: string, err: unknown) => {
+    if (isFirestoreQuotaError(err)) {
+      markFirestoreQuotaExhausted(label);
+      detachAllFirestoreListeners();
+      return;
+    }
+    console.warn(`Lỗi Firestore ${label} onSnapshot:`, err);
+  };
+  const quotaBlockedOnStart = isFirestoreQuotaCoolingDown();
+  const noopUnsub = () => {};
+
   // 1. Lắng nghe thay đổi User trên Firestore Real-time (ẩn mật khẩu plaintext)
   let hasFirestoreUsersSnapshot = false;
-  const unsubUsers = onSnapshot(collection(db, 'users'), (snapshot) => {
+  const unsubUsers = quotaBlockedOnStart
+    ? noopUnsub
+    : registerUnsub(onSnapshot(collection(db, 'users'), (snapshot) => {
     hasFirestoreUsersSnapshot = true;
     const usersList: UserProfile[] = [];
     snapshot.forEach((d) => {
@@ -4909,8 +5026,8 @@ export function startDbPolling(
     stateAccumulator.users = filteredUsers;
     dispatchUpdate();
   }, (err) => {
-    console.warn('Lỗi Firestore users onSnapshot:', err);
-  });
+    handleListenerError('users', err);
+  }));
 
   // 2. Lắng nghe thay đổi Lớp học trên Firestore Real-time
   let hasFirestoreExamsServerSnapshot = false;
@@ -4920,7 +5037,9 @@ export function startDbPolling(
   let hasServerSyncCompleted = false;
   let lastServerExamIdSet = new Set<string>();
 
-  const unsubDeletedClassroomsMeta = onSnapshot(doc(db, 'meta', 'deleted_classrooms'), (docSnap) => {
+  const unsubDeletedClassroomsMeta = quotaBlockedOnStart
+    ? noopUnsub
+    : registerUnsub(onSnapshot(doc(db, 'meta', 'deleted_classrooms'), (docSnap) => {
     if (!docSnap.exists()) return;
     const ids = Array.isArray(docSnap.data()?.ids) ? docSnap.data()?.ids : [];
     let added = false;
@@ -4942,10 +5061,12 @@ export function startDbPolling(
       dispatchUpdate();
     }
   }, (err) => {
-    console.warn('Lỗi Firestore meta/deleted_classes onSnapshot:', err);
-  });
+    handleListenerError('meta/deleted_classrooms', err);
+  }));
 
-  const unsubDeletedLessonsMeta = onSnapshot(doc(db, 'meta', 'deleted_lessons'), (docSnap) => {
+  const unsubDeletedLessonsMeta = quotaBlockedOnStart
+    ? noopUnsub
+    : registerUnsub(onSnapshot(doc(db, 'meta', 'deleted_lessons'), (docSnap) => {
     if (!docSnap.exists()) return;
     const ids = Array.isArray(docSnap.data()?.ids) ? docSnap.data()?.ids : [];
     let added = false;
@@ -4963,10 +5084,12 @@ export function startDbPolling(
       dispatchUpdate();
     }
   }, (err) => {
-    console.warn('Lỗi Firestore meta/deleted_lessons onSnapshot:', err);
-  });
+    handleListenerError('meta/deleted_lessons', err);
+  }));
 
-  const unsubClassrooms = onSnapshot(collection(db, 'classrooms'), (snapshot) => {
+  const unsubClassrooms = quotaBlockedOnStart
+    ? noopUnsub
+    : registerUnsub(onSnapshot(collection(db, 'classrooms'), (snapshot) => {
     // Bỏ qua snapshot cũ từ server khi máy vừa thực hiện lưu lớp học (< 6s)
     if (snapshot.metadata.hasPendingWrites === false && Date.now() - lastClassroomSaveAt < 6000) {
       return;
@@ -5043,11 +5166,13 @@ export function startDbPolling(
       }
     }
   }, (err) => {
-    console.warn('Lỗi Firestore classrooms onSnapshot:', err);
-  });
+    handleListenerError('classrooms', err);
+  }));
 
-  // 3. Lắng nghe Bài nộp thi trên Firestore Real-time
-  const unsubSubmissions = onSnapshot(collection(db, 'submissions'), (snapshot) => {
+  // 3. Lắng nghe Bài nộp thi trên Firestore Real-time (giới hạn 500 để bảo vệ quota đọc)
+  const unsubSubmissions = quotaBlockedOnStart
+    ? noopUnsub
+    : registerUnsub(onSnapshot(query(collection(db, 'submissions'), limit(500)), (snapshot) => {
     let removedUpdated = false;
     snapshot.docChanges().forEach((change) => {
       if (change.type === 'removed') {
@@ -5078,11 +5203,13 @@ export function startDbPolling(
     stateAccumulator.submissions = list;
     dispatchUpdate();
   }, (err) => {
-    console.warn('Lỗi Firestore submissions onSnapshot:', err);
-  });
+    handleListenerError('submissions', err);
+  }));
 
-  // 4. Lắng nghe Nhật ký gian lận thi trên Firestore Real-time
-  const unsubCheatLogs = onSnapshot(collection(db, 'cheatLogs'), (snapshot) => {
+  // 4. Lắng nghe Nhật ký gian lận thi trên Firestore Real-time (giới hạn 200 để bảo vệ quota đọc)
+  const unsubCheatLogs = quotaBlockedOnStart
+    ? noopUnsub
+    : registerUnsub(onSnapshot(query(collection(db, 'cheatLogs'), limit(200)), (snapshot) => {
     let removedUpdated = false;
     snapshot.docChanges().forEach((change) => {
       if (change.type === 'removed') {
@@ -5107,11 +5234,13 @@ export function startDbPolling(
     stateAccumulator.cheatLogs = list;
     dispatchUpdate();
   }, (err) => {
-    console.warn('Lỗi Firestore cheatLogs onSnapshot:', err);
-  });
+    handleListenerError('cheatLogs', err);
+  }));
 
   // 5. Lắng nghe Bài học đăng bởi giáo viên trên Firestore Real-time (Đồng bộ ngay tới học sinh)
-  const unsubLessons = onSnapshot(collection(db, 'lessons'), (snapshot) => {
+  const unsubLessons = quotaBlockedOnStart
+    ? noopUnsub
+    : registerUnsub(onSnapshot(collection(db, 'lessons'), (snapshot) => {
     let addedLessonDel = false;
     const removedLessonIds = new Set<string>();
     snapshot.docChanges().forEach((change) => {
@@ -5152,11 +5281,13 @@ export function startDbPolling(
       dispatchUpdate();
     }
   }, (err) => {
-    console.warn('Lỗi Firestore lessons onSnapshot:', err);
-  });
+    handleListenerError('lessons', err);
+  }));
 
   // 5a. Lắng nghe danh sách đề thi đã xóa trên Firestore Real-time (meta/deleted_exams)
-  const unsubDeletedExamsMeta = onSnapshot(doc(db, 'meta', 'deleted_exams'), (docSnap) => {
+  const unsubDeletedExamsMeta = quotaBlockedOnStart
+    ? noopUnsub
+    : registerUnsub(onSnapshot(doc(db, 'meta', 'deleted_exams'), (docSnap) => {
     if (!docSnap.exists()) return;
     const data = docSnap.data();
     const ids = Array.isArray(data?.ids) ? data.ids : [];
@@ -5183,8 +5314,8 @@ export function startDbPolling(
       dispatchUpdate();
     }
   }, (err) => {
-    console.warn('Lỗi Firestore meta/deleted_exams onSnapshot:', err);
-  });
+    handleListenerError('meta/deleted_exams', err);
+  }));
 
   const scheduleExamImageCloudMigration = (examsToCheck: Exam[]) => {
     examsToCheck.forEach((ex) => {
@@ -5208,7 +5339,9 @@ export function startDbPolling(
   }
 
   // 5b. Lắng nghe Đề thi trên Firestore Real-time (chống hồi sinh đề đã xóa và giữ sạch liên kết lớp học)
-  const unsubExams = onSnapshot(collection(db, 'exams'), (snapshot) => {
+  const unsubExams = quotaBlockedOnStart
+    ? noopUnsub
+    : registerUnsub(onSnapshot(collection(db, 'exams'), (snapshot) => {
     let removedAnyExam = false;
     snapshot.docChanges().forEach((change) => {
       if (change.type === 'removed' && !isExamRecentlySaved(change.doc.id)) {
@@ -5265,12 +5398,17 @@ export function startDbPolling(
     dispatchUpdate();
     scheduleExamImageCloudMigration(stateAccumulator.exams);
   }, (err) => {
-    console.warn('Lỗi Firestore exams onSnapshot:', err);
-  });
+    handleListenerError('exams', err);
+  }));
 
   // 5c. Đọc dự phòng 1 lần từ published_exams cũ CHỈ khi cả Firestore exams & Server chưa có đề (tiết kiệm quota đọc Firestore lúc khởi động)
   const legacyPublishedTimer = setTimeout(() => {
-    if (stateAccumulator.exams.length > 0 || firestoreExamIdSet.size > 0 || lastServerExamIdSet.size > 0) {
+    if (
+      isFirestoreQuotaCoolingDown() ||
+      stateAccumulator.exams.length > 0 ||
+      firestoreExamIdSet.size > 0 ||
+      lastServerExamIdSet.size > 0
+    ) {
       return;
     }
     dbFetchPublishedExams()
@@ -5302,8 +5440,10 @@ export function startDbPolling(
       });
   }, 2500);
 
-  // 5d. Lắng nghe Ngân hàng câu hỏi & Đấu trường Live Quiz trên Firestore
-  const unsubQuestionBank = onSnapshot(collection(db, 'question_bank'), (snapshot) => {
+  // 5d. Lắng nghe Ngân hàng câu hỏi & Đấu trường Live Quiz trên Firestore (có giới hạn để bảo vệ quota đọc)
+  const unsubQuestionBank = quotaBlockedOnStart
+    ? noopUnsub
+    : registerUnsub(onSnapshot(query(collection(db, 'question_bank'), limit(300)), (snapshot) => {
     const items: QuestionBankItem[] = [];
     snapshot.forEach((d) => {
       const it = d.data() as QuestionBankItem;
@@ -5312,10 +5452,12 @@ export function startDbPolling(
     stateAccumulator.questionBank = items;
     dispatchUpdate();
   }, (err) => {
-    console.warn('Lỗi Firestore question_bank onSnapshot:', err);
-  });
+    handleListenerError('question_bank', err);
+  }));
 
-  const unsubGameQuestions = onSnapshot(
+  const unsubGameQuestions = quotaBlockedOnStart
+    ? noopUnsub
+    : registerUnsub(onSnapshot(
     query(collection(db, 'game_questions'), limit(300)),
     (snapshot) => {
       const map = new Map<string, GameQuestion>();
@@ -5337,11 +5479,13 @@ export function startDbPolling(
       }
     },
     (err) => {
-      console.warn('Lỗi Firestore game_questions onSnapshot:', err);
+      handleListenerError('game_questions', err);
     }
-  );
+  ));
 
-  const unsubGameLeaderboard = onSnapshot(
+  const unsubGameLeaderboard = quotaBlockedOnStart
+    ? noopUnsub
+    : registerUnsub(onSnapshot(
     query(collection(db, 'game_leaderboard'), limit(500)),
     (snapshot) => {
       const nextMap: Record<string, GamePlayerStats> = {
@@ -5383,11 +5527,13 @@ export function startDbPolling(
       }
     },
     (err) => {
-      console.warn('Lỗi Firestore game_leaderboard onSnapshot:', err);
+      handleListenerError('game_leaderboard', err);
     }
-  );
+  ));
 
-  const unsubLiveQuizzes = onSnapshot(collection(db, 'live_quizzes'), (snapshot) => {
+  const unsubLiveQuizzes = quotaBlockedOnStart
+    ? noopUnsub
+    : registerUnsub(onSnapshot(query(collection(db, 'live_quizzes'), limit(40)), (snapshot) => {
     if (snapshot.metadata.fromCache && Date.now() - lastLiveQuizSaveAt < 5000) {
       return;
     }
@@ -5426,11 +5572,13 @@ export function startDbPolling(
       dispatchUpdate();
     }
   }, (err) => {
-    console.warn('Lỗi Firestore live_quizzes onSnapshot:', err);
-  });
+    handleListenerError('live_quizzes', err);
+  }));
 
-  // 6. Lắng nghe Tin nhắn chat nhóm lớp trên Firestore Real-time (Đồng bộ tức thời mọi máy)
-  const unsubMessages = onSnapshot(collection(db, 'messages'), (snapshot) => {
+  // 6. Lắng nghe Tin nhắn chat nhóm lớp trên Firestore Real-time (giới hạn 300 để bảo vệ quota đọc)
+  const unsubMessages = quotaBlockedOnStart
+    ? noopUnsub
+    : registerUnsub(onSnapshot(query(collection(db, 'messages'), limit(300)), (snapshot) => {
     // Nếu có tài liệu bị xóa trên Firestore thì đánh dấu để không tái xuất hiện
     snapshot.docChanges().forEach((change) => {
       if (change.type === 'removed') {
@@ -5470,11 +5618,13 @@ export function startDbPolling(
     stateAccumulator.classroomMessages = nextMessages;
     dispatchUpdate();
   }, (err) => {
-    console.warn('Lỗi Firestore messages onSnapshot:', err);
-  });
+    handleListenerError('messages', err);
+  }));
 
-  // 6b. Lắng nghe Thông báo chung của Admin trên Firestore Real-time
-  const unsubBroadcasts = onSnapshot(collection(db, 'admin_broadcasts'), (snapshot) => {
+  // 6b. Lắng nghe Thông báo chung của Admin trên Firestore Real-time (giới hạn 50 để bảo vệ quota đọc)
+  const unsubBroadcasts = quotaBlockedOnStart
+    ? noopUnsub
+    : registerUnsub(onSnapshot(query(collection(db, 'admin_broadcasts'), limit(50)), (snapshot) => {
     let removedUpdated = false;
     snapshot.docChanges().forEach((change) => {
       if (change.type === 'removed' && !deletedBroadcastIdsSet.has(change.doc.id)) {
@@ -5501,8 +5651,8 @@ export function startDbPolling(
     } catch {}
     dispatchUpdate();
   }, (err) => {
-    console.warn('Lỗi Firestore admin_broadcasts onSnapshot:', err);
-  });
+    handleListenerError('admin_broadcasts', err);
+  }));
 
   // 7. Polling dự phòng thông minh: kiểm tra /api/db/version trước, chỉ tải full /api/db/state khi version thay đổi
   let lastSyncedServerVersion = -1;
@@ -5943,6 +6093,7 @@ export function startDbPolling(
   const timer = setInterval(() => fallbackPoll(false), Math.max(8000, intervalMs));
 
   return () => {
+    detachAllFirestoreListeners();
     unsubUsers();
     unsubDeletedClassroomsMeta();
     unsubDeletedLessonsMeta();

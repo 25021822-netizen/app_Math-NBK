@@ -18,6 +18,7 @@ import {
   query,
   where,
   deleteField,
+  setLogLevel,
 } from 'firebase/firestore';
 import {
   extractAnswerKeysFromTable,
@@ -3662,6 +3663,7 @@ NGUYÊN TẮC TRẢ LỜI:
 interface ServerDatabase {
   version: number;
   lastUpdated: string;
+  lastFirestoreHydrateAt?: number;
   users: any[];
   classrooms: any[];
   submissions: any[];
@@ -4246,6 +4248,7 @@ function getServerFirestore() {
     const serverApp =
       existingApps.find((a) => a.name === 'server-auth-sync') ||
       initializeApp(resolvedCfg, 'server-auth-sync');
+    setLogLevel('error');
     serverFirestoreDb = resolvedCfg.firestoreDatabaseId
       ? getFirestore(serverApp, resolvedCfg.firestoreDatabaseId)
       : getFirestore(serverApp);
@@ -4332,9 +4335,31 @@ async function syncMigratedUserHashToFirestore(userId: string, passwordHash: str
   }
 }
 
+const SERVER_FIRESTORE_HYDRATE_COOLDOWN_MS = 30 * 60 * 1000;
+
+function isServerFirestoreQuotaError(err: unknown): boolean {
+  const code = String((err as { code?: unknown } | null)?.code || '').toLowerCase();
+  const msg = String((err as { message?: unknown } | null)?.message || err || '').toLowerCase();
+  return (
+    code === 'resource-exhausted' ||
+    msg.includes('resource-exhausted') ||
+    msg.includes('quota limit exceeded') ||
+    msg.includes('quota exceeded') ||
+    msg.includes('free daily read units')
+  );
+}
+
 async function hydrateDatabaseFromFirestoreOnBoot() {
   const fsDb = getServerFirestore();
   if (!fsDb) return;
+  const hasLocalData =
+    (serverDb.users?.length || 0) > 1 ||
+    (serverDb.exams?.length || 0) > 0 ||
+    (serverDb.classrooms?.length || 0) > 0;
+  const lastHydrate = Number(serverDb.lastFirestoreHydrateAt) || 0;
+  if (hasLocalData && lastHydrate > 0 && Date.now() - lastHydrate < SERVER_FIRESTORE_HYDRATE_COOLDOWN_MS) {
+    return;
+  }
   try {
     const [
       deletedExamsMetaRes,
@@ -4877,14 +4902,47 @@ async function hydrateDatabaseFromFirestoreOnBoot() {
       }
     }
 
-    if (changed) {
-      serverDb.version = (serverDb.version || 1) + 1;
+    const anyQuotaError = [
+      deletedExamsMetaRes,
+      deletedClassesMetaRes,
+      deletedLessonsMetaRes,
+      adminConfigMetaRes,
+      passwordResetMetaRes,
+      usersRes,
+      classroomsRes,
+      examsRes,
+      lessonsRes,
+      submissionsRes,
+      cheatLogsRes,
+      messagesRes,
+      broadcastsRes,
+      questionBankRes,
+      liveQuizzesRes,
+      gameQuestionsRes,
+      gameLeaderboardRes,
+    ].some((r) => r.status === 'rejected' && isServerFirestoreQuotaError(r.reason));
+
+    if (anyQuotaError) {
+      serverDb.lastFirestoreHydrateAt = Date.now();
       saveDatabase(serverDb);
-      console.log(
-        `[Boot Sync] Đã đồng bộ Firestore -> Server: ${serverDb.users.length} users, ${serverDb.classrooms.length} classrooms, ${serverDb.classroomLessons.length} lessons, ${serverDb.exams.length} exams, ${serverDb.submissions.length} submissions.`
-      );
+      console.warn('[Boot Sync] Firestore đã hết lượt đọc miễn phí trong ngày; máy chủ tiếp tục phục vụ từ dữ liệu cục bộ.');
+    } else {
+      serverDb.lastFirestoreHydrateAt = Date.now();
+      if (changed) {
+        serverDb.version = (serverDb.version || 1) + 1;
+        console.log(
+          `[Boot Sync] Đã đồng bộ Firestore -> Server: ${serverDb.users.length} users, ${serverDb.classrooms.length} classrooms, ${serverDb.classroomLessons.length} lessons, ${serverDb.exams.length} exams, ${serverDb.submissions.length} submissions.`
+        );
+      }
+      saveDatabase(serverDb);
     }
   } catch (err) {
+    if (isServerFirestoreQuotaError(err)) {
+      serverDb.lastFirestoreHydrateAt = Date.now();
+      saveDatabase(serverDb);
+      console.warn('[Boot Sync] Firestore đã hết lượt đọc miễn phí trong ngày; máy chủ tiếp tục phục vụ từ dữ liệu cục bộ.');
+      return;
+    }
     console.warn('Không thể nạp toàn bộ cơ sở dữ liệu từ Firestore khi khởi động:', err);
   }
 }
