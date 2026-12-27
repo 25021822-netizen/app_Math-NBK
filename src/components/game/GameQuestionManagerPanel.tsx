@@ -13,7 +13,6 @@ import { MathView } from '../MathView';
 import {
   formatTrueFalseAnswerKey,
   formatTrueFalseReadable,
-  getGameQuestionTimeLimit,
   getGameQuestionTypeLabel,
   mapExamQuestionToGameQuestion,
 } from './gamePool';
@@ -592,9 +591,9 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
                 onChange={(e) => setQType(e.target.value as GameQuestionType)}
                 className="w-full h-9 px-2.5 rounded-xl border border-slate-300 bg-white focus:outline-none focus:border-blue-600"
               >
-                <option value="mcq">Trắc nghiệm (90s)</option>
-                <option value="true_false">Đúng / Sai (180s)</option>
-                <option value="short_answer">Trả lời ngắn (180s)</option>
+                <option value="mcq">Trắc nghiệm</option>
+                <option value="true_false">Đúng / Sai (4 ý)</option>
+                <option value="short_answer">Trả lời ngắn</option>
               </select>
             </div>
             <div className="space-y-1 col-span-2 sm:col-span-1">
@@ -987,10 +986,10 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
                         <div className="text-[11px] text-slate-500">
                           Khối {c.grade} ·{' '}
                           {c.question.part === 'part_1_mcq'
-                            ? 'Trắc nghiệm (90s)'
+                            ? 'Trắc nghiệm'
                             : c.question.part === 'part_2_true_false'
-                              ? 'Đúng / Sai (180s)'
-                              : 'Trả lời ngắn (180s)'}{' '}
+                              ? 'Đúng / Sai'
+                              : 'Trả lời ngắn'}{' '}
                           · {c.topic}
                         </div>
                         <div className="text-slate-800 line-clamp-2">
@@ -1084,9 +1083,7 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
                       <span aria-hidden="true">·</span>
                       <span>{DIFF_LABELS[q.difficulty] || 'Thông hiểu'}</span>
                       <span aria-hidden="true">·</span>
-                      <span>
-                        {getGameQuestionTypeLabel(q.type)} ({getGameQuestionTimeLimit(q.type)}s)
-                      </span>
+                      <span>{getGameQuestionTypeLabel(q.type)}</span>
                       <span aria-hidden="true">·</span>
                       <span>+1đ</span>
                       {attempts > 0 && (

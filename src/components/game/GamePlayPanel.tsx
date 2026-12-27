@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  GAME_TIME_BY_TYPE,
   GamePlayerStats,
   GameQuestion,
   UserProfile,
@@ -10,8 +9,6 @@ import { MathView } from '../MathView';
 import { ExamImage } from '../common/ExamImage';
 import { playGameSound } from './gameSound';
 import {
-  formatTrueFalseReadable,
-  getGameQuestionTimeLimit,
   getGameQuestionTypeLabel,
   pickNextRandomQuestion,
 } from './gamePool';
@@ -19,7 +16,6 @@ import {
   ArrowRight,
   Award,
   CheckCircle2,
-  Clock,
   Flame,
   Play,
   Send,
@@ -54,13 +50,6 @@ interface GamePlayPanelProps {
 
 const SOUND_STORAGE_KEY = 'math_liki_game_sound';
 
-function formatCountdown(sec: number): string {
-  const safe = Math.max(0, Math.floor(sec));
-  const m = Math.floor(safe / 60);
-  const s = safe % 60;
-  return `${m}:${s < 10 ? '0' : ''}${s}`;
-}
-
 export const GamePlayPanel: React.FC<GamePlayPanelProps> = ({
   sharedPool,
   myStats,
@@ -81,7 +70,6 @@ export const GamePlayPanel: React.FC<GamePlayPanelProps> = ({
   const [sessionSolvedIds, setSessionSolvedIds] = useState<Set<string>>(() => new Set());
   const [phase, setPhase] = useState<PlayPhase>('READY');
   const [currentQuestion, setCurrentQuestion] = useState<GameQuestion | null>(null);
-  const [timeLeft, setTimeLeft] = useState<number>(GAME_TIME_BY_TYPE.mcq);
 
   const [sessionAnswered, setSessionAnswered] = useState<number>(0);
   const [sessionCorrect, setSessionCorrect] = useState<number>(0);
@@ -96,16 +84,11 @@ export const GamePlayPanel: React.FC<GamePlayPanelProps> = ({
   const [lastFeedback, setLastFeedback] = useState<{
     submittedAnswer: string;
     isCorrect: boolean;
-    isTimeout: boolean;
-    correctAnswerLabel: string;
-    explanation?: string;
-    tfResults?: Record<'a' | 'b' | 'c' | 'd', boolean>;
   } | null>(null);
 
   const lastQuestionIdRef = useRef<string | null>(null);
   const feedbackRef = useRef(lastFeedback);
   feedbackRef.current = lastFeedback;
-  const timeoutHandledRef = useRef<boolean>(false);
 
   const solvedIdSet = useMemo(() => {
     const merged = new Set<string>(myStats?.answeredCorrectQuestionIds || []);
@@ -149,13 +132,11 @@ export const GamePlayPanel: React.FC<GamePlayPanelProps> = ({
     });
   };
 
-  const resetInputsForQuestion = useCallback((q: GameQuestion) => {
+  const resetInputsForQuestion = useCallback(() => {
     setShortInput('');
     setTfChoices({});
     setLastFeedback(null);
     feedbackRef.current = null;
-    timeoutHandledRef.current = false;
-    setTimeLeft(getGameQuestionTimeLimit(q.type));
   }, []);
 
   const drawAndShowNextQuestion = useCallback(
@@ -171,7 +152,7 @@ export const GamePlayPanel: React.FC<GamePlayPanelProps> = ({
       }
       lastQuestionIdRef.current = next.id;
       setCurrentQuestion(next);
-      resetInputsForQuestion(next);
+      resetInputsForQuestion();
       setPhase('PLAYING');
     },
     [resetInputsForQuestion, sharedPool, solvedIdSet, soundEnabled]
@@ -195,29 +176,18 @@ export const GamePlayPanel: React.FC<GamePlayPanelProps> = ({
   const finalizeAnswer = useCallback(
     (params: {
       isCorrect: boolean;
-      isTimeout: boolean;
       submittedAnswer: string;
-      tfResults?: Record<'a' | 'b' | 'c' | 'd', boolean>;
     }) => {
       if (phase !== 'PLAYING' || !currentQuestion || feedbackRef.current) return;
 
-      const { isCorrect, isTimeout, submittedAnswer, tfResults } = params;
+      const { isCorrect, submittedAnswer } = params;
       const nextStreak = isCorrect ? sessionStreak + 1 : 0;
       const nextBestStreak = Math.max(sessionBestStreak, nextStreak, myStats?.bestStreak || 0);
       const earnedPoint = isCorrect ? 1 : 0;
 
-      const correctAnswerLabel =
-        currentQuestion.type === 'true_false'
-          ? formatTrueFalseReadable(currentQuestion.tfItems, currentQuestion.correctAnswer)
-          : currentQuestion.correctAnswer;
-
       const feedbackObj = {
         submittedAnswer,
         isCorrect,
-        isTimeout,
-        correctAnswerLabel,
-        explanation: currentQuestion.explanation,
-        tfResults,
       };
       feedbackRef.current = feedbackObj;
       setLastFeedback(feedbackObj);
@@ -267,35 +237,12 @@ export const GamePlayPanel: React.FC<GamePlayPanelProps> = ({
     ]
   );
 
-  // Đếm ngược cố định theo dạng câu hỏi (90s / 180s / 180s)
-  useEffect(() => {
-    if (phase !== 'PLAYING' || !currentQuestion || lastFeedback) return;
-    const timer = window.setInterval(() => {
-      setTimeLeft((prev) => {
-        if (prev <= 1) {
-          window.clearInterval(timer);
-          if (!timeoutHandledRef.current && !feedbackRef.current) {
-            timeoutHandledRef.current = true;
-            finalizeAnswer({
-              isCorrect: false,
-              isTimeout: true,
-              submittedAnswer: 'Hết giờ',
-            });
-          }
-          return 0;
-        }
-        return prev - 1;
-      });
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [phase, currentQuestion, lastFeedback, finalizeAnswer]);
-
   const handleSubmitMcq = useCallback(
     (optionKey: string) => {
       if (!currentQuestion || currentQuestion.type !== 'mcq' || feedbackRef.current) return;
       const cleaned = optionKey.trim().toUpperCase();
       const isCorrect = cleaned === currentQuestion.correctAnswer.trim().toUpperCase();
-      finalizeAnswer({ isCorrect, isTimeout: false, submittedAnswer: cleaned });
+      finalizeAnswer({ isCorrect, submittedAnswer: cleaned });
     },
     [currentQuestion, finalizeAnswer]
   );
@@ -307,13 +254,7 @@ export const GamePlayPanel: React.FC<GamePlayPanelProps> = ({
     const allPicked = items.every((it) => typeof tfChoices[it.subKey] === 'boolean');
     if (!allPicked) return;
 
-    const tfResults = {} as Record<'a' | 'b' | 'c' | 'd', boolean>;
-    let allCorrect = true;
-    items.forEach((it) => {
-      const ok = tfChoices[it.subKey] === it.isCorrect;
-      tfResults[it.subKey] = ok;
-      if (!ok) allCorrect = false;
-    });
+    const allCorrect = items.every((it) => tfChoices[it.subKey] === it.isCorrect);
 
     const summary = items
       .map((it) => `${it.subKey}) ${tfChoices[it.subKey] ? 'Đúng' : 'Sai'}`)
@@ -321,9 +262,7 @@ export const GamePlayPanel: React.FC<GamePlayPanelProps> = ({
 
     finalizeAnswer({
       isCorrect: allCorrect,
-      isTimeout: false,
       submittedAnswer: summary,
-      tfResults,
     });
   }, [currentQuestion, finalizeAnswer, tfChoices]);
 
@@ -332,7 +271,7 @@ export const GamePlayPanel: React.FC<GamePlayPanelProps> = ({
     const cleaned = shortInput.trim();
     if (!cleaned) return;
     const isCorrect = isAnswerEquivalent(cleaned, currentQuestion.correctAnswer.trim());
-    finalizeAnswer({ isCorrect, isTimeout: false, submittedAnswer: cleaned });
+    finalizeAnswer({ isCorrect, submittedAnswer: cleaned });
   }, [currentQuestion, finalizeAnswer, shortInput]);
 
   // Phím tắt A/B/C/D (1-4) cho trắc nghiệm & Enter để sang câu ngẫu nhiên tiếp theo
@@ -468,33 +407,33 @@ export const GamePlayPanel: React.FC<GamePlayPanelProps> = ({
             </button>
           </div>
 
-          {/* Thời gian cài sẵn theo dạng câu hỏi */}
+          {/* Cơ cấu dạng câu hỏi trong kho đề chung (không giới hạn thời gian) */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 tabular-nums">
             <div className="p-4 rounded-xl bg-white/10 space-y-1">
               <div className="text-xs text-slate-300">Trắc nghiệm</div>
               <div className="text-xl font-mono font-extrabold text-sky-300">
-                {GAME_TIME_BY_TYPE.mcq} giây
+                {typeCounts.mcq} câu
               </div>
               <div className="text-[11px] text-slate-400">
-                {typeCounts.mcq} câu · +1 điểm khi đúng
+                +1 điểm khi chọn đúng
               </div>
             </div>
             <div className="p-4 rounded-xl bg-white/10 space-y-1">
               <div className="text-xs text-slate-300">Đúng / Sai (4 ý)</div>
               <div className="text-xl font-mono font-extrabold text-amber-300">
-                {GAME_TIME_BY_TYPE.true_false} giây
+                {typeCounts.true_false} câu
               </div>
               <div className="text-[11px] text-slate-400">
-                {typeCounts.true_false} câu · +1 điểm khi đúng cả 4 ý
+                +1 điểm khi đúng cả 4 ý
               </div>
             </div>
             <div className="p-4 rounded-xl bg-white/10 space-y-1">
               <div className="text-xs text-slate-300">Trả lời ngắn</div>
               <div className="text-xl font-mono font-extrabold text-emerald-300">
-                {GAME_TIME_BY_TYPE.short_answer} giây
+                {typeCounts.short_answer} câu
               </div>
               <div className="text-[11px] text-slate-400">
-                {typeCounts.short_answer} câu · +1 điểm khi đúng
+                +1 điểm khi điền đúng
               </div>
             </div>
           </div>
@@ -540,7 +479,7 @@ export const GamePlayPanel: React.FC<GamePlayPanelProps> = ({
         </div>
 
         <p className="text-xs text-slate-500 text-center">
-          Câu làm sai hoặc hết giờ vẫn sẽ xuất hiện ngẫu nhiên lại để bạn luyện đến khi đúng.
+          Câu làm sai sẽ không công bố đáp án và vẫn xuất hiện ngẫu nhiên lại để bạn tự làm đến khi đúng.
           {' · '}Mẹo phím tắt trắc nghiệm: A/B/C/D hoặc 1/2/3/4 · Enter để sang câu mới.
         </p>
       </div>
@@ -606,9 +545,7 @@ export const GamePlayPanel: React.FC<GamePlayPanelProps> = ({
     );
   }
 
-  // Trạng thái 3: Đang chơi
-  const currentLimit = currentQuestion ? getGameQuestionTimeLimit(currentQuestion.type) : 90;
-  const progressPct = Math.max(0, Math.min(100, (timeLeft / currentLimit) * 100));
+  // Trạng thái 3: Đang chơi (không đếm giờ, không công bố đáp án)
   const isAllTfPicked =
     currentQuestion?.type === 'true_false' &&
     Array.isArray(currentQuestion.tfItems) &&
@@ -621,18 +558,9 @@ export const GamePlayPanel: React.FC<GamePlayPanelProps> = ({
         <div className="flex items-center gap-3 sm:gap-4 flex-wrap text-xs">
           {currentQuestion && (
             <span className="font-bold text-white">
-              {getGameQuestionTypeLabel(currentQuestion.type)} · {currentLimit}s
+              {getGameQuestionTypeLabel(currentQuestion.type)}
             </span>
           )}
-          <span className="text-slate-500">·</span>
-          <span
-            className={`flex items-center gap-1.5 font-mono font-extrabold text-sm ${
-              timeLeft <= 10 ? 'text-rose-400' : timeLeft <= 20 ? 'text-amber-300' : 'text-sky-300'
-            }`}
-          >
-            <Clock size={14} />
-            {formatCountdown(timeLeft)}
-          </span>
           <span className="text-slate-500">·</span>
           <span className="flex items-center gap-1.5 font-mono font-bold text-amber-300">
             <Zap size={14} />
@@ -664,16 +592,6 @@ export const GamePlayPanel: React.FC<GamePlayPanelProps> = ({
             Về tổng quan
           </button>
         </div>
-      </div>
-
-      {/* Thanh thời gian câu hỏi hiện tại */}
-      <div className="h-1.5 w-full rounded-full bg-slate-200 overflow-hidden">
-        <div
-          className={`h-full transition-all duration-500 ${
-            timeLeft <= 10 ? 'bg-rose-500' : timeLeft <= 20 ? 'bg-amber-500' : 'bg-blue-600'
-          }`}
-          style={{ width: `${progressPct}%` }}
-        />
       </div>
 
       {/* Thẻ câu hỏi */}
@@ -710,28 +628,26 @@ export const GamePlayPanel: React.FC<GamePlayPanelProps> = ({
             />
           )}
 
-          {/* Dạng 1: Trắc nghiệm A/B/C/D (90s) */}
+          {/* Dạng 1: Trắc nghiệm A/B/C/D */}
           {currentQuestion.type === 'mcq' && Array.isArray(currentQuestion.options) && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               {currentQuestion.options.map((opt) => {
                 const isPicked =
                   lastFeedback?.submittedAnswer.toUpperCase() === opt.key.toUpperCase();
-                const isRight =
-                  currentQuestion.correctAnswer.trim().toUpperCase() === opt.key.toUpperCase();
 
                 let cardCls =
                   'bg-white border-slate-200 text-slate-800 hover:border-blue-500 hover:bg-blue-50/40';
                 let keyCls = 'bg-slate-100 text-slate-700';
 
                 if (lastFeedback) {
-                  if (isRight) {
+                  if (isPicked && lastFeedback.isCorrect) {
                     cardCls = 'bg-emerald-50 border-emerald-500 text-emerald-950 font-semibold';
                     keyCls = 'bg-emerald-600 text-white';
-                  } else if (isPicked && !isRight) {
+                  } else if (isPicked && !lastFeedback.isCorrect) {
                     cardCls = 'bg-rose-50 border-rose-400 text-rose-950 font-semibold';
                     keyCls = 'bg-rose-600 text-white';
                   } else {
-                    cardCls = 'bg-slate-50 border-slate-200 text-slate-400';
+                    cardCls = 'bg-slate-50 border-slate-200 text-slate-500';
                   }
                 }
 
@@ -764,21 +680,17 @@ export const GamePlayPanel: React.FC<GamePlayPanelProps> = ({
             </div>
           )}
 
-          {/* Dạng 2: Đúng / Sai 4 ý a, b, c, d (180s) */}
+          {/* Dạng 2: Đúng / Sai 4 ý a, b, c, d */}
           {currentQuestion.type === 'true_false' && Array.isArray(currentQuestion.tfItems) && (
             <div className="space-y-3">
               <div className="divide-y divide-slate-200 rounded-xl border border-slate-200 overflow-hidden">
                 {currentQuestion.tfItems.map((item) => {
                   const chosen = tfChoices[item.subKey];
                   const rowEvaluated = lastFeedback !== null;
-                  const rowOk = rowEvaluated && lastFeedback.tfResults?.[item.subKey] === true;
-                  const rowWrong = rowEvaluated && !rowOk;
                   return (
                     <div
                       key={item.subKey}
-                      className={`p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
-                        rowOk ? 'bg-emerald-50/70' : rowWrong ? 'bg-rose-50/70' : 'bg-white'
-                      }`}
+                      className="p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white"
                     >
                       <div className="flex items-start gap-3 min-w-0 flex-1">
                         <span className="w-6 h-6 rounded-md bg-slate-100 text-slate-700 font-mono font-bold text-xs flex items-center justify-center shrink-0 mt-0.5">
@@ -792,16 +704,6 @@ export const GamePlayPanel: React.FC<GamePlayPanelProps> = ({
                               alt={`Ý ${item.subKey}`}
                               className="max-h-24 rounded-lg border border-slate-200 bg-white object-contain"
                             />
-                          )}
-                          {rowEvaluated && (
-                            <div className="text-xs font-semibold text-slate-600">
-                              Đáp án chuẩn:{' '}
-                              <span
-                                className={item.isCorrect ? 'text-emerald-700' : 'text-rose-700'}
-                              >
-                                {item.isCorrect ? 'Đúng' : 'Sai'}
-                              </span>
-                            </div>
                           )}
                         </div>
                       </div>
@@ -860,7 +762,7 @@ export const GamePlayPanel: React.FC<GamePlayPanelProps> = ({
             </div>
           )}
 
-          {/* Dạng 3: Trả lời ngắn (180s) */}
+          {/* Dạng 3: Trả lời ngắn */}
           {currentQuestion.type === 'short_answer' && (
             <form
               onSubmit={(e) => {
@@ -888,10 +790,10 @@ export const GamePlayPanel: React.FC<GamePlayPanelProps> = ({
             </form>
           )}
 
-          {/* Phản hồi ngay sau khi trả lời hoặc hết giờ */}
+          {/* Phản hồi ngay sau khi trả lời (không công bố đáp án hay lời giải) */}
           {lastFeedback && (
             <div
-              className={`p-4 rounded-xl border space-y-2.5 ${
+              className={`p-4 rounded-xl border ${
                 lastFeedback.isCorrect
                   ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
                   : 'bg-rose-50 border-rose-200 text-rose-950'
@@ -908,24 +810,14 @@ export const GamePlayPanel: React.FC<GamePlayPanelProps> = ({
                     ) : (
                       <>
                         <XCircle size={18} className="text-rose-600 shrink-0" />
-                        <span>
-                          {lastFeedback.isTimeout ? 'Hết thời gian! +0 điểm' : 'Chưa đúng · +0 điểm'}
-                        </span>
+                        <span>Chưa đúng · +0 điểm</span>
                       </>
                     )}
                   </div>
                   <div className="text-xs text-slate-700 pl-6">
-                    {lastFeedback.isCorrect ? (
-                      'Câu này đã được đánh dấu hoàn thành và sẽ không hiện lại với bạn.'
-                    ) : (
-                      <>
-                        Đáp án chuẩn:{' '}
-                        <strong className="font-mono text-slate-900">
-                          {lastFeedback.correctAnswerLabel}
-                        </strong>
-                        {' · '}Câu này vẫn sẽ xuất hiện ngẫu nhiên lại để bạn luyện tiếp.
-                      </>
-                    )}
+                    {lastFeedback.isCorrect
+                      ? 'Câu này đã được đánh dấu hoàn thành và sẽ không hiện lại với bạn.'
+                      : 'Hệ thống không công bố đáp án. Câu này sẽ xuất hiện ngẫu nhiên lại để bạn thử lại sau.'}
                   </div>
                 </div>
 
@@ -942,13 +834,6 @@ export const GamePlayPanel: React.FC<GamePlayPanelProps> = ({
                   <ArrowRight size={13} />
                 </button>
               </div>
-
-              {lastFeedback.explanation && (
-                <div className="text-xs leading-relaxed pt-2 border-t border-black/10 text-slate-800">
-                  <strong className="font-semibold">Giải thích: </strong>
-                  <MathView math={lastFeedback.explanation} />
-                </div>
-              )}
             </div>
           )}
         </div>
