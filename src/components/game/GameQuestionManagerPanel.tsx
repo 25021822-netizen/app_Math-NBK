@@ -4,12 +4,16 @@ import {
   GameQuestion,
   GameQuestionType,
   GameTrueFalseItem,
+  GAME_SUBJECTS,
+  GameSubject,
   QuestionBankItem,
   QuestionDifficulty,
-  TeachingSubject,
   UserProfile,
+  normalizeGameSubject,
 } from '../../types/math';
 import { MathView } from '../MathView';
+import { dbUploadAudioFile } from '../../services/dbSyncService';
+import { GameAudioPlayer } from './GameAudioPlayer';
 import {
   formatTrueFalseAnswerKey,
   formatTrueFalseReadable,
@@ -17,6 +21,7 @@ import {
   mapExamQuestionToGameQuestion,
 } from './gamePool';
 import {
+  AlertTriangle,
   CheckCircle2,
   Edit3,
   FileText,
@@ -25,6 +30,8 @@ import {
   Search,
   Trash2,
   Upload,
+  Volume2,
+  X,
 } from 'lucide-react';
 
 interface GameQuestionManagerPanelProps {
@@ -34,9 +41,11 @@ interface GameQuestionManagerPanelProps {
   questionBank: QuestionBankItem[];
   onSaveQuestions: (items: GameQuestion[]) => Promise<boolean>;
   onDeleteQuestion: (questionId: string) => Promise<boolean>;
+  onClearAllQuestions: () => Promise<{ success: boolean; deletedCount: number; error?: string }>;
 }
 
 type UploadSubTab = 'manual' | 'bulk' | 'import';
+const PAGE_SIZE = 30;
 
 const DIFF_LABELS: Record<QuestionDifficulty, string> = {
   nb: 'Nhận biết',
@@ -71,7 +80,7 @@ function parseBulkMcqText(
   rawText: string,
   meta: {
     grade: 10 | 11 | 12;
-    subject: TeachingSubject;
+    subject: GameSubject;
     topic: string;
     difficulty: QuestionDifficulty;
     user: UserProfile;
@@ -164,6 +173,7 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
   questionBank,
   onSaveQuestions,
   onDeleteQuestion,
+  onClearAllQuestions,
 }) => {
   const [subTab, setSubTab] = useState<UploadSubTab>('manual');
   const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -172,7 +182,7 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
   // Form thêm/sửa thủ công
   const [editingId, setEditingId] = useState<string | null>(null);
   const [grade, setGrade] = useState<10 | 11 | 12>(12);
-  const [subject, setSubject] = useState<TeachingSubject>('Toán Học');
+  const [subject, setSubject] = useState<GameSubject>('Toán Học');
   const [topic, setTopic] = useState<string>('Tổng hợp');
   const [difficulty, setDifficulty] = useState<QuestionDifficulty>('th');
   const [qType, setQType] = useState<GameQuestionType>('mcq');
@@ -185,11 +195,14 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
   const [tfItems, setTfItems] = useState<GameTrueFalseItem[]>(() => EMPTY_TF_ITEMS());
   const [correctShort, setCorrectShort] = useState<string>('');
   const [explanation, setExplanation] = useState<string>('');
+  const [audioUrl, setAudioUrl] = useState<string>('');
+  const [audioName, setAudioName] = useState<string>('');
+  const [isUploadingAudio, setIsUploadingAudio] = useState<boolean>(false);
 
   // Bulk paste
   const [bulkText, setBulkText] = useState<string>('');
   const [bulkGrade, setBulkGrade] = useState<10 | 11 | 12>(12);
-  const [bulkSubject, setBulkSubject] = useState<TeachingSubject>('Toán Học');
+  const [bulkSubject, setBulkSubject] = useState<GameSubject>('Toán Học');
   const [bulkTopic, setBulkTopic] = useState<string>('Tổng hợp');
   const [bulkDifficulty, setBulkDifficulty] = useState<QuestionDifficulty>('th');
 
@@ -197,13 +210,17 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
   const [importSource, setImportSource] = useState<'exams' | 'bank'>('exams');
   const [selectedExamId, setSelectedExamId] = useState<string>(examsList[0]?.id || '');
   const [importGrade, setImportGrade] = useState<10 | 11 | 12>(12);
-  const [importSubject, setImportSubject] = useState<TeachingSubject>('Toán Học');
+  const [importSubject, setImportSubject] = useState<GameSubject>('Toán Học');
   const [selectedImportIds, setSelectedImportIds] = useState<Set<string>>(new Set());
 
-  // Quản lý danh sách đã đăng
+  // Quản lý danh sách đã đăng (phân trang để tiết kiệm RAM)
   const [listGradeFilter, setListGradeFilter] = useState<'all' | 10 | 11 | 12>('all');
+  const [listSubjectFilter, setListSubjectFilter] = useState<'all' | GameSubject>('all');
   const [listSearch, setListSearch] = useState<string>('');
+  const [visibleLimit, setVisibleLimit] = useState<number>(PAGE_SIZE);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [confirmClearAll, setConfirmClearAll] = useState<boolean>(false);
+  const [isClearingAll, setIsClearingAll] = useState<boolean>(false);
 
   const resetManualForm = () => {
     setEditingId(null);
@@ -216,6 +233,58 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
     setTfItems(EMPTY_TF_ITEMS());
     setCorrectShort('');
     setExplanation('');
+    setAudioUrl('');
+    setAudioName('');
+  };
+
+  const handleAudioFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setNotice(null);
+    setIsUploadingAudio(true);
+    try {
+      const res = await dbUploadAudioFile(file);
+      if (res.success && res.fileUrl) {
+        setAudioUrl(res.fileUrl);
+        setAudioName(res.fileName || file.name);
+        setNotice({
+          type: 'success',
+          text: `Đã tải lên file nghe "${res.fileName || file.name}"${res.fileSize ? ` (${res.fileSize})` : ''}.`,
+        });
+      } else {
+        setNotice({
+          type: 'error',
+          text: res.error || 'Không thể tải file nghe lên máy chủ.',
+        });
+      }
+    } finally {
+      setIsUploadingAudio(false);
+    }
+  };
+
+  const handleConfirmClearAll = async () => {
+    setIsClearingAll(true);
+    setNotice(null);
+    try {
+      const res = await onClearAllQuestions();
+      if (res.success) {
+        setConfirmClearAll(false);
+        setConfirmDeleteId(null);
+        setVisibleLimit(PAGE_SIZE);
+        setNotice({
+          type: 'success',
+          text: `Đã xóa nhanh toàn bộ ${res.deletedCount} câu hỏi trong kho trò chơi.`,
+        });
+      } else {
+        setNotice({
+          type: 'error',
+          text: res.error || 'Không thể xóa toàn bộ câu hỏi. Vui lòng thử lại.',
+        });
+      }
+    } finally {
+      setIsClearingAll(false);
+    }
   };
 
   const handleManualSubmit = async (e: React.FormEvent) => {
@@ -272,6 +341,12 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
             ? formatTrueFalseAnswerKey(cleanedTfItems)
             : correctShort.trim(),
       explanation: explanation.trim(),
+      ...(audioUrl.trim()
+        ? {
+            audioUrl: audioUrl.trim(),
+            ...(audioName.trim() ? { audioName: audioName.trim() } : {}),
+          }
+        : {}),
       createdById: currentUser.id,
       createdByName: currentUser.name,
       createdAt: editingId
@@ -424,7 +499,7 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
     setSubTab('manual');
     setEditingId(q.id);
     setGrade(q.grade);
-    setSubject(q.subject || 'Toán Học');
+    setSubject(normalizeGameSubject(q.subject));
     setTopic(q.topic || 'Tổng hợp');
     setDifficulty(q.difficulty || 'th');
     setQType(q.type);
@@ -456,6 +531,8 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
       setCorrectShort(q.correctAnswer);
     }
     setExplanation(q.explanation || '');
+    setAudioUrl(q.audioUrl || '');
+    setAudioName(q.audioName || '');
     setNotice(null);
   };
 
@@ -463,16 +540,20 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
     const kw = listSearch.trim().toLowerCase();
     return gameQuestions.filter((q) => {
       if (listGradeFilter !== 'all' && q.grade !== listGradeFilter) return false;
+      if (listSubjectFilter !== 'all' && normalizeGameSubject(q.subject) !== listSubjectFilter) {
+        return false;
+      }
       if (
         kw &&
         !q.prompt.toLowerCase().includes(kw) &&
-        !(q.topic || '').toLowerCase().includes(kw)
+        !(q.topic || '').toLowerCase().includes(kw) &&
+        !normalizeGameSubject(q.subject).toLowerCase().includes(kw)
       ) {
         return false;
       }
       return true;
     });
-  }, [gameQuestions, listGradeFilter, listSearch]);
+  }, [gameQuestions, listGradeFilter, listSubjectFilter, listSearch]);
 
   return (
     <div className="space-y-6">
@@ -563,12 +644,14 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
               <label className="font-semibold text-slate-700 block">Môn học</label>
               <select
                 value={subject}
-                onChange={(e) => setSubject(e.target.value as TeachingSubject)}
+                onChange={(e) => setSubject(normalizeGameSubject(e.target.value))}
                 className="w-full h-9 px-2.5 rounded-xl border border-slate-300 bg-white focus:outline-none focus:border-blue-600"
               >
-                <option value="Toán Học">Toán Học</option>
-                <option value="Vật Lý">Vật Lý</option>
-                <option value="Hóa Học">Hóa Học</option>
+                {GAME_SUBJECTS.map((s) => (
+                  <option key={s} value={s}>
+                    {s}
+                  </option>
+                ))}
               </select>
             </div>
             <div className="space-y-1">
@@ -742,6 +825,61 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
             </div>
           )}
 
+          {/* File nghe MP3 (tùy chọn, lưu nhị phân trực tiếp tối ưu RAM) */}
+          <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Volume2 size={15} className="text-blue-600 shrink-0" />
+                <label className="font-semibold text-slate-800">
+                  File nghe MP3 cho câu hỏi (tùy chọn, tối đa 15 MB)
+                </label>
+              </div>
+              <label
+                className={`h-8 px-3 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                  isUploadingAudio
+                    ? 'bg-slate-200 border-slate-300 text-slate-500 pointer-events-none'
+                    : 'bg-white border-blue-200 text-blue-700 hover:bg-blue-50'
+                }`}
+              >
+                <Upload size={13} />
+                <span>{isUploadingAudio ? 'Đang tải lên...' : 'Tải file MP3'}</span>
+                <input
+                  type="file"
+                  accept=".mp3,.m4a,.wav,.ogg,audio/mpeg,audio/mp3,audio/wav,audio/mp4,audio/ogg"
+                  onChange={handleAudioFileChange}
+                  className="hidden"
+                />
+              </label>
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="text"
+                value={audioUrl}
+                onChange={(e) => setAudioUrl(e.target.value)}
+                placeholder="Hoặc dán đường dẫn https://... tới file MP3"
+                className="flex-1 h-9 px-3 rounded-xl border border-slate-300 bg-white text-xs focus:outline-none focus:border-blue-600"
+              />
+              {audioUrl.trim() && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAudioUrl('');
+                    setAudioName('');
+                  }}
+                  className="h-9 px-3 rounded-xl border border-rose-200 bg-white hover:bg-rose-50 text-rose-700 text-xs font-semibold inline-flex items-center justify-center gap-1 cursor-pointer shrink-0"
+                >
+                  <X size={13} />
+                  <span>Gỡ file nghe</span>
+                </button>
+              )}
+            </div>
+
+            {audioUrl.trim() && (
+              <GameAudioPlayer audioUrl={audioUrl} audioName={audioName} compact />
+            )}
+          </div>
+
           <div className="space-y-1">
             <label className="font-semibold text-slate-700 block">
               Giải thích ngắn gọn (tùy chọn)
@@ -750,7 +888,7 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
               rows={2}
               value={explanation}
               onChange={(e) => setExplanation(e.target.value)}
-              placeholder="Gợi ý lời giải hiển thị ngay sau khi học sinh trả lời..."
+              placeholder="Ghi chú lời giải nội bộ dành cho giáo viên (không công bố cho học sinh)..."
               className="w-full p-3 rounded-xl border border-slate-300 bg-white focus:outline-none focus:border-blue-600"
             />
           </div>
@@ -758,7 +896,7 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
           <div className="flex justify-end gap-2">
             <button
               type="submit"
-              disabled={isSaving}
+              disabled={isSaving || isUploadingAudio}
               className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer"
             >
               <Upload size={14} />
@@ -802,12 +940,14 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
             </select>
             <select
               value={bulkSubject}
-              onChange={(e) => setBulkSubject(e.target.value as TeachingSubject)}
+              onChange={(e) => setBulkSubject(normalizeGameSubject(e.target.value))}
               className="h-9 px-2.5 rounded-xl border border-slate-300 bg-white"
             >
-              <option value="Toán Học">Toán Học</option>
-              <option value="Vật Lý">Vật Lý</option>
-              <option value="Hóa Học">Hóa Học</option>
+              {GAME_SUBJECTS.map((s) => (
+                <option key={s} value={s}>
+                  {s}
+                </option>
+              ))}
             </select>
             <select
               value={bulkDifficulty}
@@ -892,12 +1032,14 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
             <div className="flex items-center gap-2 flex-wrap">
               <select
                 value={importSubject}
-                onChange={(e) => setImportSubject(e.target.value as TeachingSubject)}
+                onChange={(e) => setImportSubject(normalizeGameSubject(e.target.value))}
                 className="h-9 px-2.5 rounded-xl border border-slate-300 bg-white"
               >
-                <option value="Toán Học">Toán Học</option>
-                <option value="Vật Lý">Vật Lý</option>
-                <option value="Hóa Học">Hóa Học</option>
+                {GAME_SUBJECTS.map((s) => (
+                  <option key={s} value={s}>
+                    {s}
+                  </option>
+                ))}
               </select>
               <select
                 value={importGrade}
@@ -1021,20 +1163,45 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
         </div>
       )}
 
-      {/* DANH SÁCH CÂU HỎI ĐÃ TẢI LÊN */}
+      {/* DANH SÁCH CÂU HỎI ĐÃ TẢI LÊN (phân trang để tối ưu RAM) */}
       <div className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <h4 className="font-bold text-sm text-slate-900">
-            Kho câu hỏi trò chơi đã đăng ({filteredList.length})
-          </h4>
+          <div className="space-y-0.5">
+            <h4 className="font-bold text-sm text-slate-900">
+              Ngân hàng câu hỏi trò chơi ({filteredList.length})
+            </h4>
+            {filteredList.length > 0 && (
+              <p className="text-[11px] text-slate-500 tabular-nums">
+                Đang hiển thị {Math.min(visibleLimit, filteredList.length)} / {filteredList.length} câu
+              </p>
+            )}
+          </div>
           <div className="flex items-center gap-2 flex-wrap">
             <select
+              value={listSubjectFilter}
+              onChange={(e) => {
+                setListSubjectFilter(
+                  e.target.value === 'all' ? 'all' : normalizeGameSubject(e.target.value)
+                );
+                setVisibleLimit(PAGE_SIZE);
+              }}
+              className="h-9 px-2.5 rounded-xl border border-slate-300 bg-white text-xs"
+            >
+              <option value="all">Tất cả môn</option>
+              {GAME_SUBJECTS.map((s) => (
+                <option key={s} value={s}>
+                  {s}
+                </option>
+              ))}
+            </select>
+            <select
               value={listGradeFilter}
-              onChange={(e) =>
+              onChange={(e) => {
                 setListGradeFilter(
                   e.target.value === 'all' ? 'all' : (Number(e.target.value) as 10 | 11 | 12)
-                )
-              }
+                );
+                setVisibleLimit(PAGE_SIZE);
+              }}
               className="h-9 px-2.5 rounded-xl border border-slate-300 bg-white text-xs"
             >
               <option value="all">Tất cả khối</option>
@@ -1050,107 +1217,190 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
               <input
                 type="text"
                 value={listSearch}
-                onChange={(e) => setListSearch(e.target.value)}
+                onChange={(e) => {
+                  setListSearch(e.target.value);
+                  setVisibleLimit(PAGE_SIZE);
+                }}
                 placeholder="Tìm nội dung / chủ đề..."
                 className="h-9 pl-8 pr-3 rounded-xl border border-slate-300 bg-white text-xs focus:outline-none focus:border-blue-600"
               />
             </div>
+
+            {gameQuestions.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setConfirmClearAll((prev) => !prev)}
+                className="h-9 px-3 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+              >
+                <Trash2 size={13} />
+                <span>Xóa tất cả</span>
+              </button>
+            )}
           </div>
         </div>
+
+        {/* Hộp xác nhận xóa nhanh toàn bộ câu hỏi */}
+        {confirmClearAll && gameQuestions.length > 0 && (
+          <div className="p-4 rounded-2xl border border-rose-200 bg-rose-50 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5 text-xs text-rose-900">
+              <AlertTriangle size={16} className="text-rose-600 shrink-0 mt-0.5" />
+              <div className="space-y-0.5">
+                <div className="font-bold">
+                  Xác nhận xóa toàn bộ {gameQuestions.length} câu hỏi trong kho trò chơi?
+                </div>
+                <div className="text-rose-700">
+                  Các file nghe MP3 gắn riêng với những câu hỏi này cũng sẽ được dọn sạch để giải phóng bộ nhớ. Điểm bảng xếp hạng học sinh được giữ nguyên.
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={isClearingAll}
+                onClick={() => setConfirmClearAll(false)}
+                className="h-8 px-3 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer disabled:opacity-50"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                disabled={isClearingAll}
+                onClick={handleConfirmClearAll}
+                className="h-8 px-3.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                {isClearingAll ? 'Đang xóa...' : 'Xóa toàn bộ ngay'}
+              </button>
+            </div>
+          </div>
+        )}
 
         {filteredList.length === 0 ? (
           <div className="p-8 rounded-2xl border border-dashed border-slate-300 bg-slate-50 text-center text-xs text-slate-500">
             Chưa có câu hỏi nào trong kho trò chơi. Hãy dùng biểu mẫu phía trên để tải câu hỏi đầu tiên.
           </div>
         ) : (
-          <div className="divide-y divide-slate-100 rounded-2xl border border-slate-200 bg-white overflow-hidden">
-            {filteredList.map((q) => {
-              const attempts = Number(q.totalAttempts) || 0;
-              const right = Number(q.totalCorrect) || 0;
-              const acc = attempts > 0 ? Math.round((right / attempts) * 100) : null;
-              return (
-                <div
-                  key={q.id}
-                  className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/70"
-                >
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex items-center gap-2 flex-wrap text-[11px] text-slate-500 tabular-nums">
-                      <span className="font-semibold text-slate-800">Khối {q.grade}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>{q.subject || 'Toán Học'}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>{q.topic}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>{DIFF_LABELS[q.difficulty] || 'Thông hiểu'}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>{getGameQuestionTypeLabel(q.type)}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>+1đ</span>
-                      {attempts > 0 && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span className="text-emerald-700 font-semibold">
-                            {attempts} lượt ({acc}% đúng)
-                          </span>
-                        </>
-                      )}
-                    </div>
-                    <div className="text-xs font-medium text-slate-900 line-clamp-2">
-                      <MathView math={q.prompt} />
-                    </div>
-                    <div className="text-[11px] text-slate-500">
-                      Đáp án:{' '}
-                      <strong className="font-mono text-emerald-700">
-                        {q.type === 'true_false'
-                          ? formatTrueFalseReadable(q.tfItems, q.correctAnswer)
-                          : q.correctAnswer}
-                      </strong>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => handleStartEdit(q)}
-                      className="p-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-600 cursor-pointer"
-                      title="Chỉnh sửa câu hỏi"
-                    >
-                      <Edit3 size={14} />
-                    </button>
-                    {confirmDeleteId === q.id ? (
-                      <div className="flex items-center gap-1 bg-rose-50 border border-rose-200 px-2 py-1 rounded-lg text-[11px]">
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            await onDeleteQuestion(q.id);
-                            setConfirmDeleteId(null);
-                          }}
-                          className="px-2 py-0.5 rounded bg-rose-600 text-white font-bold cursor-pointer"
-                        >
-                          Xóa
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteId(null)}
-                          className="px-1.5 py-0.5 text-slate-600 font-semibold cursor-pointer"
-                        >
-                          Hủy
-                        </button>
+          <div className="space-y-3">
+            <div className="divide-y divide-slate-100 rounded-2xl border border-slate-200 bg-white overflow-hidden">
+              {filteredList.slice(0, visibleLimit).map((q) => {
+                const attempts = Number(q.totalAttempts) || 0;
+                const right = Number(q.totalCorrect) || 0;
+                const acc = attempts > 0 ? Math.round((right / attempts) * 100) : null;
+                return (
+                  <div
+                    key={q.id}
+                    className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/70"
+                  >
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex items-center gap-2 flex-wrap text-[11px] text-slate-500 tabular-nums">
+                        <span className="font-semibold text-slate-800">Khối {q.grade}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{normalizeGameSubject(q.subject)}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{q.topic}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{DIFF_LABELS[q.difficulty] || 'Thông hiểu'}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{getGameQuestionTypeLabel(q.type)}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>+1đ</span>
+                        {q.audioUrl && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="text-blue-700 font-semibold inline-flex items-center gap-1">
+                              <Volume2 size={11} />
+                              <span>Có file nghe</span>
+                            </span>
+                          </>
+                        )}
+                        {attempts > 0 && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="text-emerald-700 font-semibold">
+                              {attempts} lượt ({acc}% đúng)
+                            </span>
+                          </>
+                        )}
                       </div>
-                    ) : (
+                      <div className="text-xs font-medium text-slate-900 line-clamp-2">
+                        <MathView math={q.prompt} />
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        Đáp án:{' '}
+                        <strong className="font-mono text-emerald-700">
+                          {q.type === 'true_false'
+                            ? formatTrueFalseReadable(q.tfItems, q.correctAnswer)
+                            : q.correctAnswer}
+                        </strong>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
                       <button
                         type="button"
-                        onClick={() => setConfirmDeleteId(q.id)}
-                        className="p-2 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-600 cursor-pointer"
-                        title="Xóa câu hỏi"
+                        onClick={() => handleStartEdit(q)}
+                        className="p-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-600 cursor-pointer"
+                        title="Chỉnh sửa câu hỏi"
                       >
-                        <Trash2 size={14} />
+                        <Edit3 size={14} />
                       </button>
-                    )}
+                      {confirmDeleteId === q.id ? (
+                        <div className="flex items-center gap-1 bg-rose-50 border border-rose-200 px-2 py-1 rounded-lg text-[11px]">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await onDeleteQuestion(q.id);
+                              setConfirmDeleteId(null);
+                            }}
+                            className="px-2 py-0.5 rounded bg-rose-600 text-white font-bold cursor-pointer"
+                          >
+                            Xóa
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(null)}
+                            className="px-1.5 py-0.5 text-slate-600 font-semibold cursor-pointer"
+                          >
+                            Hủy
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(q.id)}
+                          className="p-2 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-600 cursor-pointer"
+                          title="Xóa câu hỏi"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      )}
+                    </div>
                   </div>
-                </div>
-              );
-            })}
+                );
+              })}
+            </div>
+
+            {filteredList.length > PAGE_SIZE && (
+              <div className="flex items-center justify-center gap-3 pt-1">
+                {visibleLimit < filteredList.length && (
+                  <button
+                    type="button"
+                    onClick={() => setVisibleLimit((v) => v + PAGE_SIZE)}
+                    className="h-9 px-4 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer tabular-nums"
+                  >
+                    Xem thêm {Math.min(PAGE_SIZE, filteredList.length - visibleLimit)} câu
+                  </button>
+                )}
+                {visibleLimit > PAGE_SIZE && (
+                  <button
+                    type="button"
+                    onClick={() => setVisibleLimit(PAGE_SIZE)}
+                    className="h-9 px-4 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-600 cursor-pointer"
+                  >
+                    Thu gọn
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         )}
       </div>

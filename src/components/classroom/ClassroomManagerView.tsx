@@ -6,7 +6,6 @@ import {
   UserProfile,
   UserRole,
   Exam,
-  ExamQuestionDisplayMode,
   ClassroomChatMessage,
   ChatMention,
   AdminBroadcastMessage,
@@ -150,7 +149,7 @@ interface ClassroomManagerViewProps {
   onUpdateExamsList?: (exams: Exam[]) => void;
   onSaveExam?: (exam: Exam) => void;
   onRemoveExamFromClass?: (classId: string, examId: string) => void | Promise<void>;
-  onAssignExamToClass?: (classId: string, examId: string, questionDisplayMode?: ExamQuestionDisplayMode) => void | Promise<void>;
+  onAssignExamToClass?: (classId: string, examId: string) => void | Promise<void>;
   onSelectExamToTake?: (examId: string, classId?: string) => void;
   onViewClassGradebook?: (classId: string) => void;
   allUsers?: UserProfile[];
@@ -297,7 +296,6 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [expandedProgressExamIds, setExpandedProgressExamIds] = useState<Record<string, boolean>>({});
   const [remindedExamId, setRemindedExamId] = useState<string | null>(null);
-  const [quickAssignDisplayMode, setQuickAssignDisplayMode] = useState<ExamQuestionDisplayMode>('all');
   const [activeLessonEmbed, setActiveLessonEmbed] = useState<InteractiveEmbedConfig | null>(null);
 
   useEffect(() => {
@@ -2415,15 +2413,12 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
   };
 
   // 5. Giao đề thi cho cả lớp
-  const handleAssignExamToClass = async (
-    examId: string,
-    questionDisplayMode: ExamQuestionDisplayMode = quickAssignDisplayMode
-  ) => {
+  const handleAssignExamToClass = async (examId: string) => {
     if (!currentClass || isExamDeletedLocally(examId)) return;
     markClassExamAssigned(currentClass.id, examId);
 
     if (onAssignExamToClass) {
-      await onAssignExamToClass(currentClass.id, examId, questionDisplayMode);
+      await onAssignExamToClass(currentClass.id, examId);
       return;
     }
 
@@ -2451,7 +2446,6 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
         ...targetExam,
         targetClassIds: nextTargets,
         distributionType: 'classroom',
-        questionDisplayMode,
       };
       if (onSaveExam) {
         onSaveExam(updatedExam);
@@ -3260,12 +3254,6 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                                     <span>{examObj.questions.length} câu hỏi</span>
                                     <span>·</span>
                                     <span>{examObj.durationMinutes} phút</span>
-                                    {examObj.questionDisplayMode === 'one_by_one' && (
-                                      <>
-                                        <span>·</span>
-                                        <span className="font-semibold text-indigo-600">Hiện từng câu một</span>
-                                      </>
-                                    )}
                                     {deadlineBadge && (
                                       <>
                                         <span>·</span>
@@ -3446,12 +3434,6 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                         <div className="flex gap-2">
                           <select
                             id="assignExamSelect"
-                            onChange={(e) => {
-                              const picked = examsList.find((ex) => ex.id === e.target.value);
-                              if (picked) {
-                                setQuickAssignDisplayMode(picked.questionDisplayMode || 'all');
-                              }
-                            }}
                             className="flex-1 h-10 px-3 rounded-xl border border-slate-300 text-xs bg-white focus:outline-none"
                           >
                             {examsList
@@ -3467,39 +3449,13 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                             onClick={() => {
                               const selectEl = document.getElementById('assignExamSelect') as HTMLSelectElement;
                               if (selectEl && selectEl.value) {
-                                handleAssignExamToClass(selectEl.value, quickAssignDisplayMode);
+                                handleAssignExamToClass(selectEl.value);
                               }
                             }}
                             className="px-3 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs rounded-xl whitespace-nowrap shrink-0 cursor-pointer"
                           >
                             Giao Đề
                           </button>
-                        </div>
-                        <div className="flex items-center justify-between gap-2 flex-wrap text-[11px]">
-                          <span className="font-semibold text-slate-500">Hiển thị đầu bài:</span>
-                          <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5">
-                            {(
-                              [
-                                { mode: 'all', label: 'Hiện toàn bộ đề' },
-                                { mode: 'one_by_one', label: 'Hiện từng câu một (kiểu Live)' },
-                              ] as const
-                            ).map((opt) => (
-                              <button
-                                key={opt.mode}
-                                type="button"
-                                onClick={() => setQuickAssignDisplayMode(opt.mode)}
-                                className={`px-2.5 py-1 rounded-md font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                                  quickAssignDisplayMode === opt.mode
-                                    ? opt.mode === 'one_by_one'
-                                      ? 'bg-indigo-600 text-white shadow-2xs'
-                                      : 'bg-white text-slate-900 shadow-2xs'
-                                    : 'text-slate-600 hover:text-slate-900'
-                                }`}
-                              >
-                                {opt.label}
-                              </button>
-                            ))}
-                          </div>
                         </div>
                       </div>
                     )}
@@ -3610,7 +3566,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                         className={`px-1.5 py-0.2 rounded-full text-[10px] font-black ${
                           activeRightTab === 'approvals'
                             ? 'bg-white text-amber-800'
-                            : 'bg-rose-500 text-white animate-pulse'
+                            : 'bg-rose-500 text-white'
                         }`}
                       >
                         {pendingStudents.length}
@@ -4302,7 +4258,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
                     <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-slate-100 border border-slate-200">
                       <div className="flex items-center gap-1 text-[11px] font-bold text-slate-700">
                         {chatNotifsEnabled ? (
-                          <BellRing size={13} className="text-blue-600 animate-pulse" />
+                          <BellRing size={13} className="text-blue-600" />
                         ) : (
                           <BellOff size={13} className="text-slate-400" />
                         )}
@@ -5161,7 +5117,7 @@ export const ClassroomManagerView: React.FC<ClassroomManagerViewProps> = ({
       {currentClass && !isCurrentClassMember && (
         <div className="bg-white rounded-3xl border border-slate-200 p-8 sm:p-12 shadow-sm text-center max-w-2xl mx-auto space-y-6 animate-in fade-in">
           <div className="w-20 h-20 mx-auto rounded-3xl bg-amber-50 border border-amber-200 flex items-center justify-center text-amber-600 shadow-xs">
-            {isCurrentClassPending ? <Clock size={38} className="animate-pulse" /> : <Lock size={38} />}
+            {isCurrentClassPending ? <Clock size={38} /> : <Lock size={38} />}
           </div>
 
           <div className="space-y-2">

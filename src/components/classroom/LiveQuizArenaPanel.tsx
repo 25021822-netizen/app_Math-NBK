@@ -1627,28 +1627,23 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
       ) : (
         <div className="space-y-4">
           {/* Status Banner */}
+          {/* Room Header Banner */}
           <div
             onClick={() => {
               if (!isTeacher && !isFullscreen) enterFullscreen();
             }}
-            className={`p-4 rounded-2xl border flex flex-wrap items-center justify-between gap-3 ${
-              currentQuiz.status === 'in_progress'
-                ? 'bg-emerald-50/60 border-emerald-200'
-                : currentQuiz.status === 'waiting'
-                  ? 'bg-amber-50/60 border-amber-200'
-                  : 'bg-slate-50 border-slate-200'
-            }`}
+            className="p-5 sm:p-6 rounded-3xl bg-slate-900 text-white flex flex-wrap items-center justify-between gap-4"
           >
-            <div className="min-w-0">
-              <div className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-wider flex-wrap tabular-nums">
+            <div className="min-w-0 space-y-1.5">
+              <div className="flex items-center gap-2 text-xs flex-wrap tabular-nums">
                 <span
-                  className={
+                  className={`font-semibold ${
                     currentQuiz.status === 'in_progress'
-                      ? 'text-emerald-700'
+                      ? 'text-emerald-400'
                       : currentQuiz.status === 'waiting'
-                        ? 'text-amber-700'
-                        : 'text-slate-600'
-                  }
+                        ? 'text-amber-300'
+                        : 'text-slate-300'
+                  }`}
                 >
                   {currentQuiz.status === 'in_progress'
                     ? 'Đang diễn ra trực tiếp'
@@ -1656,30 +1651,12 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
                       ? 'Đang mở phòng chờ'
                       : 'Trận đấu đã kết thúc'}
                 </span>
-                <span className="text-slate-300">·</span>
-                <span className="text-slate-600">{currentQuiz.questions.length} câu hỏi</span>
-                <span className="text-slate-300">·</span>
-                <span className="text-indigo-700">{leaderboard.length} thí sinh</span>
-                <span className="text-slate-300">·</span>
-                <span className="text-slate-600 normal-case font-semibold">
-                  TN {clampLiveSeconds(currentQuiz.timeByQuestionType?.part_1_mcq ?? currentQuiz.secondsPerQuestion, 30)}s · Đ/S{' '}
-                  {clampLiveSeconds(
-                    currentQuiz.timeByQuestionType?.part_2_true_false ?? currentQuiz.secondsPerQuestion,
-                    60
-                  )}
-                  s · TLN{' '}
-                  {clampLiveSeconds(
-                    currentQuiz.timeByQuestionType?.part_3_short_answer ?? currentQuiz.secondsPerQuestion,
-                    45
-                  )}
-                  s
-                </span>
-                <span className="text-slate-300">·</span>
-                <span
-                  className={`normal-case font-semibold ${
-                    isAutoAdvanceEnabled ? 'text-emerald-700' : 'text-slate-500'
-                  }`}
-                >
+                <span className="text-slate-600" aria-hidden="true">·</span>
+                <span className="text-slate-300">{currentQuiz.questions.length} câu hỏi</span>
+                <span className="text-slate-600" aria-hidden="true">·</span>
+                <span className="text-sky-300 font-medium">{leaderboard.length} thí sinh</span>
+                <span className="text-slate-600" aria-hidden="true">·</span>
+                <span className="text-slate-400">
                   {isAutoAdvanceEnabled
                     ? currentAutoAdvanceDelaySec === 0
                       ? 'Tự chuyển ngay'
@@ -1687,7 +1664,9 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
                     : 'Chuyển thủ công'}
                 </span>
               </div>
-              <h4 className="text-base font-extrabold text-slate-900 mt-0.5 truncate">{currentQuiz.title}</h4>
+              <h4 className="text-lg sm:text-xl font-extrabold tracking-tight text-white truncate">
+                {currentQuiz.title}
+              </h4>
             </div>
 
             {isTeacher && (
@@ -1697,10 +1676,10 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
                     type="button"
                     disabled={isUpdatingRoom}
                     onClick={handleStartQuiz}
-                    className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold text-xs flex items-center gap-1.5 shadow-2xs cursor-pointer"
+                    className="h-10 px-5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
                   >
                     <Play size={14} />
-                    <span>{isUpdatingRoom ? 'Đang mở...' : 'Bắt Đầu Ngay'}</span>
+                    <span>{isUpdatingRoom ? 'Đang mở...' : 'Bắt đầu ngay'}</span>
                   </button>
                 )}
                 {currentQuiz.status === 'in_progress' && (
@@ -1709,10 +1688,10 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
                       type="button"
                       disabled={isUpdatingRoom}
                       onClick={() => void handleUpdateAutoAdvance(!isAutoAdvanceEnabled)}
-                      className={`px-3 py-2 rounded-xl border font-bold text-xs flex items-center gap-1.5 disabled:opacity-50 cursor-pointer transition-colors ${
+                      className={`h-9 px-3 rounded-xl border font-semibold text-xs inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer transition-colors whitespace-nowrap ${
                         isAutoAdvanceEnabled
-                          ? 'bg-emerald-50 border-emerald-300 text-emerald-800 hover:bg-emerald-100'
-                          : 'bg-white border-slate-300 text-slate-600 hover:bg-slate-100'
+                          ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-300 hover:bg-emerald-500/25'
+                          : 'bg-white/10 border-white/15 text-slate-200 hover:bg-white/20'
                       }`}
                       title={
                         isAutoAdvanceEnabled
@@ -1723,7 +1702,7 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
                       <Clock size={13} />
                       <span>
                         {isAutoAdvanceEnabled
-                          ? `Tự chuyển: Bật (${currentAutoAdvanceDelaySec}s)`
+                          ? `Tự chuyển: ${currentAutoAdvanceDelaySec}s`
                           : 'Tự chuyển: Tắt'}
                       </span>
                     </button>
@@ -1731,20 +1710,20 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
                       type="button"
                       disabled={isUpdatingRoom}
                       onClick={handleNextQuestion}
-                      className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-bold text-xs flex items-center gap-1.5 shadow-2xs cursor-pointer"
+                      className="h-9 px-4 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
                     >
                       <SkipForward size={14} />
                       <span>
-                        {isLastQuestion ? 'Kết Thúc & Tổng Kết' : 'Chuyển Câu Tiếp Theo'}
+                        {isLastQuestion ? 'Kết thúc & tổng kết' : 'Câu tiếp theo'}
                       </span>
                     </button>
                     <button
                       type="button"
                       disabled={isUpdatingRoom}
                       onClick={handleFinishQuiz}
-                      className="px-3 py-2 rounded-xl bg-white border border-slate-300 hover:bg-slate-100 disabled:opacity-50 text-slate-700 font-bold text-xs cursor-pointer"
+                      className="h-9 px-3 rounded-xl bg-white/10 border border-white/15 hover:bg-white/20 disabled:opacity-50 text-white font-semibold text-xs cursor-pointer transition-colors whitespace-nowrap"
                     >
-                      Dừng Sớm
+                      Dừng sớm
                     </button>
                   </>
                 )}
@@ -1753,30 +1732,30 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
                     type="button"
                     disabled={isUpdatingRoom}
                     onClick={handleReplayQuiz}
-                    className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer"
+                    className="h-9 px-4 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
                   >
                     <RotateCcw size={13} />
-                    <span>Mở Lượt Thi Mới</span>
+                    <span>Mở lượt thi mới</span>
                   </button>
                 )}
                 {onDeleteLiveQuiz &&
                   (confirmDeleteQuizId === currentQuiz.id ? (
-                    <div className="flex items-center gap-1.5 bg-rose-50 border border-rose-200 px-2.5 py-1 rounded-xl">
-                      <span className="text-[11px] font-bold text-rose-700">Xóa phòng?</span>
+                    <div className="flex items-center gap-1.5 bg-rose-500/20 border border-rose-400/40 px-2.5 py-1 rounded-xl">
+                      <span className="text-[11px] font-semibold text-rose-200">Xóa phòng?</span>
                       <button
                         type="button"
                         onClick={async () => {
                           await onDeleteLiveQuiz(currentQuiz.id);
                           setConfirmDeleteQuizId(null);
                         }}
-                        className="px-2 py-0.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold text-[11px] cursor-pointer"
+                        className="px-2 py-0.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-[11px] cursor-pointer"
                       >
                         Xóa
                       </button>
                       <button
                         type="button"
                         onClick={() => setConfirmDeleteQuizId(null)}
-                        className="px-2 py-0.5 rounded-lg bg-white border border-slate-200 text-slate-600 font-semibold text-[11px] cursor-pointer"
+                        className="px-2 py-0.5 rounded-lg bg-white/10 text-slate-200 font-semibold text-[11px] cursor-pointer"
                       >
                         Hủy
                       </button>
@@ -1785,8 +1764,9 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
                     <button
                       type="button"
                       onClick={() => setConfirmDeleteQuizId(currentQuiz.id)}
-                      className="p-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 cursor-pointer"
+                      className="h-9 w-9 rounded-xl bg-white/10 hover:bg-rose-600 text-slate-200 hover:text-white border border-white/15 flex items-center justify-center cursor-pointer transition-colors"
                       title="Xóa phòng thi này"
+                      aria-label="Xóa phòng thi này"
                     >
                       <Trash2 size={14} />
                     </button>
@@ -1795,47 +1775,151 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
             )}
           </div>
 
-          {/* WAITING ROOM */}
+          {/* WAITING ROOM - Bố cục 2 cột thoáng, sang, dễ nhìn */}
           {currentQuiz.status === 'waiting' && (
-            <div className="p-6 rounded-2xl bg-indigo-50/55 border border-indigo-200 text-center space-y-4">
-              <div className="w-12 h-12 rounded-2xl bg-indigo-600 text-white flex items-center justify-center mx-auto shadow-2xs">
-                <Users size={24} />
-              </div>
-              <div className="space-y-1">
-                <h5 className="font-extrabold text-base text-indigo-950">
-                  Phòng Chờ Đấu Trường Đang Sẵn Sàng
-                </h5>
-                <p className="text-xs text-indigo-800/80 max-w-md mx-auto leading-relaxed">
-                  {isTeacher
-                    ? `Hiện có ${leaderboard.length} học sinh đã vào phòng chờ. Nhấn "Bắt Đầu Ngay" để phát câu hỏi số 1.`
-                    : hasJoinedLobby
-                      ? 'Bạn đã ghi danh thành công! Giữ nguyên màn hình này — câu hỏi sẽ tự động hiện lên khi giáo viên bắt đầu.'
-                      : 'Nhấn tham gia phòng chờ để ghi danh trước khi giáo viên phát đề.'}
-                </p>
-              </div>
-              {!isTeacher &&
-                (hasJoinedLobby ? (
-                  <div className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 font-bold text-xs">
-                    <CheckCircle2 size={15} />
-                    <span>Đã sẵn sàng thi đấu</span>
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+              {/* Cột chính: Sảnh chờ */}
+              <div className="lg:col-span-7 rounded-3xl bg-gradient-to-br from-slate-900 via-slate-900 to-slate-800 text-white p-7 sm:p-9 flex flex-col justify-between gap-7 relative overflow-hidden">
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 opacity-[0.06]"
+                  style={{
+                    backgroundImage:
+                      'linear-gradient(to right, #fff 1px, transparent 1px), linear-gradient(to bottom, #fff 1px, transparent 1px)',
+                    backgroundSize: '36px 36px',
+                  }}
+                />
+                <div className="relative space-y-4">
+                  <div className="w-12 h-12 rounded-2xl bg-blue-600 text-white flex items-center justify-center">
+                    <Users size={24} />
                   </div>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={handleJoinLobby}
-                    className="px-6 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs shadow-xs cursor-pointer"
-                  >
-                    Tham Gia Phòng Chờ Ngay
-                  </button>
-                ))}
-              {isTeacher && (
-                <div className="pt-2 max-w-2xl mx-auto">
-                  <div className="p-3 rounded-xl bg-white/90 border border-indigo-200 text-left space-y-2">
-                    <div className="text-[11px] font-bold text-indigo-950 flex items-center gap-1.5">
-                      <Clock size={13} className="text-indigo-600" />
-                      <span>Chỉnh nhanh thời gian từng loại câu hỏi trước khi bắt đầu:</span>
+                  <div className="space-y-2">
+                    <h5 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-balance">
+                      Phòng chờ đấu trường trực tiếp
+                    </h5>
+                    <p className="text-sm text-slate-300 leading-relaxed max-w-lg">
+                      {isTeacher
+                        ? `Hiện có ${leaderboard.length} học sinh đã sẵn sàng trong phòng. Kiểm tra lại thời gian từng dạng câu bên cạnh rồi bấm "Bắt đầu ngay" để phát câu số 1.`
+                        : hasJoinedLobby
+                          ? 'Bạn đã ghi danh thành công. Hãy giữ nguyên màn hình này — câu hỏi đầu tiên sẽ tự động mở khi giáo viên bắt đầu.'
+                          : 'Bấm tham gia để vào danh sách thí sinh trước khi giáo viên phát đề trực tiếp.'}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Thông số thời gian từng phần */}
+                <div className="relative space-y-5 pt-5 border-t border-white/10">
+                  <div className="grid grid-cols-3 divide-x divide-white/15 tabular-nums">
+                    <div className="pr-3">
+                      <div className="text-xl font-mono font-extrabold text-sky-300">
+                        {clampLiveSeconds(
+                          currentQuiz.timeByQuestionType?.part_1_mcq ?? currentQuiz.secondsPerQuestion,
+                          30
+                        )}s
+                      </div>
+                      <div className="text-xs text-slate-400 mt-0.5">Trắc nghiệm</div>
                     </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+                    <div className="px-3">
+                      <div className="text-xl font-mono font-extrabold text-amber-300">
+                        {clampLiveSeconds(
+                          currentQuiz.timeByQuestionType?.part_2_true_false ??
+                            currentQuiz.secondsPerQuestion,
+                          60
+                        )}s
+                      </div>
+                      <div className="text-xs text-slate-400 mt-0.5">Đúng / Sai</div>
+                    </div>
+                    <div className="pl-3">
+                      <div className="text-xl font-mono font-extrabold text-emerald-300">
+                        {clampLiveSeconds(
+                          currentQuiz.timeByQuestionType?.part_3_short_answer ??
+                            currentQuiz.secondsPerQuestion,
+                          45
+                        )}s
+                      </div>
+                      <div className="text-xs text-slate-400 mt-0.5">Trả lời ngắn</div>
+                    </div>
+                  </div>
+
+                  {!isTeacher &&
+                    (hasJoinedLobby ? (
+                      <div className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-500/15 border border-emerald-400/35 text-emerald-300 font-bold text-sm">
+                        <CheckCircle2 size={17} />
+                        <span>Đã sẵn sàng thi đấu</span>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={handleJoinLobby}
+                        className="h-12 px-7 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-sm inline-flex items-center gap-2 cursor-pointer transition-colors"
+                      >
+                        <Play size={16} />
+                        <span>Tham gia phòng chờ ngay</span>
+                      </button>
+                    ))}
+                </div>
+              </div>
+
+              {/* Cột phụ: Danh sách thí sinh & Thiết lập nhanh giáo viên */}
+              <div className="lg:col-span-5 rounded-3xl bg-white border border-slate-200 p-6 flex flex-col justify-between gap-5">
+                <div className="space-y-3.5">
+                  <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100">
+                    <h6 className="text-sm font-extrabold text-slate-900">
+                      Thí sinh đã vào phòng
+                    </h6>
+                    <span className="font-mono font-bold text-xs text-blue-700 tabular-nums">
+                      {leaderboard.length} học sinh
+                    </span>
+                  </div>
+
+                  {leaderboard.length === 0 ? (
+                    <div className="py-10 text-center space-y-1.5">
+                      <Users size={24} className="text-slate-300 mx-auto" />
+                      <p className="text-xs font-medium text-slate-500">
+                        Chưa có học sinh nào ghi danh vào phòng chờ.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-60 overflow-y-auto pr-1">
+                      {leaderboard.map((p) => {
+                        const isMe = (p.studentId || '').trim().toLowerCase() === normCurrentUserId;
+                        const initial = (p.studentName || 'H').trim().charAt(0).toUpperCase();
+                        return (
+                          <div
+                            key={p.studentId}
+                            className={`p-2.5 rounded-xl border flex items-center gap-2.5 min-w-0 ${
+                              isMe
+                                ? 'bg-blue-50 border-blue-200'
+                                : 'bg-slate-50/70 border-slate-200/80'
+                            }`}
+                          >
+                            <span
+                              className={`w-7 h-7 rounded-lg font-bold text-xs flex items-center justify-center shrink-0 ${
+                                isMe
+                                  ? 'bg-blue-600 text-white'
+                                  : 'bg-white border border-slate-200 text-slate-700'
+                              }`}
+                            >
+                              {initial}
+                            </span>
+                            <span className="text-xs font-semibold text-slate-900 truncate">
+                              {p.studentName}
+                              {isMe ? ' (Bạn)' : ''}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {isTeacher && (
+                  <div className="pt-4 border-t border-slate-100 space-y-3">
+                    <div className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                      <Clock size={14} className="text-blue-600" />
+                      <span>Cấu hình nhanh trước khi phát đề</span>
+                    </div>
+                    <div className="space-y-2 text-xs">
                       {(
                         [
                           {
@@ -1845,7 +1929,7 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
                           },
                           {
                             key: 'part_2_true_false' as const,
-                            label: 'Phần II · Đúng/Sai',
+                            label: 'Phần II · Đúng / Sai',
                             fallback: 60,
                           },
                           {
@@ -1862,9 +1946,9 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
                         return (
                           <div
                             key={cfg.key}
-                            className="p-2 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between gap-2"
+                            className="flex items-center justify-between gap-2 py-1"
                           >
-                            <span className="text-[11px] font-semibold text-slate-700">
+                            <span className="text-xs text-slate-600 font-medium">
                               {cfg.label}
                             </span>
                             <select
@@ -1873,7 +1957,7 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
                               onChange={(e) =>
                                 void handleUpdateWaitingTimeByType(cfg.key, Number(e.target.value))
                               }
-                              className="h-7 px-2 rounded-md border border-slate-300 bg-white font-mono font-bold text-[11px] text-indigo-700 focus:outline-none focus:border-indigo-500 disabled:opacity-50"
+                              className="h-8 px-2.5 rounded-lg border border-slate-300 bg-white font-mono font-bold text-xs text-slate-900 focus:outline-none focus:border-blue-600 disabled:opacity-50"
                             >
                               {Array.from(
                                 new Set([10, 15, 20, 30, 45, 60, 75, 90, 120, 150, 180, curSec])
@@ -1889,31 +1973,30 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
                         );
                       })}
                     </div>
-                    <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs">
+
+                    <div className="pt-2.5 border-t border-slate-100 space-y-2">
                       <label className="inline-flex items-center gap-2 cursor-pointer select-none">
                         <input
                           type="checkbox"
                           disabled={isUpdatingRoom}
                           checked={isAutoAdvanceEnabled}
                           onChange={(e) => void handleUpdateAutoAdvance(e.target.checked)}
-                          className="w-4 h-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 disabled:opacity-50 cursor-pointer"
+                          className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 disabled:opacity-50 cursor-pointer"
                         />
-                        <span className="text-[11px] font-bold text-slate-800">
-                          Tự động chuyển sang câu mới khi hết thời gian
+                        <span className="text-xs font-semibold text-slate-800">
+                          Tự chuyển câu mới khi hết thời gian
                         </span>
                       </label>
                       {isAutoAdvanceEnabled && (
-                        <div className="flex items-center gap-1.5">
-                          <span className="text-[11px] font-semibold text-slate-500">
-                            Nghỉ xem đáp án:
-                          </span>
+                        <div className="flex items-center justify-between gap-2 pl-6">
+                          <span className="text-xs text-slate-500">Nghỉ xem đáp án:</span>
                           <select
                             disabled={isUpdatingRoom}
                             value={currentAutoAdvanceDelaySec}
                             onChange={(e) =>
                               void handleUpdateAutoAdvance(true, Number(e.target.value))
                             }
-                            className="h-7 px-2 rounded-md border border-slate-300 bg-white font-mono font-bold text-[11px] text-indigo-700 focus:outline-none focus:border-indigo-500 disabled:opacity-50"
+                            className="h-8 px-2.5 rounded-lg border border-slate-300 bg-white font-mono font-bold text-xs text-slate-900 focus:outline-none focus:border-blue-600 disabled:opacity-50"
                           >
                             {Array.from(
                               new Set([...AUTO_ADVANCE_DELAY_OPTIONS, currentAutoAdvanceDelaySec])
@@ -1929,61 +2012,61 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
                       )}
                     </div>
                   </div>
-                </div>
-              )}
-              {leaderboard.length > 0 && (
-                <div className="pt-2 flex flex-wrap justify-center gap-2">
-                  {leaderboard.map((p) => (
-                    <span
-                      key={p.studentId}
-                      className={`px-3 py-1.5 rounded-xl border text-xs font-bold ${
-                        (p.studentId || '').trim().toLowerCase() === normCurrentUserId
-                          ? 'bg-indigo-600 border-indigo-600 text-white'
-                          : 'bg-white border-indigo-200 text-indigo-900'
-                      }`}
-                    >
-                      {p.studentName}
-                    </span>
-                  ))}
-                </div>
-              )}
+                )}
+              </div>
             </div>
           )}
 
-          {/* IN PROGRESS */}
+          {/* IN PROGRESS - Sân khấu làm bài rõ nét, cân đối */}
           {currentQuiz.status === 'in_progress' && currentQuestion && (
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-start">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
               {/* Active Question Area */}
               <div
                 key={`${currentQuiz.id}_q_${safeQuestionIndex}`}
-                className="lg:col-span-2 p-4 sm:p-5 rounded-2xl bg-white border border-slate-200 shadow-2xs space-y-4"
+                className="lg:col-span-8 rounded-3xl bg-white border border-slate-200 overflow-hidden"
               >
-                {/* Progress Strip & Timer */}
-                <div className="space-y-2.5">
-                  <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <div className="flex items-center gap-2">
-                      <span className="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 font-bold text-xs tabular-nums">
+                {/* Thanh tiến trình thời gian chạy mượt ở mép trên thẻ câu hỏi */}
+                <div className="h-1.5 w-full bg-slate-100">
+                  <div
+                    className={`h-full transition-all duration-300 ${
+                      remainingSeconds <= 5
+                        ? 'bg-rose-500'
+                        : remainingSeconds <= Math.ceil(totalSec * 0.35)
+                          ? 'bg-amber-500'
+                          : 'bg-blue-600'
+                    }`}
+                    style={{ width: `${timerProgressPercent}%` }}
+                  />
+                </div>
+
+                <div className="p-5 sm:p-8 space-y-6">
+                  {/* Header câu hỏi */}
+                  <div className="flex items-center justify-between gap-3 flex-wrap pb-4 border-b border-slate-100">
+                    <div className="flex items-center gap-2 text-xs flex-wrap tabular-nums">
+                      <span className="font-extrabold text-slate-900">
                         Câu {safeQuestionIndex + 1} / {currentQuiz.questions.length}
                       </span>
-                      <span className="text-xs font-semibold text-slate-600">
+                      <span className="text-slate-300" aria-hidden="true">·</span>
+                      <span className="text-slate-600 font-medium">
                         {isCurrentQuestionMcq
-                          ? `Trắc nghiệm 4 lựa chọn (${totalSec}s)`
+                          ? `Trắc nghiệm (${totalSec}s)`
                           : isCurrentQuestionTF
-                            ? `Đúng / Sai — 4 mệnh đề (${totalSec}s)`
+                            ? `Đúng / Sai — 4 ý (${totalSec}s)`
                             : `Trả lời ngắn (${totalSec}s)`}
                       </span>
                     </div>
-                    <div className="flex items-center gap-2.5 text-xs tabular-nums">
-                      <span className="text-slate-600 font-semibold">
-                        Đã chốt: {answeredCurrentQuestionCount}/{leaderboard.length || 0}
+
+                    <div className="flex items-center gap-3 text-xs tabular-nums">
+                      <span className="text-slate-500 font-medium">
+                        Đã chốt: <strong className="text-slate-900">{answeredCurrentQuestionCount}</strong>/{leaderboard.length || 0}
                       </span>
                       <span
-                        className={`px-3 py-1 rounded-lg font-mono font-extrabold flex items-center gap-1.5 ${
+                        className={`px-3 py-1.5 rounded-xl font-mono font-extrabold inline-flex items-center gap-1.5 ${
                           remainingSeconds === 0
-                            ? 'bg-slate-200 text-slate-700'
+                            ? 'bg-slate-100 text-slate-600'
                             : remainingSeconds <= 5
-                              ? 'bg-rose-100 text-rose-700'
-                              : 'bg-blue-50 text-blue-700 border border-blue-200'
+                              ? 'bg-rose-50 text-rose-700 border border-rose-200'
+                              : 'bg-slate-900 text-white'
                         }`}
                       >
                         <Clock size={13} />
@@ -1992,23 +2075,9 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
                     </div>
                   </div>
 
-                  {/* Timer Progress Bar */}
-                  <div className="h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
-                    <div
-                      className={`h-full transition-all duration-300 ${
-                        remainingSeconds <= 5
-                          ? 'bg-rose-500'
-                          : remainingSeconds <= Math.ceil(totalSec * 0.35)
-                            ? 'bg-amber-500'
-                            : 'bg-emerald-500'
-                      }`}
-                      style={{ width: `${timerProgressPercent}%` }}
-                    />
-                  </div>
-
                   {remainingSeconds === 0 && isAutoAdvanceEnabled && (
-                    <div className="px-3 py-2 rounded-xl bg-sky-50 border border-sky-200 text-sky-900 text-xs font-bold flex items-center justify-between gap-2 tabular-nums">
-                      <span className="flex items-center gap-1.5">
+                    <div className="px-4 py-2.5 rounded-2xl bg-sky-50 border border-sky-200 text-sky-900 text-xs font-semibold flex items-center justify-between gap-2 tabular-nums">
+                      <span className="flex items-center gap-2">
                         <SkipForward size={14} className="text-sky-600 shrink-0" />
                         <span>
                           {autoAdvanceRemainingSeconds > 0
@@ -2025,313 +2094,379 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
                           type="button"
                           disabled={isUpdatingRoom}
                           onClick={() => void handleUpdateAutoAdvance(false)}
-                          className="px-2 py-0.5 rounded-lg bg-white border border-sky-300 text-sky-800 hover:bg-sky-100 text-[11px] font-bold cursor-pointer shrink-0"
+                          className="h-7 px-2.5 rounded-lg bg-white border border-sky-300 text-sky-800 hover:bg-sky-100 text-[11px] font-bold cursor-pointer shrink-0"
                         >
                           Giữ câu này
                         </button>
                       )}
                     </div>
                   )}
-                </div>
 
-                {/* Prompt & Attachments */}
-                <div className="p-4 rounded-xl bg-slate-50/70 border border-slate-200/80 space-y-3">
-                  <div className="text-sm font-semibold text-slate-900 leading-relaxed">
-                    <MathView math={currentQuestion.prompt} />
-                  </div>
-                  {currentQuestion.latex && <MathView math={currentQuestion.latex} block />}
-                  {(currentQuestion.pdfAttachmentUrl || currentQuestion.imageAttachment) && (
-                    <ExamImage
-                      src={currentQuestion.pdfAttachmentUrl || currentQuestion.imageAttachment}
-                      alt="Hình minh họa câu hỏi"
-                      className="max-h-56 rounded-xl border border-slate-200 bg-white object-contain"
-                    />
-                  )}
-                  {currentQuestion.optionsAttachmentUrl && (
-                    <ExamImage
-                      src={currentQuestion.optionsAttachmentUrl}
-                      alt="Các phương án trả lời"
-                      className="max-h-52 rounded-xl border border-slate-200 bg-white object-contain"
-                    />
-                  )}
-                </div>
-
-                {/* Options / True-False / Short Answer Input */}
-                {isCurrentQuestionMcq ? (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    {getLegacyOptions(currentQuestion).map((opt) => {
-                      const isPicked =
-                        String(submittedAnswerForCurrentQ || '').trim().toUpperCase() ===
-                        String(opt.key).trim().toUpperCase();
-                      const isCorrectOpt =
-                        getQuestionCorrectAnswer(currentQuestion).toUpperCase() ===
-                        String(opt.key).trim().toUpperCase();
-
-                      let cls =
-                        'border-slate-200 bg-white hover:border-indigo-400 hover:bg-indigo-50/40 text-slate-800';
-                      let badgeCls = 'bg-slate-100 border-slate-300 text-slate-700';
-
-                      if (revealAnswer && isCorrectOpt) {
-                        cls = 'border-emerald-500 bg-emerald-50 text-emerald-950 font-bold';
-                        badgeCls = 'bg-emerald-600 border-emerald-600 text-white';
-                      } else if (revealAnswer && isPicked && !isCorrectOpt) {
-                        cls = 'border-rose-400 bg-rose-50 text-rose-950 font-bold';
-                        badgeCls = 'bg-rose-600 border-rose-600 text-white';
-                      } else if (isPicked) {
-                        cls =
-                          'border-indigo-600 bg-indigo-50 text-indigo-950 font-bold ring-2 ring-indigo-200';
-                        badgeCls = 'bg-indigo-600 border-indigo-600 text-white';
-                      }
-
-                      return (
-                        <button
-                          key={opt.key}
-                          type="button"
-                          disabled={
-                            isTeacher ||
-                            submittedAnswerForCurrentQ !== undefined ||
-                            remainingSeconds <= 0 ||
-                            isSubmittingAns
-                          }
-                          onClick={() => handleStudentSubmitAnswer(opt.key)}
-                          className={`p-3 rounded-xl border text-left flex items-start gap-2.5 transition-all cursor-pointer disabled:cursor-default ${cls}`}
-                        >
-                          <span
-                            className={`w-6 h-6 rounded-lg border font-bold text-xs flex items-center justify-center shrink-0 ${badgeCls}`}
-                          >
-                            {opt.key}
-                          </span>
-                          <div className="text-xs flex-1 min-w-0 leading-relaxed space-y-1.5">
-                            {opt.text && <MathView math={opt.text} />}
-                            {opt.latex && <MathView math={opt.latex} block />}
-                            {opt.imageUrl && (
-                              <ExamImage
-                                src={opt.imageUrl}
-                                alt={`Đáp án ${opt.key}`}
-                                className="max-h-24 rounded-lg border border-slate-200 bg-white object-contain"
-                              />
-                            )}
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                ) : isCurrentQuestionTF ? (
-                  <div className="space-y-2.5">
-                    {tfItems.length === 0 ? (
-                      <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-800">
-                        Câu hỏi Đúng/Sai này chưa có danh sách 4 ý a, b, c, d.
-                      </div>
-                    ) : (
-                      <div className="space-y-2">
-                        {tfItems.map((item) => {
-                          const submittedMap =
-                            submittedAnswerForCurrentQ !== undefined
-                              ? parseTrueFalseSelection(submittedAnswerForCurrentQ)
-                              : {};
-                          const studentVal =
-                            submittedAnswerForCurrentQ !== undefined
-                              ? submittedMap[item.subKey]
-                              : trueFalseDraft[item.subKey];
-                          const correctVal = Boolean(item.isCorrect);
-                          const isMatched = studentVal !== undefined && studentVal === correctVal;
-
-                          let rowBorder = 'border-slate-200 bg-white';
-                          if (revealAnswer && submittedAnswerForCurrentQ !== undefined) {
-                            rowBorder = isMatched
-                              ? 'border-emerald-300 bg-emerald-50/50'
-                              : 'border-rose-300 bg-rose-50/50';
-                          } else if (revealAnswer && isTeacher) {
-                            rowBorder = 'border-slate-200 bg-slate-50/60';
-                          }
-
-                          return (
-                            <div
-                              key={item.id || item.subKey}
-                              className={`p-3 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors ${rowBorder}`}
-                            >
-                              <div className="flex items-start gap-2.5 min-w-0 flex-1">
-                                <span className="w-6 h-6 rounded-lg bg-teal-50 border border-teal-200 text-teal-800 font-bold text-xs flex items-center justify-center shrink-0 uppercase">
-                                  {item.subKey}
-                                </span>
-                                <div className="text-xs text-slate-800 leading-relaxed flex-1 min-w-0 space-y-1.5">
-                                  {item.text && <MathView math={item.text} />}
-                                  {item.latex && <MathView math={item.latex} block />}
-                                  {item.imageUrl && (
-                                    <ExamImage
-                                      src={item.imageUrl}
-                                      alt={`Mệnh đề ${item.subKey}`}
-                                      className="max-h-28 rounded-lg border border-slate-200 bg-white object-contain"
-                                    />
-                                  )}
-                                </div>
-                              </div>
-
-                              <div className="flex items-center gap-1.5 shrink-0 self-end sm:self-center">
-                                {isTeacher ? (
-                                  <span
-                                    className={`px-3 py-1 rounded-lg font-bold text-xs border ${
-                                      correctVal
-                                        ? 'bg-emerald-50 border-emerald-300 text-emerald-700'
-                                        : 'bg-rose-50 border-rose-300 text-rose-700'
-                                    }`}
-                                  >
-                                    Đáp án: {correctVal ? 'Đúng' : 'Sai'}
-                                  </span>
-                                ) : (
-                                  <>
-                                    {([true, false] as const).map((val) => {
-                                      const isPickedBtn = studentVal === val;
-                                      const isCorrectChoice = revealAnswer && correctVal === val;
-                                      let btnCls =
-                                        'bg-white border-slate-300 text-slate-700 hover:border-indigo-400 hover:bg-indigo-50/50';
-                                      if (isCorrectChoice) {
-                                        btnCls =
-                                          'bg-emerald-600 border-emerald-600 text-white font-bold';
-                                      } else if (revealAnswer && isPickedBtn && !isCorrectChoice) {
-                                        btnCls =
-                                          'bg-rose-600 border-rose-600 text-white font-bold';
-                                      } else if (isPickedBtn) {
-                                        btnCls =
-                                          val === true
-                                            ? 'bg-emerald-600 border-emerald-600 text-white font-bold'
-                                            : 'bg-amber-600 border-amber-600 text-white font-bold';
-                                      }
-                                      return (
-                                        <button
-                                          key={String(val)}
-                                          type="button"
-                                          disabled={
-                                            submittedAnswerForCurrentQ !== undefined ||
-                                            remainingSeconds <= 0 ||
-                                            isSubmittingAns
-                                          }
-                                          onClick={() => {
-                                            enterFullscreen();
-                                            setTrueFalseDraft((prev) => ({
-                                              ...prev,
-                                              [item.subKey]: val,
-                                            }));
-                                          }}
-                                          className={`px-3 py-1.5 rounded-lg border text-xs font-semibold transition-all cursor-pointer disabled:cursor-default ${btnCls}`}
-                                        >
-                                          {val ? 'Đúng' : 'Sai'}
-                                        </button>
-                                      );
-                                    })}
-                                  </>
-                                )}
-                              </div>
-                            </div>
-                          );
-                        })}
-
-                        {!isTeacher && submittedAnswerForCurrentQ === undefined && remainingSeconds > 0 && (
-                          <div className="flex items-center justify-between gap-3 pt-1">
-                            <span className="text-[11px] text-slate-500">
-                              Chọn Đúng hoặc Sai cho cả {tfRequiredKeys.length} ý rồi bấm Chốt đáp án.
-                            </span>
-                            <button
-                              type="button"
-                              disabled={!isTfDraftComplete || isSubmittingAns}
-                              onClick={handleStudentSubmitTrueFalse}
-                              className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer shrink-0"
-                            >
-                              <Send size={13} />
-                              <span>Chốt Đáp Án Đúng / Sai</span>
-                            </button>
-                          </div>
-                        )}
-                      </div>
+                  {/* Nội dung câu hỏi thoáng, rõ nét */}
+                  <div className="space-y-4">
+                    <div className="text-base sm:text-xl font-semibold text-slate-900 leading-relaxed">
+                      <MathView math={currentQuestion.prompt} />
+                    </div>
+                    {currentQuestion.latex && <MathView math={currentQuestion.latex} block />}
+                    {(currentQuestion.pdfAttachmentUrl || currentQuestion.imageAttachment) && (
+                      <ExamImage
+                        src={currentQuestion.pdfAttachmentUrl || currentQuestion.imageAttachment}
+                        alt="Hình minh họa câu hỏi"
+                        className="max-h-64 rounded-2xl border border-slate-200 bg-white object-contain"
+                      />
+                    )}
+                    {currentQuestion.optionsAttachmentUrl && (
+                      <ExamImage
+                        src={currentQuestion.optionsAttachmentUrl}
+                        alt="Các phương án trả lời"
+                        className="max-h-56 rounded-2xl border border-slate-200 bg-white object-contain"
+                      />
                     )}
                   </div>
-                ) : (
-                  <div className="space-y-2.5">
-                    {isTeacher ? (
-                      <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-bold text-emerald-900">
-                        Đáp án chuẩn:{' '}
-                        <span className="font-mono text-sm">
-                          {getQuestionCorrectAnswer(currentQuestion) || 'Chưa có đáp án'}
-                        </span>
-                      </div>
-                    ) : (
-                      <>
-                        <div className="flex gap-2">
-                          <input
-                            type="text"
-                            maxLength={24}
-                            disabled={
-                              submittedAnswerForCurrentQ !== undefined ||
-                              remainingSeconds <= 0 ||
-                              isSubmittingAns
-                            }
-                            value={submittedAnswerForCurrentQ ?? shortAnswerInput}
-                            onChange={(e) => setShortAnswerInput(e.target.value)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') {
-                                e.preventDefault();
-                                void handleStudentSubmitAnswer(shortAnswerInput);
-                              }
-                            }}
-                            placeholder="Nhập kết quả ngắn (VD: 12, -3.5, 3/4)..."
-                            className="flex-1 h-10 px-3.5 rounded-xl border border-slate-300 bg-white font-mono font-bold text-sm focus:border-indigo-600 focus:outline-none disabled:bg-slate-100"
-                          />
+
+                  {/* Options / True-False / Short Answer Input */}
+                  {isCurrentQuestionMcq ? (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                      {getLegacyOptions(currentQuestion).map((opt) => {
+                        const isPicked =
+                          String(submittedAnswerForCurrentQ || '').trim().toUpperCase() ===
+                          String(opt.key).trim().toUpperCase();
+                        const isCorrectOpt =
+                          getQuestionCorrectAnswer(currentQuestion).toUpperCase() ===
+                          String(opt.key).trim().toUpperCase();
+
+                        let cls =
+                          'border-slate-200 bg-slate-50/50 hover:border-blue-500 hover:bg-blue-50/40 text-slate-800 hover:-translate-y-0.5';
+                        let badgeCls = 'bg-white border-slate-200 text-slate-700';
+
+                        if (revealAnswer && isCorrectOpt) {
+                          cls = 'border-emerald-500 bg-emerald-50 text-emerald-950 font-semibold';
+                          badgeCls = 'bg-emerald-600 border-emerald-600 text-white';
+                        } else if (revealAnswer && isPicked && !isCorrectOpt) {
+                          cls = 'border-rose-400 bg-rose-50 text-rose-950 font-semibold';
+                          badgeCls = 'bg-rose-600 border-rose-600 text-white';
+                        } else if (isPicked) {
+                          cls = 'border-blue-600 bg-blue-50 text-blue-950 font-semibold';
+                          badgeCls = 'bg-blue-600 border-blue-600 text-white';
+                        }
+
+                        return (
                           <button
+                            key={opt.key}
                             type="button"
                             disabled={
+                              isTeacher ||
                               submittedAnswerForCurrentQ !== undefined ||
                               remainingSeconds <= 0 ||
-                              !shortAnswerInput.trim() ||
                               isSubmittingAns
                             }
-                            onClick={() => handleStudentSubmitAnswer(shortAnswerInput)}
-                            className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer"
+                            onClick={() => handleStudentSubmitAnswer(opt.key)}
+                            className={`min-h-[64px] p-4 rounded-2xl border text-left flex items-start gap-3.5 transition-all duration-150 cursor-pointer disabled:cursor-default disabled:hover:translate-y-0 ${cls}`}
                           >
-                            <Send size={13} />
-                            <span>Gửi Đáp Án</span>
-                          </button>
-                        </div>
-                        {revealAnswer && getQuestionCorrectAnswer(currentQuestion) && (
-                          <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-bold text-emerald-900">
-                            Đáp án đúng:{' '}
-                            <span className="font-mono text-sm">
-                              {getQuestionCorrectAnswer(currentQuestion)}
+                            <span
+                              className={`w-8 h-8 rounded-xl border font-mono font-bold text-xs flex items-center justify-center shrink-0 transition-colors ${badgeCls}`}
+                            >
+                              {opt.key}
                             </span>
-                          </div>
-                        )}
-                      </>
-                    )}
-                  </div>
-                )}
+                            <div className="text-sm sm:text-[15px] flex-1 min-w-0 leading-relaxed space-y-1.5 pt-0.5">
+                              {opt.text && <MathView math={opt.text} />}
+                              {opt.latex && <MathView math={opt.latex} block />}
+                              {opt.imageUrl && (
+                                <ExamImage
+                                  src={opt.imageUrl}
+                                  alt={`Đáp án ${opt.key}`}
+                                  className="max-h-28 rounded-xl border border-slate-200 bg-white object-contain"
+                                />
+                              )}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : isCurrentQuestionTF ? (
+                    <div className="space-y-3.5">
+                      {tfItems.length === 0 ? (
+                        <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-800">
+                          Câu hỏi Đúng/Sai này chưa có danh sách 4 ý a, b, c, d.
+                        </div>
+                      ) : (
+                        <div className="space-y-3">
+                          <div className="divide-y divide-slate-200 rounded-2xl border border-slate-200 overflow-hidden">
+                            {tfItems.map((item) => {
+                              const submittedMap =
+                                submittedAnswerForCurrentQ !== undefined
+                                  ? parseTrueFalseSelection(submittedAnswerForCurrentQ)
+                                  : {};
+                              const studentVal =
+                                submittedAnswerForCurrentQ !== undefined
+                                  ? submittedMap[item.subKey]
+                                  : trueFalseDraft[item.subKey];
+                              const correctVal = Boolean(item.isCorrect);
+                              const isMatched =
+                                studentVal !== undefined && studentVal === correctVal;
 
-                {/* Student Answer Status Feedback */}
-                {!isTeacher && submittedAnswerForCurrentQ !== undefined && (
-                  <div
-                    className={`p-3 rounded-xl border text-xs font-semibold flex items-center gap-2 ${
-                      isCurrentQuestionTF && evaluatedTrueFalseResult
-                        ? evaluatedTrueFalseResult.correctCount === evaluatedTrueFalseResult.totalItems
-                          ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                          : evaluatedTrueFalseResult.correctCount > 0
-                            ? 'bg-amber-50 border-amber-200 text-amber-900'
-                            : 'bg-rose-50 border-rose-200 text-rose-800'
-                        : evaluatedSubmittedIsCorrect === true
-                          ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                          : evaluatedSubmittedIsCorrect === false
-                            ? 'bg-rose-50 border-rose-200 text-rose-800'
-                            : 'bg-blue-50 border-blue-200 text-blue-800'
-                    }`}
-                  >
-                    {isCurrentQuestionTF && evaluatedTrueFalseResult ? (
-                      <>
-                        {evaluatedTrueFalseResult.correctCount > 0 ? (
-                          <CheckCircle2 size={16} className="shrink-0" />
-                        ) : (
-                          <XCircle size={16} className="shrink-0" />
-                        )}
-                        <span>
-                          Đúng {evaluatedTrueFalseResult.correctCount}/{evaluatedTrueFalseResult.totalItems} ý (
-                          {formatTrueFalseSummary(submittedAnswerForCurrentQ)})
-                          {localAttempt?.scoreDelta ? ` · +${localAttempt.scoreDelta} điểm` : ''}.{' '}
+                              let rowBg = 'bg-white';
+                              if (revealAnswer && submittedAnswerForCurrentQ !== undefined) {
+                                rowBg = isMatched ? 'bg-emerald-50/50' : 'bg-rose-50/50';
+                              } else if (revealAnswer && isTeacher) {
+                                rowBg = 'bg-slate-50/60';
+                              }
+
+                              return (
+                                <div
+                                  key={item.id || item.subKey}
+                                  className={`p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors ${rowBg}`}
+                                >
+                                  <div className="flex items-start gap-3 min-w-0 flex-1">
+                                    <span className="w-7 h-7 rounded-lg bg-slate-100 text-slate-800 font-mono font-bold text-xs flex items-center justify-center shrink-0 uppercase mt-0.5">
+                                      {item.subKey}
+                                    </span>
+                                    <div className="text-sm sm:text-[15px] text-slate-900 leading-relaxed flex-1 min-w-0 space-y-1.5">
+                                      {item.text && <MathView math={item.text} />}
+                                      {item.latex && <MathView math={item.latex} block />}
+                                      {item.imageUrl && (
+                                        <ExamImage
+                                          src={item.imageUrl}
+                                          alt={`Mệnh đề ${item.subKey}`}
+                                          className="max-h-28 rounded-xl border border-slate-200 bg-white object-contain"
+                                        />
+                                      )}
+                                    </div>
+                                  </div>
+
+                                  <div className="flex items-center gap-2 shrink-0 pl-10 sm:pl-0">
+                                    {isTeacher ? (
+                                      <span
+                                        className={`text-xs font-bold ${
+                                          correctVal ? 'text-emerald-700' : 'text-rose-700'
+                                        }`}
+                                      >
+                                        Đáp án: {correctVal ? 'Đúng' : 'Sai'}
+                                      </span>
+                                    ) : (
+                                      <>
+                                        {([true, false] as const).map((val) => {
+                                          const isPickedBtn = studentVal === val;
+                                          const isCorrectChoice = revealAnswer && correctVal === val;
+                                          let btnCls =
+                                            'bg-white border-slate-300 text-slate-700 hover:border-blue-500';
+                                          if (isCorrectChoice) {
+                                            btnCls =
+                                              'bg-emerald-600 border-emerald-600 text-white font-bold';
+                                          } else if (
+                                            revealAnswer &&
+                                            isPickedBtn &&
+                                            !isCorrectChoice
+                                          ) {
+                                            btnCls =
+                                              'bg-rose-600 border-rose-600 text-white font-bold';
+                                          } else if (isPickedBtn) {
+                                            btnCls =
+                                              val === true
+                                                ? 'bg-blue-600 border-blue-600 text-white font-bold'
+                                                : 'bg-slate-900 border-slate-900 text-white font-bold';
+                                          }
+                                          return (
+                                            <button
+                                              key={String(val)}
+                                              type="button"
+                                              disabled={
+                                                submittedAnswerForCurrentQ !== undefined ||
+                                                remainingSeconds <= 0 ||
+                                                isSubmittingAns
+                                              }
+                                              onClick={() => {
+                                                enterFullscreen();
+                                                setTrueFalseDraft((prev) => ({
+                                                  ...prev,
+                                                  [item.subKey]: val,
+                                                }));
+                                              }}
+                                              className={`h-9 px-4 rounded-xl border text-xs font-semibold transition-colors cursor-pointer disabled:cursor-default ${btnCls}`}
+                                            >
+                                              {val ? 'Đúng' : 'Sai'}
+                                            </button>
+                                          );
+                                        })}
+                                      </>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+
+                          {!isTeacher &&
+                            submittedAnswerForCurrentQ === undefined &&
+                            remainingSeconds > 0 && (
+                              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                                <span className="text-xs text-slate-500">
+                                  Chọn Đúng hoặc Sai cho cả {tfRequiredKeys.length} ý rồi bấm chốt đáp án.
+                                </span>
+                                <button
+                                  type="button"
+                                  disabled={!isTfDraftComplete || isSubmittingAns}
+                                  onClick={handleStudentSubmitTrueFalse}
+                                  className="h-11 px-6 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-bold text-xs inline-flex items-center gap-2 cursor-pointer shrink-0 transition-colors"
+                                >
+                                  <Send size={14} />
+                                  <span>Chốt đáp án</span>
+                                </button>
+                              </div>
+                            )}
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {isTeacher ? (
+                        <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 text-xs font-bold text-emerald-900">
+                          Đáp án chuẩn:{' '}
+                          <span className="font-mono text-sm">
+                            {getQuestionCorrectAnswer(currentQuestion) || 'Chưa có đáp án'}
+                          </span>
+                        </div>
+                      ) : (
+                        <>
+                          <div className="flex flex-col sm:flex-row gap-3">
+                            <input
+                              type="text"
+                              maxLength={24}
+                              disabled={
+                                submittedAnswerForCurrentQ !== undefined ||
+                                remainingSeconds <= 0 ||
+                                isSubmittingAns
+                              }
+                              value={submittedAnswerForCurrentQ ?? shortAnswerInput}
+                              onChange={(e) => setShortAnswerInput(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  void handleStudentSubmitAnswer(shortAnswerInput);
+                                }
+                              }}
+                              placeholder="Nhập kết quả ngắn (VD: 12, -3.5, 3/4)..."
+                              className="flex-1 h-12 px-4 rounded-2xl border border-slate-300 bg-white font-mono font-bold text-sm text-slate-900 focus:border-blue-600 focus:outline-none disabled:bg-slate-100"
+                            />
+                            <button
+                              type="button"
+                              disabled={
+                                submittedAnswerForCurrentQ !== undefined ||
+                                remainingSeconds <= 0 ||
+                                !shortAnswerInput.trim() ||
+                                isSubmittingAns
+                              }
+                              onClick={() => handleStudentSubmitAnswer(shortAnswerInput)}
+                              className="h-12 px-6 rounded-2xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-bold text-xs inline-flex items-center justify-center gap-2 cursor-pointer shrink-0 transition-colors"
+                            >
+                              <Send size={14} />
+                              <span>Gửi đáp án</span>
+                            </button>
+                          </div>
+                          {revealAnswer && getQuestionCorrectAnswer(currentQuestion) && (
+                            <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 text-xs font-bold text-emerald-900">
+                              Đáp án đúng:{' '}
+                              <span className="font-mono text-sm">
+                                {getQuestionCorrectAnswer(currentQuestion)}
+                              </span>
+                            </div>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Student Answer Status Feedback */}
+                  {!isTeacher && submittedAnswerForCurrentQ !== undefined && (
+                    <div
+                      className={`p-4 rounded-2xl border text-xs font-semibold flex items-start gap-2.5 ${
+                        isCurrentQuestionTF && evaluatedTrueFalseResult
+                          ? evaluatedTrueFalseResult.correctCount ===
+                            evaluatedTrueFalseResult.totalItems
+                            ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                            : evaluatedTrueFalseResult.correctCount > 0
+                              ? 'bg-amber-50 border-amber-200 text-amber-900'
+                              : 'bg-rose-50 border-rose-200 text-rose-900'
+                          : evaluatedSubmittedIsCorrect === true
+                            ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                            : evaluatedSubmittedIsCorrect === false
+                              ? 'bg-rose-50 border-rose-200 text-rose-900'
+                              : 'bg-blue-50 border-blue-200 text-blue-900'
+                      }`}
+                    >
+                      {isCurrentQuestionTF && evaluatedTrueFalseResult ? (
+                        <>
+                          {evaluatedTrueFalseResult.correctCount > 0 ? (
+                            <CheckCircle2 size={17} className="shrink-0 mt-0.5" />
+                          ) : (
+                            <XCircle size={17} className="shrink-0 mt-0.5" />
+                          )}
+                          <span className="leading-relaxed">
+                            Đúng {evaluatedTrueFalseResult.correctCount}/
+                            {evaluatedTrueFalseResult.totalItems} ý (
+                            {formatTrueFalseSummary(submittedAnswerForCurrentQ)})
+                            {localAttempt?.scoreDelta ? ` · +${localAttempt.scoreDelta} điểm` : ''}.{' '}
+                            {isAutoAdvanceEnabled
+                              ? remainingSeconds === 0
+                                ? autoAdvanceRemainingSeconds > 0
+                                  ? isLastQuestion
+                                    ? `Tự tổng kết sau ${autoAdvanceRemainingSeconds}s...`
+                                    : `Tự chuyển câu sau ${autoAdvanceRemainingSeconds}s...`
+                                  : isLastQuestion
+                                    ? 'Đang tổng kết...'
+                                    : 'Đang chuyển câu...'
+                                : isLastQuestion
+                                  ? 'Sẽ tự kết thúc khi hết giờ.'
+                                  : 'Sẽ tự chuyển câu khi hết giờ.'
+                              : 'Chờ giáo viên chuyển câu...'}
+                          </span>
+                        </>
+                      ) : evaluatedSubmittedIsCorrect === true ? (
+                        <>
+                          <CheckCircle2 size={17} className="text-emerald-600 shrink-0 mt-0.5" />
+                          <span className="leading-relaxed">
+                            Chính xác!
+                            {localAttempt?.scoreDelta ? ` (+${localAttempt.scoreDelta} điểm)` : ''}{' '}
+                            {isAutoAdvanceEnabled
+                              ? remainingSeconds === 0
+                                ? autoAdvanceRemainingSeconds > 0
+                                  ? isLastQuestion
+                                    ? `Tự tổng kết sau ${autoAdvanceRemainingSeconds}s...`
+                                    : `Tự chuyển câu sau ${autoAdvanceRemainingSeconds}s...`
+                                  : isLastQuestion
+                                    ? 'Đang tổng kết...'
+                                    : 'Đang chuyển câu...'
+                                : isLastQuestion
+                                  ? 'Sẽ tự kết thúc khi hết giờ.'
+                                  : 'Sẽ tự chuyển câu tiếp theo khi hết giờ.'
+                              : 'Chờ giáo viên chuyển câu tiếp theo...'}
+                          </span>
+                        </>
+                      ) : evaluatedSubmittedIsCorrect === false ? (
+                        <>
+                          <XCircle size={17} className="text-rose-600 shrink-0 mt-0.5" />
+                          <span className="leading-relaxed">
+                            Chưa chính xác (đã chọn:{' '}
+                            <strong className="font-mono">{submittedAnswerForCurrentQ}</strong>).{' '}
+                            {isAutoAdvanceEnabled
+                              ? remainingSeconds === 0
+                                ? autoAdvanceRemainingSeconds > 0
+                                  ? isLastQuestion
+                                    ? `Tự tổng kết sau ${autoAdvanceRemainingSeconds}s...`
+                                    : `Tự chuyển câu sau ${autoAdvanceRemainingSeconds}s...`
+                                  : isLastQuestion
+                                    ? 'Đang tổng kết...'
+                                    : 'Đang chuyển câu...'
+                                : isLastQuestion
+                                  ? 'Sẽ tự kết thúc khi hết giờ.'
+                                  : 'Sẽ tự chuyển câu khi hết giờ.'
+                              : 'Chờ giáo viên chuyển câu...'}
+                          </span>
+                        </>
+                      ) : (
+                        <span className="leading-relaxed">
+                          Đã ghi nhận đáp án:{' '}
+                          <strong className="font-mono">{submittedAnswerForCurrentQ}</strong>.{' '}
                           {isAutoAdvanceEnabled
                             ? remainingSeconds === 0
                               ? autoAdvanceRemainingSeconds > 0
@@ -2344,117 +2479,59 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
                               : isLastQuestion
                                 ? 'Sẽ tự kết thúc khi hết giờ.'
                                 : 'Sẽ tự chuyển câu khi hết giờ.'
-                            : 'Chờ giáo viên chuyển câu...'}
+                            : 'Chờ câu tiếp theo...'}
                         </span>
-                      </>
-                    ) : evaluatedSubmittedIsCorrect === true ? (
-                      <>
-                        <CheckCircle2 size={16} className="text-emerald-600 shrink-0" />
+                      )}
+                    </div>
+                  )}
+
+                  {!isTeacher &&
+                    submittedAnswerForCurrentQ === undefined &&
+                    remainingSeconds === 0 && (
+                      <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-semibold flex items-center gap-2.5">
+                        <Clock size={16} className="shrink-0" />
                         <span>
-                          Chính xác!
-                          {localAttempt?.scoreDelta ? ` (+${localAttempt.scoreDelta} điểm)` : ''}{' '}
                           {isAutoAdvanceEnabled
-                            ? remainingSeconds === 0
-                              ? autoAdvanceRemainingSeconds > 0
-                                ? isLastQuestion
-                                  ? `Tự tổng kết sau ${autoAdvanceRemainingSeconds}s...`
-                                  : `Tự chuyển câu sau ${autoAdvanceRemainingSeconds}s...`
-                                : isLastQuestion
-                                  ? 'Đang tổng kết...'
-                                  : 'Đang chuyển câu...'
-                              : isLastQuestion
-                                ? 'Sẽ tự kết thúc khi hết giờ.'
-                                : 'Sẽ tự chuyển câu tiếp theo khi hết giờ.'
-                            : 'Chờ giáo viên chuyển câu tiếp theo...'}
-                        </span>
-                      </>
-                    ) : evaluatedSubmittedIsCorrect === false ? (
-                      <>
-                        <XCircle size={16} className="text-rose-600 shrink-0" />
-                        <span>
-                          Chưa chính xác (đã chọn:{' '}
-                          <strong className="font-mono">{submittedAnswerForCurrentQ}</strong>).{' '}
-                          {isAutoAdvanceEnabled
-                            ? remainingSeconds === 0
-                              ? autoAdvanceRemainingSeconds > 0
-                                ? isLastQuestion
-                                  ? `Tự tổng kết sau ${autoAdvanceRemainingSeconds}s...`
-                                  : `Tự chuyển câu sau ${autoAdvanceRemainingSeconds}s...`
-                                : isLastQuestion
-                                  ? 'Đang tổng kết...'
-                                  : 'Đang chuyển câu...'
-                              : isLastQuestion
-                                ? 'Sẽ tự kết thúc khi hết giờ.'
-                                : 'Sẽ tự chuyển câu khi hết giờ.'
-                            : 'Chờ giáo viên chuyển câu...'}
-                        </span>
-                      </>
-                    ) : (
-                      <span>
-                        Đã ghi nhận đáp án:{' '}
-                        <strong className="font-mono">{submittedAnswerForCurrentQ}</strong>.{' '}
-                        {isAutoAdvanceEnabled
-                          ? remainingSeconds === 0
                             ? autoAdvanceRemainingSeconds > 0
                               ? isLastQuestion
-                                ? `Tự tổng kết sau ${autoAdvanceRemainingSeconds}s...`
-                                : `Tự chuyển câu sau ${autoAdvanceRemainingSeconds}s...`
+                                ? `Đã hết thời gian cho câu này. Hệ thống sẽ tự kết thúc sau ${autoAdvanceRemainingSeconds}s...`
+                                : `Đã hết thời gian cho câu này. Hệ thống sẽ tự chuyển sang câu tiếp theo sau ${autoAdvanceRemainingSeconds}s...`
                               : isLastQuestion
-                                ? 'Đang tổng kết...'
-                                : 'Đang chuyển câu...'
-                            : isLastQuestion
-                              ? 'Sẽ tự kết thúc khi hết giờ.'
-                              : 'Sẽ tự chuyển câu khi hết giờ.'
-                          : 'Chờ câu tiếp theo...'}
-                      </span>
+                                ? 'Đã hết thời gian cho câu này. Đang tổng kết kết quả...'
+                                : 'Đã hết thời gian cho câu này. Đang chuyển sang câu tiếp theo...'
+                            : 'Đã hết thời gian cho câu này. Chờ giáo viên bấm chuyển câu tiếp theo.'}
+                        </span>
+                      </div>
                     )}
-                  </div>
-                )}
 
-                {!isTeacher && submittedAnswerForCurrentQ === undefined && remainingSeconds === 0 && (
-                  <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs font-semibold flex items-center gap-2">
-                    <Clock size={15} className="shrink-0" />
-                    <span>
-                      {isAutoAdvanceEnabled
-                        ? autoAdvanceRemainingSeconds > 0
-                          ? isLastQuestion
-                            ? `Đã hết thời gian cho câu này. Hệ thống sẽ tự kết thúc sau ${autoAdvanceRemainingSeconds}s...`
-                            : `Đã hết thời gian cho câu này. Hệ thống sẽ tự chuyển sang câu tiếp theo sau ${autoAdvanceRemainingSeconds}s...`
-                          : isLastQuestion
-                            ? 'Đã hết thời gian cho câu này. Đang tổng kết kết quả...'
-                            : 'Đã hết thời gian cho câu này. Đang chuyển sang câu tiếp theo...'
-                        : 'Đã hết thời gian cho câu này. Chờ giáo viên bấm chuyển câu tiếp theo.'}
-                    </span>
-                  </div>
-                )}
-
-                {revealAnswer && currentQuestion.explanation && (
-                  <div className="p-3.5 rounded-xl bg-blue-50/70 border border-blue-200 text-xs text-slate-700 space-y-1">
-                    <div className="font-bold text-blue-900">Lời giải gợi ý:</div>
-                    <div className="leading-relaxed">
-                      <MathView math={currentQuestion.explanation} />
+                  {revealAnswer && currentQuestion.explanation && (
+                    <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 text-xs text-slate-700 space-y-1.5">
+                      <div className="font-bold text-slate-900">Lời giải gợi ý</div>
+                      <div className="leading-relaxed">
+                        <MathView math={currentQuestion.explanation} />
+                      </div>
                     </div>
-                  </div>
-                )}
+                  )}
+                </div>
               </div>
 
               {/* Live Mini Leaderboard */}
-              <div className="p-4 rounded-2xl bg-slate-50/90 border border-slate-200 space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-extrabold text-slate-900 flex items-center gap-1.5">
-                    <Flame size={15} className="text-amber-500" />
-                    <span>Bảng Điểm Trực Tiếp</span>
+              <div className="lg:col-span-4 rounded-3xl bg-white border border-slate-200 p-5 sm:p-6 space-y-4">
+                <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+                  <span className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
+                    <Flame size={16} className="text-amber-500" />
+                    <span>Bảng điểm trực tiếp</span>
                   </span>
-                  <span className="text-[11px] font-bold text-indigo-700 tabular-nums">
+                  <span className="text-xs font-mono font-bold text-slate-500 tabular-nums">
                     {leaderboard.length} HS
                   </span>
                 </div>
                 {leaderboard.length === 0 ? (
-                  <p className="text-[11px] text-slate-400 italic py-4 text-center">
+                  <p className="text-xs text-slate-400 py-8 text-center">
                     Chưa có học sinh nào ghi điểm...
                   </p>
                 ) : (
-                  <div className="space-y-1.5 max-h-96 overflow-y-auto pr-1">
+                  <div className="divide-y divide-slate-100 max-h-[28rem] overflow-y-auto pr-1">
                     {leaderboard.slice(0, 15).map((p, idx) => {
                       const rawStudentAnswer = p.answeredIndices?.[currentQKey];
                       const hasAnsweredCurrent =
@@ -2466,21 +2543,19 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
                       return (
                         <div
                           key={p.studentId}
-                          className={`px-3 py-2 rounded-xl border flex items-center justify-between gap-2 text-xs ${
-                            isMe
-                              ? 'bg-indigo-50 border-indigo-300 font-bold'
-                              : 'bg-white border-slate-200'
+                          className={`py-2.5 px-2 rounded-xl flex items-center justify-between gap-2 text-xs ${
+                            isMe ? 'bg-blue-50/80 font-bold' : ''
                           }`}
                         >
-                          <div className="flex items-center gap-2 min-w-0">
+                          <div className="flex items-center gap-2.5 min-w-0">
                             <span
-                              className={`w-5 h-5 rounded-md font-bold text-[10px] flex items-center justify-center shrink-0 tabular-nums ${
+                              className={`w-6 h-6 rounded-lg font-mono font-bold text-[11px] flex items-center justify-center shrink-0 tabular-nums ${
                                 idx === 0
                                   ? 'bg-amber-500 text-white'
                                   : idx === 1
                                     ? 'bg-slate-400 text-white'
                                     : idx === 2
-                                      ? 'bg-amber-700 text-white'
+                                      ? 'bg-orange-600 text-white'
                                       : 'bg-slate-100 text-slate-600'
                               }`}
                             >
@@ -2488,6 +2563,7 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
                             </span>
                             <span className="truncate font-semibold text-slate-800">
                               {p.studentName}
+                              {isMe ? ' (Bạn)' : ''}
                             </span>
                             {studentAnswerIsCorrect === true && (
                               <span title="Chọn đúng" className="inline-flex shrink-0">
@@ -2500,7 +2576,7 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
                               </span>
                             )}
                           </div>
-                          <span className="font-mono font-extrabold text-indigo-700 shrink-0 tabular-nums">
+                          <span className="font-mono font-extrabold text-blue-700 shrink-0 tabular-nums">
                             {p.score || 0}đ
                           </span>
                         </div>
@@ -2514,76 +2590,113 @@ export const LiveQuizArenaPanel: React.FC<LiveQuizArenaPanelProps> = ({
 
           {/* FINISHED PODIUM */}
           {currentQuiz.status === 'finished' && (
-            <div className="p-5 sm:p-6 rounded-2xl bg-white border border-slate-200 space-y-4 shadow-2xs">
-              <div className="flex items-center justify-between flex-wrap gap-3">
-                <div className="flex items-center gap-2.5">
-                  <div className="w-10 h-10 rounded-xl bg-amber-100 text-amber-600 flex items-center justify-center shrink-0">
-                    <Trophy size={22} />
+            <div className="rounded-3xl bg-white border border-slate-200 overflow-hidden">
+              <div className="p-6 sm:p-8 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-4">
+                <div className="flex items-center gap-3.5">
+                  <div className="w-12 h-12 rounded-2xl bg-amber-500 text-slate-950 flex items-center justify-center shrink-0">
+                    <Trophy size={24} />
                   </div>
                   <div>
-                    <h5 className="font-extrabold text-base text-slate-900">Bảng Vàng Chung Cuộc</h5>
-                    <p className="text-xs text-slate-500 tabular-nums">
-                      Tổng cộng {currentQuiz.questions.length} câu hỏi · {leaderboard.length} thí sinh tham dự
+                    <h5 className="font-extrabold text-lg sm:text-xl">Bảng vàng chung cuộc</h5>
+                    <p className="text-xs text-slate-300 tabular-nums mt-0.5">
+                      {currentQuiz.questions.length} câu hỏi · {leaderboard.length} thí sinh tham dự
                     </p>
                   </div>
                 </div>
               </div>
 
-              {leaderboard.length === 0 ? (
-                <p className="text-xs text-slate-400 py-6 text-center">
-                  Không có học sinh nào nộp đáp án trong phiên này.
-                </p>
-              ) : (
-                <div className="space-y-2">
-                  {leaderboard.map((p, idx) => {
-                    const isMe = (p.studentId || '').trim().toLowerCase() === normCurrentUserId;
-                    return (
-                      <div
-                        key={p.studentId}
-                        className={`p-3.5 rounded-xl border flex items-center justify-between gap-3 ${
-                          idx === 0
-                            ? 'bg-amber-50/85 border-amber-300'
-                            : idx === 1
-                              ? 'bg-slate-50 border-slate-300'
-                              : idx === 2
-                                ? 'bg-orange-50/60 border-orange-200'
-                                : isMe
-                                  ? 'bg-indigo-50 border-indigo-200'
-                                  : 'bg-white border-slate-200'
-                        }`}
-                      >
-                        <div className="flex items-center gap-3 min-w-0">
-                          <span
-                            className={`w-7 h-7 rounded-lg font-extrabold text-xs flex items-center justify-center shrink-0 tabular-nums ${
-                              idx === 0
-                                ? 'bg-amber-500 text-white'
-                                : idx === 1
-                                  ? 'bg-slate-500 text-white'
-                                  : idx === 2
-                                    ? 'bg-orange-600 text-white'
-                                    : 'bg-slate-100 border border-slate-200 text-slate-600'
-                            }`}
-                          >
-                            {idx + 1}
-                          </span>
-                          <div className="min-w-0">
-                            <span className="font-bold text-sm text-slate-900 block truncate">
-                              {p.studentName}
-                              {isMe ? ' (Bạn)' : ''}
-                            </span>
-                            <span className="text-[11px] text-slate-600 tabular-nums">
-                              Đúng trọn {p.correctCount || 0}/{currentQuiz.questions.length} câu
-                            </span>
-                          </div>
-                        </div>
-                        <span className="font-mono font-extrabold text-base text-indigo-700 shrink-0 tabular-nums">
-                          {p.score || 0} điểm
-                        </span>
+              <div className="p-5 sm:p-7 space-y-5">
+                {leaderboard.length === 0 ? (
+                  <p className="text-xs text-slate-400 py-8 text-center">
+                    Không có học sinh nào nộp đáp án trong phiên này.
+                  </p>
+                ) : (
+                  <>
+                    {leaderboard.length >= 1 && (
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-stretch">
+                        {leaderboard.slice(0, 3).map((p, idx) => {
+                          const isMe =
+                            (p.studentId || '').trim().toLowerCase() === normCurrentUserId;
+                          const style =
+                            idx === 0
+                              ? 'bg-amber-50 border-amber-300'
+                              : idx === 1
+                                ? 'bg-slate-50 border-slate-300'
+                                : 'bg-orange-50/70 border-orange-200';
+                          const badge =
+                            idx === 0
+                              ? 'bg-amber-500 text-white'
+                              : idx === 1
+                                ? 'bg-slate-500 text-white'
+                                : 'bg-orange-600 text-white';
+                          return (
+                            <div
+                              key={p.studentId}
+                              className={`p-4 rounded-2xl border flex items-center justify-between gap-3 ${style}`}
+                            >
+                              <div className="flex items-center gap-3 min-w-0">
+                                <span
+                                  className={`w-9 h-9 rounded-xl font-mono font-extrabold text-sm flex items-center justify-center shrink-0 tabular-nums ${badge}`}
+                                >
+                                  #{idx + 1}
+                                </span>
+                                <div className="min-w-0">
+                                  <div className="text-sm font-extrabold text-slate-900 truncate">
+                                    {p.studentName}
+                                    {isMe ? ' (Bạn)' : ''}
+                                  </div>
+                                  <div className="text-xs text-slate-600 tabular-nums">
+                                    Đúng {p.correctCount || 0}/{currentQuiz.questions.length} câu
+                                  </div>
+                                </div>
+                              </div>
+                              <div className="font-mono font-extrabold text-base text-slate-900 shrink-0 tabular-nums">
+                                {p.score || 0}đ
+                              </div>
+                            </div>
+                          );
+                        })}
                       </div>
-                    );
-                  })}
-                </div>
-              )}
+                    )}
+
+                    {leaderboard.length > 3 && (
+                      <div className="divide-y divide-slate-100 rounded-2xl border border-slate-200 overflow-hidden">
+                        {leaderboard.slice(3).map((p, offset) => {
+                          const idx = offset + 3;
+                          const isMe =
+                            (p.studentId || '').trim().toLowerCase() === normCurrentUserId;
+                          return (
+                            <div
+                              key={p.studentId}
+                              className={`px-4 py-3 flex items-center justify-between gap-3 text-xs ${
+                                isMe ? 'bg-blue-50/75 font-bold' : 'bg-white'
+                              }`}
+                            >
+                              <div className="flex items-center gap-3 min-w-0">
+                                <span className="w-7 font-mono font-bold text-slate-500 tabular-nums shrink-0">
+                                  #{idx + 1}
+                                </span>
+                                <div className="min-w-0">
+                                  <span className="font-semibold text-slate-900 block truncate">
+                                    {p.studentName}
+                                    {isMe ? ' (Bạn)' : ''}
+                                  </span>
+                                  <span className="text-[11px] text-slate-500 tabular-nums">
+                                    Đúng {p.correctCount || 0}/{currentQuiz.questions.length} câu
+                                  </span>
+                                </div>
+                              </div>
+                              <span className="font-mono font-extrabold text-sm text-blue-700 shrink-0 tabular-nums">
+                                {p.score || 0} điểm
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
             </div>
           )}
         </div>

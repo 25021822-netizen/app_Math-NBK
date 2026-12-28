@@ -38,6 +38,7 @@ import {
   sortAdminBroadcasts,
   compareExamsByTitle,
   isPracticeWrongBankSubmission,
+  normalizeGameSubject,
 } from '../types/math';
 import {
   persistExamImagesEverywhere,
@@ -4324,6 +4325,94 @@ function normalizeGameGrade(val: unknown): 10 | 11 | 12 {
   return 12;
 }
 
+function sanitizeSafeAudioUrl(rawUrl: unknown): string {
+  if (typeof rawUrl !== 'string') return '';
+  const trimmed = rawUrl.trim().slice(0, 2000);
+  if (!trimmed) return '';
+  if (trimmed.startsWith('/api/files/')) return trimmed;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return trimmed;
+  } catch {
+    return '';
+  }
+  return '';
+}
+
+const ALLOWED_GAME_AUDIO_EXTS = ['.mp3', '.m4a', '.wav', '.ogg'];
+const MAX_GAME_AUDIO_BYTES = 15 * 1024 * 1024;
+
+/**
+ * Tải file nghe (MP3/M4A/WAV/OGG) trực tiếp dạng nhị phân (không mã hóa base64 +33% RAM),
+ * trả về đường dẫn ngắn `/api/files/...` để lưu vào câu hỏi (0 lượt đọc Firestore).
+ */
+export async function dbUploadAudioFile(file: File): Promise<{
+  success: boolean;
+  fileUrl?: string;
+  fileName?: string;
+  fileSize?: string;
+  error?: string;
+}> {
+  if (!file) {
+    return { success: false, error: 'Vui lòng chọn file âm thanh.' };
+  }
+  const lowerName = (file.name || '').toLowerCase();
+  const hasValidExt = ALLOWED_GAME_AUDIO_EXTS.some((ext) => lowerName.endsWith(ext));
+  if (!hasValidExt) {
+    return {
+      success: false,
+      error: 'Chỉ hỗ trợ file nghe định dạng .mp3, .m4a, .wav hoặc .ogg.',
+    };
+  }
+  if (file.size === 0) {
+    return { success: false, error: 'File âm thanh rỗng.' };
+  }
+  if (file.size > MAX_GAME_AUDIO_BYTES) {
+    return {
+      success: false,
+      error: 'File nghe vượt quá giới hạn tối đa 15 MB. Hãy nén nhẹ trước khi tải lên.',
+    };
+  }
+  try {
+    const contentType =
+      file.type && file.type.startsWith('audio/')
+        ? file.type
+        : lowerName.endsWith('.wav')
+          ? 'audio/wav'
+          : lowerName.endsWith('.ogg')
+            ? 'audio/ogg'
+            : lowerName.endsWith('.m4a')
+              ? 'audio/mp4'
+              : 'audio/mpeg';
+    const res = await fetch('/api/upload/file-binary', {
+      method: 'POST',
+      headers: {
+        'Content-Type': contentType,
+        'x-file-name': encodeURIComponent(file.name),
+      },
+      body: file,
+    });
+    const json = await res.json().catch(() => null);
+    if (!res.ok || !json?.success || !json?.fileUrl) {
+      return {
+        success: false,
+        error: json?.error || `Không thể tải file nghe (mã ${res.status}).`,
+      };
+    }
+    return {
+      success: true,
+      fileUrl: String(json.fileUrl),
+      fileName: String(json.fileName || file.name),
+      fileSize: json.fileSize ? String(json.fileSize) : undefined,
+    };
+  } catch (err: any) {
+    return {
+      success: false,
+      error: err?.message || 'Lỗi mạng khi tải file nghe lên máy chủ.',
+    };
+  }
+}
+
 export async function dbSaveGameQuestions(items: GameQuestion[]): Promise<boolean> {
   const nowIso = new Date().toISOString();
   const valid = items
@@ -4336,10 +4425,16 @@ export async function dbSaveGameQuestions(items: GameQuestion[]): Promise<boolea
           : it.type === 'true_false'
             ? 'true_false'
             : 'mcq';
-      return cleanForFirestore({
+      const safeAudioUrl = sanitizeSafeAudioUrl(it.audioUrl);
+      const safeAudioName =
+        safeAudioUrl && typeof it.audioName === 'string'
+          ? it.audioName.trim().slice(0, 240)
+          : '';
+      const base: Record<string, unknown> = {
         ...it,
         id: String(it.id).trim().slice(0, 128),
         grade: normalizeGameGrade(it.grade),
+        subject: normalizeGameSubject(it.subject),
         topic: String(it.topic || 'Tổng hợp').trim().slice(0, 160),
         difficulty: ['nb', 'th', 'vd', 'vdc'].includes(it.difficulty) ? it.difficulty : 'th',
         type: normalizedType,
@@ -4367,7 +4462,15 @@ export async function dbSaveGameQuestions(items: GameQuestion[]): Promise<boolea
         updatedAt: nowIso,
         totalAttempts: Math.max(0, Number(it.totalAttempts) || 0),
         totalCorrect: Math.max(0, Number(it.totalCorrect) || 0),
-      }) as GameQuestion;
+      };
+      if (safeAudioUrl) {
+        base.audioUrl = safeAudioUrl;
+        if (safeAudioName) base.audioName = safeAudioName;
+      } else {
+        delete base.audioUrl;
+        delete base.audioName;
+      }
+      return cleanForFirestore(base) as GameQuestion;
     });
   if (valid.length === 0) return false;
 
@@ -4389,14 +4492,20 @@ export async function dbSaveGameQuestions(items: GameQuestion[]): Promise<boolea
     body: JSON.stringify({ items: valid }),
   }).catch(() => null);
 
-  const firestorePromise = Promise.allSettled(
-    valid.map((it) =>
-      setDoc(doc(db, 'game_questions', it.id), it, { merge: true }).catch((err) => {
-        console.warn('Firestore game_questions save warning:', err?.message || err);
-        return null;
-      })
-    )
-  );
+  const firestorePromise = isFirestoreQuotaCoolingDown()
+    ? Promise.resolve([])
+    : Promise.allSettled(
+        valid.map((it) =>
+          setDoc(doc(db, 'game_questions', it.id), it, { merge: true }).catch((err) => {
+            if (isFirestoreQuotaError(err)) {
+              markFirestoreQuotaExhausted('game_questions_save');
+            } else {
+              console.warn('Firestore game_questions save warning:', err?.message || err);
+            }
+            return null;
+          })
+        )
+      );
 
   const [serverRes] = await Promise.all([serverPromise, firestorePromise]);
   if (serverRes && !serverRes.ok) {
@@ -4419,9 +4528,87 @@ export async function dbDeleteGameQuestion(questionId: string): Promise<boolean>
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ questionId }),
   }).catch(() => null);
-  const firestorePromise = deleteDoc(doc(db, 'game_questions', questionId)).catch(() => null);
+  const firestorePromise = isFirestoreQuotaCoolingDown()
+    ? Promise.resolve(null)
+    : deleteDoc(doc(db, 'game_questions', questionId)).catch((err) => {
+        if (isFirestoreQuotaError(err)) markFirestoreQuotaExhausted('game_questions_delete');
+        return null;
+      });
   await Promise.allSettled([serverPromise, firestorePromise]);
   return true;
+}
+
+/**
+ * Xóa nhanh toàn bộ câu hỏi trong kho trò chơi:
+ * - Xóa trên máy chủ + tự động dọn sạch file nghe MP3 mồ côi trên ổ đĩa.
+ * - Xóa theo lô (writeBatch 450 docs/lần) trên Firestore (0 lượt đọc Firestore).
+ */
+export async function dbClearAllGameQuestions(
+  requesterId: string
+): Promise<{ success: boolean; deletedCount: number; error?: string }> {
+  const uid = String(requesterId || '').trim();
+  if (!uid) {
+    return { success: false, deletedCount: 0, error: 'Thiếu thông tin người thực hiện.' };
+  }
+  const knownIds = (activeAccumulatorRef?.gameQuestions || [])
+    .map((q) => String(q?.id || ''))
+    .filter(Boolean);
+
+  try {
+    const serverRes = await fetch('/api/db/game/questions/clear', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ requesterId: uid }),
+    });
+    const json = await serverRes.json().catch(() => null);
+    if (!serverRes.ok || !json?.success) {
+      return {
+        success: false,
+        deletedCount: 0,
+        error: json?.error || 'Không thể xóa toàn bộ câu hỏi trên máy chủ.',
+      };
+    }
+
+    const serverDeletedIds: string[] = Array.isArray(json.deletedIds)
+      ? json.deletedIds.map((id: unknown) => String(id || '')).filter(Boolean)
+      : [];
+    const allIdsToDelete = Array.from(new Set([...knownIds, ...serverDeletedIds]));
+    allIdsToDelete.forEach((id) => DELETED_GAME_QUESTION_IDS.add(id));
+
+    if (activeAccumulatorRef) {
+      activeAccumulatorRef.gameQuestions = [];
+      activeDispatchRef?.();
+    }
+
+    if (!isFirestoreQuotaCoolingDown() && allIdsToDelete.length > 0) {
+      const CHUNK_SIZE = 450;
+      for (let i = 0; i < allIdsToDelete.length; i += CHUNK_SIZE) {
+        const chunk = allIdsToDelete.slice(i, i + CHUNK_SIZE);
+        try {
+          const batch = writeBatch(db);
+          chunk.forEach((id) => batch.delete(doc(db, 'game_questions', id)));
+          await batch.commit();
+        } catch (err) {
+          if (isFirestoreQuotaError(err)) {
+            markFirestoreQuotaExhausted('game_questions_clear');
+            break;
+          }
+        }
+      }
+    }
+
+    lastGameFetchAtMs = Date.now();
+    return {
+      success: true,
+      deletedCount: Number(json.deletedCount ?? allIdsToDelete.length) || 0,
+    };
+  } catch (err: any) {
+    return {
+      success: false,
+      deletedCount: 0,
+      error: err?.message || 'Lỗi mạng khi xóa toàn bộ câu hỏi.',
+    };
+  }
 }
 
 export interface RecordGameStatsPayload {
@@ -4560,10 +4747,26 @@ export async function dbRecordGameStats(
   return optimisticRecord;
 }
 
-export async function dbFetchGameState(): Promise<{
+let lastGameFetchAtMs = 0;
+const GAME_FETCH_CACHE_MS = 60_000;
+
+export async function dbFetchGameState(force = false): Promise<{
   gameQuestions: GameQuestion[];
   gameLeaderboard: Record<string, GamePlayerStats>;
 }> {
+  const now = Date.now();
+  if (
+    !force &&
+    lastGameFetchAtMs > 0 &&
+    now - lastGameFetchAtMs < GAME_FETCH_CACHE_MS &&
+    activeAccumulatorRef &&
+    Array.isArray(activeAccumulatorRef.gameQuestions)
+  ) {
+    return {
+      gameQuestions: activeAccumulatorRef.gameQuestions,
+      gameLeaderboard: activeAccumulatorRef.gameLeaderboard || {},
+    };
+  }
   try {
     const res = await fetch('/api/db/game/state', { cache: 'no-store' });
     if (res.ok) {
@@ -4578,6 +4781,7 @@ export async function dbFetchGameState(): Promise<{
           json.data.gameLeaderboard && typeof json.data.gameLeaderboard === 'object'
             ? (json.data.gameLeaderboard as Record<string, GamePlayerStats>)
             : {};
+        lastGameFetchAtMs = Date.now();
         if (activeAccumulatorRef) {
           activeAccumulatorRef.gameQuestions = questions;
           activeAccumulatorRef.gameLeaderboard = leaderboard;

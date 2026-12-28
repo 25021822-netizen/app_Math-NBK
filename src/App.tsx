@@ -16,7 +16,6 @@ import {
   ClassroomChatMessage,
   AutoApprovalSettings,
   ScoreVisibilityMode,
-  ExamQuestionDisplayMode,
   AdminBroadcastMessage,
   BroadcastTargetAudience,
   BroadcastCategory,
@@ -2112,8 +2111,7 @@ export default function App() {
     closeTime?: string,
     enableScreenMonitoring?: boolean,
     maxInfractions?: number,
-    scoreVisibility?: ScoreVisibilityMode,
-    questionDisplayMode?: ExamQuestionDisplayMode
+    scoreVisibility?: ScoreVisibilityMode
   ) => {
     const targetExam = examsListRef.current.find((e) => e.id === examId);
     if (!targetExam || isExamDeletedLocally(examId)) return;
@@ -2150,7 +2148,6 @@ export default function App() {
       enableScreenMonitoring: enableScreenMonitoring !== undefined ? enableScreenMonitoring : targetExam.enableScreenMonitoring,
       maxInfractions: maxInfractions ?? targetExam.maxInfractions,
       scoreVisibility: scoreVisibility ?? targetExam.scoreVisibility,
-      questionDisplayMode: questionDisplayMode ?? targetExam.questionDisplayMode ?? 'all',
     };
 
     const nextTargetSet = new Set(allowedTargetClassIds);
@@ -2246,8 +2243,7 @@ export default function App() {
   // Giao 1 đề thi vào 1 nhóm lớp nguyên tử từ màn hình nhóm lớp
   const handleAssignSingleExamToClass = async (
     classId: string,
-    examId: string,
-    questionDisplayMode?: ExamQuestionDisplayMode
+    examId: string
   ) => {
     if (!classId || !examId || isExamDeletedLocally(examId)) return;
     const targetExam = examsListRef.current.find((e) => e.id === examId);
@@ -2259,7 +2255,6 @@ export default function App() {
       ...targetExam,
       targetClassIds: nextTargets,
       distributionType: 'classroom',
-      questionDisplayMode: questionDisplayMode ?? targetExam.questionDisplayMode ?? 'all',
     };
 
     markClassExamAssigned(classId, examId);
@@ -3338,7 +3333,7 @@ export default function App() {
                   }`}
                 >
                   {isError ? (
-                    <AlertTriangle size={20} className="text-white animate-pulse" />
+                    <AlertTriangle size={20} className="text-white" />
                   ) : isLesson ? (
                     <BookOpen size={20} className="text-white" />
                   ) : isExam ? (

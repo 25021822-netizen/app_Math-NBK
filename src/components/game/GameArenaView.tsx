@@ -1,12 +1,15 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Exam,
+  GAME_SUBJECTS,
   GamePlayerStats,
   GameQuestion,
+  GameSubject,
   QuestionBankItem,
   UserProfile,
 } from '../../types/math';
 import {
+  dbClearAllGameQuestions,
   dbDeleteGameQuestion,
   dbFetchGameState,
   dbRecordGameStats,
@@ -16,8 +19,13 @@ import {
 import { GamePlayPanel } from './GamePlayPanel';
 import { GameLeaderboardPanel } from './GameLeaderboardPanel';
 import { GameQuestionManagerPanel } from './GameQuestionManagerPanel';
+import {
+  DEFAULT_GAME_TIMER_SETTINGS,
+  GameSettingsPanel,
+  GameTimerSettings,
+} from './GameSettingsPanel';
 import { buildSharedGamePool } from './gamePool';
-import { Gamepad2, RefreshCw, Trophy, Upload } from 'lucide-react';
+import { Gamepad2, RefreshCw, Settings, Trophy, Upload } from 'lucide-react';
 
 interface GameArenaViewProps {
   currentUser: UserProfile;
@@ -30,6 +38,16 @@ interface GameArenaViewProps {
 
 type ArenaTab = 'play' | 'leaderboard' | 'manage';
 
+const SOUND_STORAGE_KEY = 'math_liki_game_sound';
+const SUBJECT_PREFS_STORAGE_KEY = 'math_liki_game_subjects';
+const TIMER_PREFS_STORAGE_KEY = 'math_liki_game_timer';
+
+function clampTimerSeconds(raw: unknown, fallback: number): number {
+  const num = Number(raw);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(10, Math.min(600, Math.round(num)));
+}
+
 export const GameArenaView: React.FC<GameArenaViewProps> = ({
   currentUser,
   allUsers,
@@ -40,11 +58,101 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
 }) => {
   const isTeacherOrAdmin = currentUser.role === 'teacher' || currentUser.role === 'admin';
   const [activeTab, setActiveTab] = useState<ArenaTab>('play');
+  const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
 
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(SOUND_STORAGE_KEY) !== '0';
+    } catch {
+      return true;
+    }
+  });
+
+  // Rỗng = luyện tất cả 9 môn
+  const [selectedSubjects, setSelectedSubjects] = useState<GameSubject[]>(() => {
+    try {
+      const raw = window.localStorage.getItem(SUBJECT_PREFS_STORAGE_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return [];
+      const validSet = new Set<string>(GAME_SUBJECTS);
+      return parsed.filter(
+        (item): item is GameSubject => typeof item === 'string' && validSet.has(item)
+      );
+    } catch {
+      return [];
+    }
+  });
+
+  const [timerSettings, setTimerSettings] = useState<GameTimerSettings>(() => {
+    try {
+      const raw = window.localStorage.getItem(TIMER_PREFS_STORAGE_KEY);
+      if (!raw) return DEFAULT_GAME_TIMER_SETTINGS;
+      const parsed = JSON.parse(raw);
+      return {
+        enabled: Boolean(parsed?.enabled),
+        mcqSeconds: clampTimerSeconds(parsed?.mcqSeconds, DEFAULT_GAME_TIMER_SETTINGS.mcqSeconds),
+        trueFalseSeconds: clampTimerSeconds(
+          parsed?.trueFalseSeconds,
+          DEFAULT_GAME_TIMER_SETTINGS.trueFalseSeconds
+        ),
+        shortAnswerSeconds: clampTimerSeconds(
+          parsed?.shortAnswerSeconds,
+          DEFAULT_GAME_TIMER_SETTINGS.shortAnswerSeconds
+        ),
+      };
+    } catch {
+      return DEFAULT_GAME_TIMER_SETTINGS;
+    }
+  });
+
   useEffect(() => {
-    void dbFetchGameState();
+    void dbFetchGameState(false);
   }, []);
+
+  const handleToggleSound = () => {
+    setSoundEnabled((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(SOUND_STORAGE_KEY, next ? '1' : '0');
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  const handleChangeSubjects = (next: GameSubject[]) => {
+    const normalized = next.length >= GAME_SUBJECTS.length ? [] : next;
+    setSelectedSubjects(normalized);
+    try {
+      window.localStorage.setItem(SUBJECT_PREFS_STORAGE_KEY, JSON.stringify(normalized));
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleChangeTimerSettings = (next: GameTimerSettings) => {
+    const sanitized: GameTimerSettings = {
+      enabled: Boolean(next.enabled),
+      mcqSeconds: clampTimerSeconds(next.mcqSeconds, DEFAULT_GAME_TIMER_SETTINGS.mcqSeconds),
+      trueFalseSeconds: clampTimerSeconds(
+        next.trueFalseSeconds,
+        DEFAULT_GAME_TIMER_SETTINGS.trueFalseSeconds
+      ),
+      shortAnswerSeconds: clampTimerSeconds(
+        next.shortAnswerSeconds,
+        DEFAULT_GAME_TIMER_SETTINGS.shortAnswerSeconds
+      ),
+    };
+    setTimerSettings(sanitized);
+    try {
+      window.localStorage.setItem(TIMER_PREFS_STORAGE_KEY, JSON.stringify(sanitized));
+    } catch {
+      // ignore
+    }
+  };
 
   const myKey = safeGamePlayerKey(currentUser.id);
   const myStats = gameLeaderboard[myKey] || null;
@@ -54,11 +162,6 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     [gameQuestions, questionBank, examsList]
   );
 
-  const mySolvedInPoolCount = useMemo(() => {
-    const solvedSet = new Set(myStats?.answeredCorrectQuestionIds || []);
-    return sharedPool.reduce((sum, q) => (solvedSet.has(q.id) ? sum + 1 : sum), 0);
-  }, [myStats?.answeredCorrectQuestionIds, sharedPool]);
-
   const totalServerStudents = useMemo(
     () => (allUsers || []).filter((u) => u && u.role === 'student' && u.status !== 'rejected').length,
     [allUsers]
@@ -67,7 +170,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
   const handleRefresh = async () => {
     setIsRefreshing(true);
     try {
-      await dbFetchGameState();
+      await dbFetchGameState(true);
     } finally {
       window.setTimeout(() => setIsRefreshing(false), 300);
     }
@@ -95,30 +198,27 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     });
   };
 
+  const handleClearAllQuestions = async () => {
+    return dbClearAllGameQuestions(currentUser.id);
+  };
+
   return (
-    <div className="max-w-6xl mx-auto p-4 sm:p-6 space-y-6">
-      {/* Header */}
-      <div className="flex flex-wrap items-end justify-between gap-4 pb-4 border-b border-slate-200">
+    <div className="max-w-6xl mx-auto p-4 sm:p-6 lg:p-8 space-y-6">
+      {/* Header gọn với nút bánh răng Cài đặt đặt ở góc phải */}
+      <div className="flex flex-wrap items-end justify-between gap-4 pb-5 border-b border-slate-200">
         <div className="space-y-1">
-          <div className="flex items-center gap-2.5">
-            <div className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0">
-              <Gamepad2 size={20} />
-            </div>
-            <div>
-              <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight text-slate-900">
-                Trò Chơi Luyện Tập & Đua Top Server
-              </h1>
-              <p className="text-xs text-slate-500 tabular-nums">
-                Đã làm đúng {mySolvedInPoolCount}/{sharedPool.length} câu trong kho đề chung
-                {' · '}Mỗi câu đúng +1 điểm
-                {' · '}{totalServerStudents} học sinh trên toàn server
-              </p>
-            </div>
-          </div>
+          <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900">
+            Trò Chơi Luyện Tập
+          </h1>
+          <p className="text-xs sm:text-sm text-slate-500 tabular-nums">
+            {myStats?.totalScore || 0} điểm tích lũy
+            {' · '}Mỗi câu đúng +1 điểm
+            {' · '}{totalServerStudents} học sinh trên toàn server
+          </p>
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
-          <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100">
+          <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100 overflow-x-auto no-scrollbar max-w-full">
             <button
               type="button"
               onClick={() => setActiveTab('play')}
@@ -129,7 +229,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
               }`}
             >
               <Gamepad2 size={14} />
-              <span>Chơi Ngay</span>
+              <span>Luyện tập</span>
             </button>
             <button
               type="button"
@@ -141,7 +241,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
               }`}
             >
               <Trophy size={14} />
-              <span>Bảng Xếp Hạng</span>
+              <span>Bảng xếp hạng</span>
             </button>
             {isTeacherOrAdmin && (
               <button
@@ -154,7 +254,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                 }`}
               >
                 <Upload size={14} />
-                <span>Tải Câu Hỏi</span>
+                <span>Tải câu hỏi</span>
               </button>
             )}
           </div>
@@ -162,22 +262,38 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
           <button
             type="button"
             onClick={handleRefresh}
-            title="Làm mới câu hỏi và bảng xếp hạng mới nhất"
-            className="h-9 px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+            title="Làm mới dữ liệu trò chơi"
+            aria-label="Làm mới dữ liệu trò chơi"
+            className="h-9 w-9 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 flex items-center justify-center cursor-pointer shrink-0 transition-colors"
           >
-            <RefreshCw size={13} className={isRefreshing ? 'animate-spin' : ''} />
-            <span>Làm mới</span>
+            <RefreshCw size={15} className={isRefreshing ? 'animate-spin' : ''} />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(true)}
+            title="Cài đặt môn học & đồng hồ đếm ngược"
+            aria-label="Cài đặt môn học & đồng hồ đếm ngược"
+            className="h-9 w-9 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 flex items-center justify-center cursor-pointer shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+          >
+            <Settings size={16} />
           </button>
         </div>
       </div>
 
-      {/* Main Content */}
+      {/* Nội dung từng mục */}
       {activeTab === 'play' && (
         <GamePlayPanel
           currentUser={currentUser}
           sharedPool={sharedPool}
           myStats={myStats}
           isTeacherOrAdmin={isTeacherOrAdmin}
+          selectedSubjects={selectedSubjects}
+          timerSettings={timerSettings}
+          soundEnabled={soundEnabled}
+          onToggleSound={handleToggleSound}
+          onOpenSettings={() => setSettingsOpen(true)}
+          onResetAllSubjects={() => handleChangeSubjects([])}
           onRecordAnswer={handleRecordAnswer}
           onOpenLeaderboard={() => setActiveTab('leaderboard')}
           onOpenManageQuestions={() => setActiveTab('manage')}
@@ -200,8 +316,21 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
           questionBank={questionBank}
           onSaveQuestions={dbSaveGameQuestions}
           onDeleteQuestion={dbDeleteGameQuestion}
+          onClearAllQuestions={handleClearAllQuestions}
         />
       )}
+
+      {/* Modal cài đặt môn, đồng hồ đếm ngược & âm thanh */}
+      <GameSettingsPanel
+        isOpen={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        selectedSubjects={selectedSubjects}
+        onChangeSubjects={handleChangeSubjects}
+        timerSettings={timerSettings}
+        onChangeTimerSettings={handleChangeTimerSettings}
+        soundEnabled={soundEnabled}
+        onToggleSound={handleToggleSound}
+      />
     </div>
   );
 };

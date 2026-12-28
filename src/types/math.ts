@@ -4,6 +4,56 @@ export type AccountTier = 'free' | 'premium';
 export type TeachingSubject = 'Toán Học' | 'Vật Lý' | 'Hóa Học';
 export const TEACHING_SUBJECTS: TeachingSubject[] = ['Toán Học', 'Vật Lý', 'Hóa Học'];
 
+export type GameSubject =
+  | 'Toán Học'
+  | 'Vật Lý'
+  | 'Hóa Học'
+  | 'Ngữ Văn'
+  | 'Tiếng Anh'
+  | 'Lịch Sử'
+  | 'Địa Lý'
+  | 'Sinh Học'
+  | 'Pháp Luật';
+
+export const GAME_SUBJECTS: GameSubject[] = [
+  'Toán Học',
+  'Vật Lý',
+  'Hóa Học',
+  'Ngữ Văn',
+  'Tiếng Anh',
+  'Lịch Sử',
+  'Địa Lý',
+  'Sinh Học',
+  'Pháp Luật',
+];
+
+export const GAME_SUBJECT_SHORT_LABELS: Record<GameSubject, string> = {
+  'Toán Học': 'Toán',
+  'Vật Lý': 'Lý',
+  'Hóa Học': 'Hóa',
+  'Ngữ Văn': 'Văn',
+  'Tiếng Anh': 'Anh',
+  'Lịch Sử': 'Sử',
+  'Địa Lý': 'Địa',
+  'Sinh Học': 'Sinh',
+  'Pháp Luật': 'Pháp Luật',
+};
+
+export function normalizeGameSubject(raw?: unknown): GameSubject {
+  const s = String(raw ?? '').trim();
+  if ((GAME_SUBJECTS as string[]).includes(s)) return s as GameSubject;
+  const lower = s.toLowerCase();
+  if (lower.includes('vật lý') || lower.includes('vat ly') || lower === 'lý' || lower === 'ly') return 'Vật Lý';
+  if (lower.includes('hóa') || lower.includes('hoa')) return 'Hóa Học';
+  if (lower.includes('văn') || lower.includes('van')) return 'Ngữ Văn';
+  if (lower.includes('anh') || lower.includes('english')) return 'Tiếng Anh';
+  if (lower.includes('sử') || lower.includes('su') || lower.includes('history')) return 'Lịch Sử';
+  if (lower.includes('địa') || lower.includes('dia')) return 'Địa Lý';
+  if (lower.includes('sinh') || lower.includes('bio')) return 'Sinh Học';
+  if (lower.includes('pháp luật') || lower.includes('phap luat') || lower.includes('gdkt') || lower.includes('gdcd')) return 'Pháp Luật';
+  return 'Toán Học';
+}
+
 export function resolveTeacherSubject(role: UserRole, subject?: string): TeachingSubject | null {
   if (role !== 'teacher') return null;
   const normalized = (subject || '').trim().toLowerCase();
@@ -768,7 +818,7 @@ export interface GameTrueFalseItem {
 export interface GameQuestion {
   id: string;
   grade: 10 | 11 | 12;
-  subject?: TeachingSubject;
+  subject?: GameSubject;
   topic: string;
   difficulty: QuestionDifficulty;
   type: GameQuestionType;
@@ -778,6 +828,8 @@ export interface GameQuestion {
   correctAnswer: string;
   explanation?: string;
   imageUrl?: string;
+  audioUrl?: string;
+  audioName?: string;
   createdById: string;
   createdByName: string;
   createdAt: string;

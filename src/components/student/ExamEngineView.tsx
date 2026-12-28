@@ -40,8 +40,6 @@ import {
   LayoutGrid,
   ChevronDown,
   ChevronUp,
-  ChevronLeft,
-  ChevronRight,
   ImagePlus,
   Trash2,
   PenTool,
@@ -107,10 +105,6 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
   const [isPaletteExpandedMobile, setIsPaletteExpandedMobile] = useState<boolean>(true);
   // Highlight tạm thời câu hỏi vừa nhảy tới
   const [highlightedQuestionId, setHighlightedQuestionId] = useState<string | null>(null);
-  // Chỉ số câu hỏi hiện tại khi bật chế độ "Hiện từng câu một (kiểu phòng Live)"
-  const [activeQuestionIndex, setActiveQuestionIndex] = useState<number>(0);
-  // Cho phép chuyển sang xem toàn bộ đề sau khi đã nộp bài (khi đề gốc ở chế độ từng câu một)
-  const [reviewFullListAfterSubmit, setReviewFullListAfterSubmit] = useState<boolean>(false);
   // Hiệu ứng pháo hoa chúc mừng khi hoàn thành nộp bài thi
   const [showCelebrationConfetti, setShowCelebrationConfetti] = useState<boolean>(false);
   // Bật/tắt xem trước công thức toán khi nhập tự luận
@@ -268,57 +262,7 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
     });
   };
 
-  // Danh sách câu hỏi sắp xếp chuẩn theo thứ tự Phần I -> Phần II -> Phần III -> Phần IV
-  const orderedQuestions = useMemo(() => {
-    const part1 = exam.questions.filter((q) => q.part === 'part_1_mcq');
-    const part2 = exam.questions.filter((q) => q.part === 'part_2_true_false');
-    const part3 = exam.questions.filter((q) => q.part === 'part_3_short_answer');
-    const part4 = exam.questions.filter((q) => q.part === 'part_4_essay');
-    const others = exam.questions.filter(
-      (q) =>
-        q.part !== 'part_1_mcq' &&
-        q.part !== 'part_2_true_false' &&
-        q.part !== 'part_3_short_answer' &&
-        q.part !== 'part_4_essay'
-    );
-    return [...part1, ...part2, ...part3, ...part4, ...others];
-  }, [exam.questions]);
-
-  const isOneByOneMode = exam.questionDisplayMode === 'one_by_one' && !(isSubmitted && reviewFullListAfterSubmit);
-  const safeActiveQuestionIndex =
-    orderedQuestions.length > 0 ? Math.min(Math.max(0, activeQuestionIndex), orderedQuestions.length - 1) : 0;
-  const activeOneByOneQuestion = orderedQuestions[safeActiveQuestionIndex] || null;
-
-  useEffect(() => {
-    if (!isOneByOneMode || orderedQuestions.length <= 1) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (showWarningModal || showSubmitModal || showExitModal || Boolean(zoomedImage) || Boolean(activeEmbedModal)) {
-        return;
-      }
-      const target = e.target as HTMLElement | null;
-      const tag = target?.tagName?.toUpperCase();
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) {
-        return;
-      }
-      if (e.key === 'ArrowLeft') {
-        e.preventDefault();
-        setActiveQuestionIndex((prev) => Math.max(0, prev - 1));
-      } else if (e.key === 'ArrowRight') {
-        e.preventDefault();
-        setActiveQuestionIndex((prev) => Math.min(orderedQuestions.length - 1, prev + 1));
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOneByOneMode, orderedQuestions.length, showWarningModal, showSubmitModal, showExitModal, zoomedImage, activeEmbedModal]);
-
   const scrollToQuestion = (qId: string) => {
-    if (isOneByOneMode) {
-      const idx = orderedQuestions.findIndex((item) => item.id === qId);
-      if (idx >= 0) {
-        setActiveQuestionIndex(idx);
-      }
-    }
     setTimeout(() => {
       const el = document.getElementById(`question-card-${qId}`);
       if (el) {
@@ -369,8 +313,6 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
       answersRef.current = {};
       setFlaggedQuestionIds(new Set());
       setPaletteFilter('all');
-      setActiveQuestionIndex(0);
-      setReviewFullListAfterSubmit(false);
       setIsSubmitted(false);
       isSubmittedRef.current = false;
       setIsDisqualified(false);
@@ -745,7 +687,7 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
                     ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
                     : infractionCount < maxAllowedInfractions - 1
                     ? 'bg-amber-50 text-amber-700 border-amber-300'
-                    : 'bg-red-50 text-red-700 border-red-300 animate-pulse'
+                    : 'bg-red-50 text-red-700 border-red-300'
                 }`}
               >
                 <ShieldAlert size={15} />
@@ -1026,8 +968,6 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
                   setScoreReport(null);
                   setFlaggedQuestionIds(new Set());
                   setPaletteFilter('all');
-                  setActiveQuestionIndex(0);
-                  setReviewFullListAfterSubmit(false);
                   try {
                     localStorage.removeItem(`math_draft_${studentId}_${exam.id}`);
                     localStorage.removeItem(`math_flags_${studentId}_${exam.id}`);
@@ -1563,104 +1503,8 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
           );
         };
 
-        if (isOneByOneMode && activeOneByOneQuestion) {
-          const activePartMeta =
-            activeOneByOneQuestion.part === 'part_2_true_false'
-              ? { badge: 'Phần II · Đúng / Sai (4 ý)', badgeCls: 'bg-teal-600 text-white' }
-              : activeOneByOneQuestion.part === 'part_3_short_answer'
-              ? { badge: 'Phần III · Trả lời ngắn', badgeCls: 'bg-amber-600 text-white' }
-              : activeOneByOneQuestion.part === 'part_4_essay'
-              ? { badge: 'Phần IV · Tự luận', badgeCls: 'bg-emerald-600 text-white' }
-              : { badge: 'Phần I · Trắc nghiệm 4 lựa chọn', badgeCls: 'bg-blue-600 text-white' };
-          const stagePercent = Math.round(((safeActiveQuestionIndex + 1) / Math.max(1, orderedQuestions.length)) * 100);
-          const isFirstQuestion = safeActiveQuestionIndex <= 0;
-          const isLastQuestion = safeActiveQuestionIndex >= orderedQuestions.length - 1;
-
-          return (
-            <div className="space-y-4">
-              {/* Thanh điều hướng câu hỏi kiểu Phòng Live */}
-              <div className="bg-white rounded-3xl border border-indigo-200/80 p-4 sm:p-5 shadow-xs space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2.5">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 font-extrabold text-xs tabular-nums">
-                      Câu {safeActiveQuestionIndex + 1} / {orderedQuestions.length}
-                    </span>
-                    <span className={`px-2.5 py-1 rounded-lg font-bold text-[11px] ${activePartMeta.badgeCls}`}>
-                      {activePartMeta.badge}
-                    </span>
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs font-semibold text-slate-500 tabular-nums">
-                      Đã làm <strong className="text-emerald-600">{answeredQuestionCount}/{totalQuestionCount}</strong> câu
-                    </span>
-                    {isSubmitted && (
-                      <button
-                        type="button"
-                        onClick={() => setReviewFullListAfterSubmit(true)}
-                        className="px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 font-bold text-[11px] cursor-pointer"
-                      >
-                        Xem toàn bộ đề
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                <div className="h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
-                  <div
-                    className="h-full bg-indigo-600 transition-all duration-200"
-                    style={{ width: `${stagePercent}%` }}
-                  />
-                </div>
-              </div>
-
-              {/* Thẻ câu hỏi hiện tại */}
-              {renderQuestionCard(activeOneByOneQuestion)}
-
-              {/* Thanh chuyển câu trước / câu tiếp kiểu Phòng Live */}
-              <div className="p-4 rounded-3xl bg-white border border-slate-200 shadow-xs flex items-center justify-between gap-3">
-                <button
-                  type="button"
-                  disabled={isFirstQuestion}
-                  onClick={() => setActiveQuestionIndex((prev) => Math.max(0, prev - 1))}
-                  className="px-4 py-2.5 rounded-2xl border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed text-slate-700 font-bold text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
-                >
-                  <ChevronLeft size={16} />
-                  <span>Câu trước</span>
-                </button>
-
-                <span className="text-xs font-bold text-slate-500 tabular-nums">
-                  Câu {safeActiveQuestionIndex + 1} / {orderedQuestions.length}
-                </span>
-
-                <button
-                  type="button"
-                  disabled={isLastQuestion}
-                  onClick={() => setActiveQuestionIndex((prev) => Math.min(orderedQuestions.length - 1, prev + 1))}
-                  className="px-4 py-2.5 rounded-2xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 disabled:cursor-not-allowed text-white font-bold text-xs shadow-xs flex items-center gap-1.5 transition-colors cursor-pointer"
-                >
-                  <span>Câu tiếp theo</span>
-                  <ChevronRight size={16} />
-                </button>
-              </div>
-            </div>
-          );
-        }
-
         return (
           <div className="space-y-8">
-            {isSubmitted && exam.questionDisplayMode === 'one_by_one' && reviewFullListAfterSubmit && (
-              <div className="p-3.5 rounded-2xl bg-indigo-50 border border-indigo-200 flex items-center justify-between gap-3 text-xs">
-                <span className="font-bold text-indigo-900">Đang xem toàn bộ danh sách câu hỏi sau khi nộp bài.</span>
-                <button
-                  type="button"
-                  onClick={() => setReviewFullListAfterSubmit(false)}
-                  className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-[11px] shrink-0 cursor-pointer"
-                >
-                  Quay lại chế độ từng câu
-                </button>
-              </div>
-            )}
 
             {/* PHẦN 1: TRẮC NGHIỆM 4 PHƯƠNG ÁN */}
             {exam.questions.some((q) => q.part === 'part_1_mcq') && (
@@ -1770,7 +1614,7 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
       })()}
 
       {/* Bottom Submission Action Bar */}
-      {!isOneByOneMode && !isSubmitted && isExamTimeActive && !isMaxAttemptsReached && (
+      {!isSubmitted && isExamTimeActive && !isMaxAttemptsReached && (
         <div className="p-6 rounded-3xl bg-white border border-slate-200 shadow-xs flex flex-col sm:flex-row items-center justify-between gap-4">
           <div>
             <h4 className="font-bold text-slate-900 text-sm">Bạn đã làm xong bài kiểm tra?</h4>
@@ -1923,7 +1767,6 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
                       const flagged = flaggedQuestionIds.has(q.id);
                       const subCount = part === 'part_2_true_false' ? getPart2AnsweredSubCount(q) : 0;
                       const result = scoreReport?.details[q.id];
-                      const isCurrentOneByOne = isOneByOneMode && activeOneByOneQuestion?.id === q.id;
 
                       let btnStyle = 'bg-white text-slate-700 border-slate-300 hover:border-blue-400 hover:bg-blue-50';
                       if (isSubmitted && canViewScore && result) {
@@ -1958,9 +1801,7 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
                           type="button"
                           onClick={() => scrollToQuestion(q.id)}
                           title={`Câu ${q.questionNumber}${answered ? (part === 'part_2_true_false' && subCount < 4 ? ` (Đã làm ${subCount}/4 ý)` : ' (Đã làm)') : ' (Chưa làm)'}${flagged ? ' · Đã đánh dấu' : ''}`}
-                          className={`relative h-9 rounded-xl border text-xs font-extrabold flex items-center justify-center transition-all cursor-pointer ${btnStyle} ${
-                            isCurrentOneByOne ? 'ring-2 ring-indigo-600 ring-offset-1' : ''
-                          }`}
+                          className={`relative h-9 rounded-xl border text-xs font-extrabold flex items-center justify-center transition-all cursor-pointer ${btnStyle}`}
                         >
                           <span>{q.questionNumber}</span>
                           {flagged && (
@@ -1999,7 +1840,7 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
           </div>
 
           {/* Nút thao tác nhanh */}
-          {!isSubmitted && isExamTimeActive && !isMaxAttemptsReached && (unansweredQuestionCount > 0 || !isOneByOneMode) && (
+          {!isSubmitted && isExamTimeActive && !isMaxAttemptsReached && (
             <div className="pt-2 border-t border-slate-100 space-y-2">
               {unansweredQuestionCount > 0 && (
                 <button
@@ -2013,16 +1854,14 @@ export const ExamEngineView: React.FC<ExamEngineViewProps> = ({
                   Tới câu chưa làm tiếp theo
                 </button>
               )}
-              {!isOneByOneMode && (
-                <button
-                  type="button"
-                  onClick={() => setShowSubmitModal(true)}
-                  className="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs shadow-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-                >
-                  <Send size={14} />
-                  <span>Nộp Bài Thi ({answeredQuestionCount}/{totalQuestionCount})</span>
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => setShowSubmitModal(true)}
+                className="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs shadow-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <Send size={14} />
+                <span>Nộp Bài Thi ({answeredQuestionCount}/{totalQuestionCount})</span>
+              </button>
             </div>
           )}
         </div>

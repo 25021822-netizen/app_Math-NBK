@@ -284,6 +284,8 @@
         "correctAnswer": { "type": "string", "maxLength": 120 },
         "explanation": { "type": "string", "maxLength": 4000 },
         "imageUrl": { "type": "string", "maxLength": 2000 },
+        "audioUrl": { "type": "string", "maxLength": 2000 },
+        "audioName": { "type": "string", "maxLength": 240 },
         "createdById": { "type": "string", "maxLength": 128 },
         "createdByName": { "type": "string", "maxLength": 160 },
         "createdAt": { "type": "string" },

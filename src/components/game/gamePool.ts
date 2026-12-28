@@ -4,11 +4,12 @@ import {
   GameQuestion,
   GameQuestionOption,
   GameQuestionType,
+  GameSubject,
   GameTrueFalseItem,
+  normalizeGameSubject,
   Question,
   QuestionBankItem,
   QuestionDifficulty,
-  TeachingSubject,
 } from '../../types/math';
 
 export function getGameQuestionTypeLabel(type: GameQuestionType): string {
@@ -69,16 +70,15 @@ function getQuestionFingerprint(q: GameQuestion): string {
   return `${q.type}|${stem}|${extra.slice(0, 120)}`;
 }
 
-function resolveSubject(raw?: string): TeachingSubject {
-  if (raw === 'Vật Lý' || raw === 'Hóa Học' || raw === 'Toán Học') return raw;
-  return 'Toán Học';
+function resolveSubject(raw?: string): GameSubject {
+  return normalizeGameSubject(raw);
 }
 
 export function mapExamQuestionToGameQuestion(
   q: Question,
   fallbackGrade: 10 | 11 | 12,
   fallbackTopic: string,
-  fallbackSubject: TeachingSubject | string | undefined,
+  fallbackSubject: GameSubject | string | undefined,
   creator: { id: string; name: string },
   stableId: string,
   sourceLabel?: string

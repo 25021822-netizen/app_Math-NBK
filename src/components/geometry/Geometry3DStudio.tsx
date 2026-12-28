@@ -4618,7 +4618,7 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({
         {isFreePointMode ? (
           <div className="w-full max-w-[500px] mb-2 px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-300 text-emerald-900 text-[11px] font-bold flex items-center justify-between shadow-2xs animate-in fade-in">
             <span className="flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-ping" />
+              <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" />
               <span>
                 {manualPointName.trim()
                   ? `Chế độ tạo điểm: Nhấp vào hình để đặt [${manualPointName.trim()}]`
@@ -4688,11 +4688,7 @@ export const Geometry3DStudio: React.FC<Geometry3DStudioProps> = ({
               </button>
             )}
           </div>
-        ) : (
-          <div className="w-full max-w-[520px] mb-2 px-3 py-1 rounded-xl bg-slate-50 border border-slate-200 text-slate-500 text-[11px] font-medium text-center">
-            Mẹo: Nhấp vào đỉnh để đổi tên, hoặc mở thẻ <strong>Độ Dài</strong> để nhập kích thước cạnh theo tỷ lệ.
-          </div>
-        )}
+        ) : null}
 
         {/* Canvas SVG 3D Container */}
         <div className="w-full max-w-[520px] aspect-5/4 relative flex items-center justify-center select-none overflow-hidden rounded-3xl border border-slate-200 bg-gradient-to-b from-slate-50/70 to-white shadow-inner">

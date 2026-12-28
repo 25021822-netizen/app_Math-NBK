@@ -7358,6 +7358,7 @@ app.post('/api/db/game/questions/save', (req, res) => {
     if (it && it.id) map.set(it.id, it);
   });
   let savedCount = 0;
+  const replacedAudioUrls: string[] = [];
   const nowIso = new Date().toISOString();
   items.slice(0, 200).forEach((raw: any) => {
     if (!raw || typeof raw !== 'object') return;
@@ -7403,10 +7404,56 @@ app.post('/api/db/game/questions/save', (req, res) => {
           })
         : undefined;
     if (type === 'true_false' && (!sanitizedTfItems || sanitizedTfItems.length < 4)) return;
+    const rawSubj = String(raw.subject || '').trim();
+    const allowedGameSubjects = [
+      'Toán Học',
+      'Vật Lý',
+      'Hóa Học',
+      'Ngữ Văn',
+      'Tiếng Anh',
+      'Lịch Sử',
+      'Địa Lý',
+      'Sinh Học',
+      'Pháp Luật',
+    ];
+    let normalizedSubject = 'Toán Học';
+    if (allowedGameSubjects.includes(rawSubj)) {
+      normalizedSubject = rawSubj;
+    } else {
+      const lower = rawSubj.toLowerCase();
+      if (lower.includes('vật lý') || lower.includes('vat ly') || lower === 'lý' || lower === 'ly') normalizedSubject = 'Vật Lý';
+      else if (lower.includes('hóa') || lower.includes('hoa')) normalizedSubject = 'Hóa Học';
+      else if (lower.includes('văn') || lower.includes('van')) normalizedSubject = 'Ngữ Văn';
+      else if (lower.includes('anh') || lower.includes('english')) normalizedSubject = 'Tiếng Anh';
+      else if (lower.includes('sử') || lower.includes('su') || lower.includes('history')) normalizedSubject = 'Lịch Sử';
+      else if (lower.includes('địa') || lower.includes('dia')) normalizedSubject = 'Địa Lý';
+      else if (lower.includes('sinh') || lower.includes('bio')) normalizedSubject = 'Sinh Học';
+      else if (lower.includes('pháp luật') || lower.includes('phap luat') || lower.includes('gdkt') || lower.includes('gdcd')) normalizedSubject = 'Pháp Luật';
+    }
+    const sanitizeGameAudioUrl = (rawUrl: unknown): string => {
+      if (typeof rawUrl !== 'string') return '';
+      const trimmed = rawUrl.trim().slice(0, 2000);
+      if (!trimmed) return '';
+      if (trimmed.startsWith('/api/files/')) return trimmed;
+      try {
+        const parsed = new URL(trimmed);
+        if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return trimmed;
+      } catch {
+        return '';
+      }
+      return '';
+    };
+    const nextAudioUrl = sanitizeGameAudioUrl(raw.audioUrl);
+    const nextAudioName =
+      nextAudioUrl && typeof raw.audioName === 'string'
+        ? raw.audioName.trim().slice(0, 240)
+        : '';
+    const replacedOldAudio =
+      prev?.audioUrl && prev.audioUrl !== nextAudioUrl ? String(prev.audioUrl) : '';
     map.set(id, {
       id,
       grade: normalizeServerGameGrade(raw.grade),
-      subject: ['Toán Học', 'Vật Lý', 'Hóa Học'].includes(raw.subject) ? raw.subject : 'Toán Học',
+      subject: normalizedSubject,
       topic: String(raw.topic || 'Tổng hợp').trim().slice(0, 160),
       difficulty: diff,
       type,
@@ -7418,6 +7465,8 @@ app.post('/api/db/game/questions/save', (req, res) => {
       ...(typeof raw.imageUrl === 'string' && raw.imageUrl.trim()
         ? { imageUrl: raw.imageUrl.trim().slice(0, 2000) }
         : {}),
+      ...(nextAudioUrl ? { audioUrl: nextAudioUrl } : {}),
+      ...(nextAudioName ? { audioName: nextAudioName } : {}),
       createdById: String(raw.createdById || prev?.createdById || 'teacher').trim().slice(0, 128),
       createdByName: String(raw.createdByName || prev?.createdByName || 'Giáo viên').trim().slice(0, 160),
       createdAt: String(raw.createdAt || prev?.createdAt || nowIso),
@@ -7425,11 +7474,17 @@ app.post('/api/db/game/questions/save', (req, res) => {
       totalAttempts: Math.max(0, Number(prev?.totalAttempts ?? raw.totalAttempts) || 0),
       totalCorrect: Math.max(0, Number(prev?.totalCorrect ?? raw.totalCorrect) || 0),
     });
+    if (replacedOldAudio) {
+      replacedAudioUrls.push(replacedOldAudio);
+    }
     savedCount += 1;
   });
   serverDb.gameQuestions = Array.from(map.values()).sort(
     (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
   );
+  if (replacedAudioUrls.length > 0) {
+    cleanupOrphanedGameAudioFiles(replacedAudioUrls);
+  }
   serverDb.version = (serverDb.version || 1) + 1;
   saveDatabase(serverDb);
   res.json({ success: true, savedCount, count: serverDb.gameQuestions.length, version: serverDb.version });
@@ -7440,10 +7495,51 @@ app.post('/api/db/game/questions/delete', (req, res) => {
   if (!questionId) {
     return res.status(400).json({ success: false, error: 'Thiếu questionId!' });
   }
-  serverDb.gameQuestions = (serverDb.gameQuestions || []).filter((it: any) => it.id !== String(questionId));
+  const targetId = String(questionId);
+  const removedAudioUrls: string[] = [];
+  serverDb.gameQuestions = (serverDb.gameQuestions || []).filter((it: any) => {
+    if (it && it.id === targetId) {
+      if (typeof it.audioUrl === 'string' && it.audioUrl) removedAudioUrls.push(it.audioUrl);
+      return false;
+    }
+    return true;
+  });
+  if (removedAudioUrls.length > 0) {
+    cleanupOrphanedGameAudioFiles(removedAudioUrls);
+  }
   serverDb.version = (serverDb.version || 1) + 1;
   saveDatabase(serverDb);
   res.json({ success: true, version: serverDb.version });
+});
+
+app.post('/api/db/game/questions/clear', (req, res) => {
+  const { requesterId } = req.body || {};
+  const uid = String(requesterId || '').trim();
+  if (!uid) {
+    return res.status(401).json({ success: false, error: 'Thiếu thông tin người thực hiện!' });
+  }
+  const requester = (serverDb.users || []).find((u: any) => u && u.id === uid);
+  const isAuthorized =
+    requester && (requester.role === 'teacher' || requester.role === 'admin') && requester.status !== 'rejected';
+  if (!isAuthorized) {
+    return res.status(403).json({ success: false, error: 'Chỉ giáo viên hoặc quản trị viên mới được xóa toàn bộ câu hỏi trò chơi!' });
+  }
+  const existing = Array.isArray(serverDb.gameQuestions) ? serverDb.gameQuestions : [];
+  const deletedIds = existing.map((it: any) => String(it?.id || '')).filter(Boolean);
+  const removedAudioUrls = existing
+    .map((it: any) => (typeof it?.audioUrl === 'string' ? it.audioUrl : ''))
+    .filter(Boolean);
+  serverDb.gameQuestions = [];
+  const removedAudioFiles = cleanupOrphanedGameAudioFiles(removedAudioUrls);
+  serverDb.version = (serverDb.version || 1) + 1;
+  saveDatabase(serverDb);
+  res.json({
+    success: true,
+    deletedCount: deletedIds.length,
+    deletedIds,
+    removedAudioFiles,
+    version: serverDb.version,
+  });
 });
 
 app.post('/api/db/game/stats/record', (req, res) => {
@@ -7730,6 +7826,9 @@ app.post('/api/db/reset-clean', (_req, res) => {
   });
 });
 
+const ALLOWED_AUDIO_EXTENSIONS = new Set(['.mp3', '.m4a', '.wav', '.ogg']);
+const MAX_AUDIO_UPLOAD_BYTES = 15 * 1024 * 1024; // 15 MB
+
 const ALLOWED_UPLOAD_EXTENSIONS = new Set([
   '.pdf',
   '.png',
@@ -7743,6 +7842,10 @@ const ALLOWED_UPLOAD_EXTENSIONS = new Set([
   '.tex',
   '.latex',
   '.ltx',
+  '.mp3',
+  '.m4a',
+  '.wav',
+  '.ogg',
 ]);
 
 const INLINE_SAFE_MIME_MAP: Record<string, string> = {
@@ -7752,7 +7855,47 @@ const INLINE_SAFE_MIME_MAP: Record<string, string> = {
   '.png': 'image/png',
   '.webp': 'image/webp',
   '.gif': 'image/gif',
+  '.mp3': 'audio/mpeg',
+  '.m4a': 'audio/mp4',
+  '.wav': 'audio/wav',
+  '.ogg': 'audio/ogg',
 };
+
+function cleanupOrphanedGameAudioFiles(candidateUrls: string[]): number {
+  if (!Array.isArray(candidateUrls) || candidateUrls.length === 0) return 0;
+  const stillReferenced = new Set<string>();
+  (serverDb.gameQuestions || []).forEach((q: any) => {
+    if (typeof q?.audioUrl === 'string' && q.audioUrl.startsWith('/api/files/')) {
+      stillReferenced.add(q.audioUrl);
+    }
+  });
+  const resolvedUploadsDir = path.resolve(UPLOADS_DIR);
+  let removed = 0;
+  new Set(candidateUrls).forEach((url) => {
+    if (!url || !url.startsWith('/api/files/') || stillReferenced.has(url)) return;
+    const rawName = url.slice('/api/files/'.length).split('?')[0];
+    let decoded = rawName;
+    try {
+      decoded = decodeURIComponent(rawName);
+    } catch {
+      decoded = rawName;
+    }
+    const safeName = path.basename(decoded);
+    const ext = path.extname(safeName).toLowerCase();
+    if (!ALLOWED_AUDIO_EXTENSIONS.has(ext)) return;
+    const filePath = path.resolve(UPLOADS_DIR, safeName);
+    if (!filePath.startsWith(resolvedUploadsDir + path.sep)) return;
+    try {
+      if (fs.existsSync(filePath)) {
+        fs.unlinkSync(filePath);
+        removed += 1;
+      }
+    } catch {
+      // ignore disk unlink error
+    }
+  });
+  return removed;
+}
 
 function toAsciiUploadSlug(rawBaseName: string, fallback = 'document'): string {
   const ascii = String(rawBaseName || '')
@@ -7802,6 +7945,12 @@ app.post('/api/upload/file', (req, res) => {
     if (buffer.length === 0) {
       return res.status(400).json({ success: false, error: 'Dữ liệu file tải lên rỗng!' });
     }
+    if (ALLOWED_AUDIO_EXTENSIONS.has(ext) && buffer.length > MAX_AUDIO_UPLOAD_BYTES) {
+      return res.status(413).json({
+        success: false,
+        error: 'File nghe vượt quá giới hạn tối đa 15 MB. Hãy nén nhẹ trước khi tải lên.',
+      });
+    }
 
     fs.writeFileSync(targetPath, buffer);
 
@@ -7827,7 +7976,20 @@ app.post('/api/upload/file', (req, res) => {
 // 13b. Tải lên file nhị phân trực tiếp (không cần mã hóa base64 +33% dung lượng)
 app.post(
   '/api/upload/file-binary',
-  express.raw({ type: ['application/pdf', 'application/octet-stream'], limit: '100mb' }),
+  express.raw({
+    type: [
+      'application/pdf',
+      'application/octet-stream',
+      'audio/mpeg',
+      'audio/mp3',
+      'audio/wav',
+      'audio/x-wav',
+      'audio/mp4',
+      'audio/x-m4a',
+      'audio/ogg',
+    ],
+    limit: '100mb',
+  }),
   (req, res) => {
     try {
       const rawHeaderName = String(req.headers['x-file-name'] || 'tai_lieu.pdf');
@@ -7847,6 +8009,12 @@ app.post(
         return res.status(400).json({
           success: false,
           error: `Định dạng tệp "${ext}" không được hỗ trợ tải lên!`,
+        });
+      }
+      if (ALLOWED_AUDIO_EXTENSIONS.has(ext) && buffer.length > MAX_AUDIO_UPLOAD_BYTES) {
+        return res.status(413).json({
+          success: false,
+          error: 'File nghe vượt quá giới hạn tối đa 15 MB. Hãy nén nhẹ trước khi tải lên.',
         });
       }
 

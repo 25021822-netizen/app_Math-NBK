@@ -1114,7 +1114,7 @@ export const GeometryCanvasView: React.FC<GeometryCanvasViewProps> = ({
                     <span>Thao Tác Bằng Tay Trên Hình 3D:</span>
                   </span>
                   {tool3D !== 'rotate' && (
-                    <span className="text-[10px] bg-blue-100 text-blue-800 font-bold px-2 py-0.5 rounded-full animate-pulse">
+                    <span className="text-[10px] bg-blue-100 text-blue-800 font-bold px-2 py-0.5 rounded-full">
                       Đang bật vẽ tay
                     </span>
                   )}

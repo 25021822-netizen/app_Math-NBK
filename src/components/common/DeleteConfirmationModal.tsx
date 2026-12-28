@@ -50,14 +50,11 @@ export const DeleteConfirmationModal: React.FC<DeleteConfirmationModalProps> = (
         role="dialog"
         aria-modal="true"
       >
-        {/* Decorative Top Accent Bar */}
-        <div className="absolute top-0 left-0 right-0 h-1.5 bg-gradient-to-r from-rose-500 via-red-500 to-amber-500" />
-
         {/* Header */}
         <div className="flex items-start justify-between gap-3 pt-1">
           <div className="flex items-center gap-3">
             <div className="w-12 h-12 rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center shrink-0 border border-rose-200 shadow-xs">
-              <AlertTriangle size={24} className="animate-pulse" />
+              <AlertTriangle size={24} />
             </div>
             <div>
               <span className="text-[10px] uppercase font-black tracking-wider text-rose-600 block">
