@@ -2722,8 +2722,6 @@ export default function App() {
         <GameArenaView
           currentUser={userProfile}
           allUsers={allUsers}
-          examsList={userRole === 'teacher' ? visibleTeacherExams : examsList}
-          questionBank={questionBank}
           gameQuestions={gameQuestions}
           gameLeaderboard={gameLeaderboard}
         />

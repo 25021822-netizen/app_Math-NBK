@@ -66,13 +66,15 @@ service cloud.firestore {
         && request.resource.data.topic is string
         && request.resource.data.topic.size() <= 160
         && request.resource.data.difficulty in ['nb', 'th', 'vd', 'vdc']
-        && request.resource.data.type in ['mcq', 'true_false', 'short_answer']
+        && request.resource.data.type in ['mcq', 'true_false', 'short_answer', 'flashcard', 'listening', 'matching', 'fill_blank']
         && request.resource.data.prompt is string
         && request.resource.data.prompt.size() > 0
         && request.resource.data.prompt.size() <= 4000
         && request.resource.data.correctAnswer is string
         && request.resource.data.correctAnswer.size() > 0
-        && request.resource.data.correctAnswer.size() <= 120
+        && request.resource.data.correctAnswer.size() <= 1000
+        && (!('matchingPairs' in request.resource.data) || (request.resource.data.matchingPairs is list && request.resource.data.matchingPairs.size() <= 8))
+        && (!('blankAnswers' in request.resource.data) || (request.resource.data.blankAnswers is list && request.resource.data.blankAnswers.size() <= 12))
         && request.resource.data.createdById is string
         && request.resource.data.createdById.size() <= 128;
     }

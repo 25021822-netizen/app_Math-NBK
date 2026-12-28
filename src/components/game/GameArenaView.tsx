@@ -1,11 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  Exam,
   GAME_SUBJECTS,
   GamePlayerStats,
   GameQuestion,
   GameSubject,
-  QuestionBankItem,
   UserProfile,
 } from '../../types/math';
 import {
@@ -25,13 +23,11 @@ import {
   GameTimerSettings,
 } from './GameSettingsPanel';
 import { buildSharedGamePool } from './gamePool';
-import { Gamepad2, RefreshCw, Settings, Trophy, Upload } from 'lucide-react';
+import { ArrowLeft } from 'lucide-react';
 
 interface GameArenaViewProps {
   currentUser: UserProfile;
   allUsers: UserProfile[];
-  examsList: Exam[];
-  questionBank: QuestionBankItem[];
   gameQuestions: GameQuestion[];
   gameLeaderboard: Record<string, GamePlayerStats>;
 }
@@ -51,15 +47,12 @@ function clampTimerSeconds(raw: unknown, fallback: number): number {
 export const GameArenaView: React.FC<GameArenaViewProps> = ({
   currentUser,
   allUsers,
-  examsList,
-  questionBank,
   gameQuestions,
   gameLeaderboard,
 }) => {
-  const isTeacherOrAdmin = currentUser.role === 'teacher' || currentUser.role === 'admin';
+  const isAdmin = currentUser.role === 'admin';
   const [activeTab, setActiveTab] = useState<ArenaTab>('play');
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
-  const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
 
   const [soundEnabled, setSoundEnabled] = useState<boolean>(() => {
     try {
@@ -69,7 +62,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     }
   });
 
-  // Rỗng = luyện tất cả 9 môn
+  // Rỗng = luyện tất cả 10 môn
   const [selectedSubjects, setSelectedSubjects] = useState<GameSubject[]>(() => {
     try {
       const raw = window.localStorage.getItem(SUBJECT_PREFS_STORAGE_KEY);
@@ -158,23 +151,9 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
   const myStats = gameLeaderboard[myKey] || null;
 
   const sharedPool = useMemo(
-    () => buildSharedGamePool(gameQuestions, questionBank, examsList),
-    [gameQuestions, questionBank, examsList]
+    () => buildSharedGamePool(gameQuestions),
+    [gameQuestions]
   );
-
-  const totalServerStudents = useMemo(
-    () => (allUsers || []).filter((u) => u && u.role === 'student' && u.status !== 'rejected').length,
-    [allUsers]
-  );
-
-  const handleRefresh = async () => {
-    setIsRefreshing(true);
-    try {
-      await dbFetchGameState(true);
-    } finally {
-      window.setTimeout(() => setIsRefreshing(false), 300);
-    }
-  };
 
   const handleRecordAnswer = async (payload: {
     answeredDelta: number;
@@ -198,88 +177,32 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     });
   };
 
+  const handleSaveQuestions = async (items: GameQuestion[]) => {
+    return dbSaveGameQuestions(items, currentUser.id);
+  };
+
+  const handleDeleteQuestion = async (questionId: string) => {
+    return dbDeleteGameQuestion(questionId, currentUser.id);
+  };
+
   const handleClearAllQuestions = async () => {
     return dbClearAllGameQuestions(currentUser.id);
   };
 
   return (
-    <div className="max-w-6xl mx-auto p-4 sm:p-6 lg:p-8 space-y-6">
-      {/* Header gọn với nút bánh răng Cài đặt đặt ở góc phải */}
-      <div className="flex flex-wrap items-end justify-between gap-4 pb-5 border-b border-slate-200">
-        <div className="space-y-1">
-          <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900">
-            Trò Chơi Luyện Tập
-          </h1>
-          <p className="text-xs sm:text-sm text-slate-500 tabular-nums">
-            {myStats?.totalScore || 0} điểm tích lũy
-            {' · '}Mỗi câu đúng +1 điểm
-            {' · '}{totalServerStudents} học sinh trên toàn server
-          </p>
-        </div>
-
-        <div className="flex items-center gap-2 flex-wrap">
-          <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100 overflow-x-auto no-scrollbar max-w-full">
-            <button
-              type="button"
-              onClick={() => setActiveTab('play')}
-              className={`px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                activeTab === 'play'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <Gamepad2 size={14} />
-              <span>Luyện tập</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('leaderboard')}
-              className={`px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                activeTab === 'leaderboard'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <Trophy size={14} />
-              <span>Bảng xếp hạng</span>
-            </button>
-            {isTeacherOrAdmin && (
-              <button
-                type="button"
-                onClick={() => setActiveTab('manage')}
-                className={`px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                  activeTab === 'manage'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <Upload size={14} />
-                <span>Tải câu hỏi</span>
-              </button>
-            )}
-          </div>
-
+    <div className="max-w-6xl mx-auto p-4 sm:p-6 lg:p-8 space-y-5">
+      {activeTab !== 'play' && (
+        <div>
           <button
             type="button"
-            onClick={handleRefresh}
-            title="Làm mới dữ liệu trò chơi"
-            aria-label="Làm mới dữ liệu trò chơi"
-            className="h-9 w-9 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 flex items-center justify-center cursor-pointer shrink-0 transition-colors"
+            onClick={() => setActiveTab('play')}
+            className="h-9 px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
           >
-            <RefreshCw size={15} className={isRefreshing ? 'animate-spin' : ''} />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setSettingsOpen(true)}
-            title="Cài đặt môn học & đồng hồ đếm ngược"
-            aria-label="Cài đặt môn học & đồng hồ đếm ngược"
-            className="h-9 w-9 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 flex items-center justify-center cursor-pointer shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
-          >
-            <Settings size={16} />
+            <ArrowLeft size={14} />
+            <span>Về sảnh luyện tập</span>
           </button>
         </div>
-      </div>
+      )}
 
       {/* Nội dung từng mục */}
       {activeTab === 'play' && (
@@ -287,7 +210,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
           currentUser={currentUser}
           sharedPool={sharedPool}
           myStats={myStats}
-          isTeacherOrAdmin={isTeacherOrAdmin}
+          isAdmin={isAdmin}
           selectedSubjects={selectedSubjects}
           timerSettings={timerSettings}
           soundEnabled={soundEnabled}
@@ -296,7 +219,9 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
           onResetAllSubjects={() => handleChangeSubjects([])}
           onRecordAnswer={handleRecordAnswer}
           onOpenLeaderboard={() => setActiveTab('leaderboard')}
-          onOpenManageQuestions={() => setActiveTab('manage')}
+          onOpenManageQuestions={() => {
+            if (isAdmin) setActiveTab('manage');
+          }}
         />
       )}
 
@@ -308,14 +233,12 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         />
       )}
 
-      {activeTab === 'manage' && isTeacherOrAdmin && (
+      {activeTab === 'manage' && isAdmin && (
         <GameQuestionManagerPanel
           currentUser={currentUser}
           gameQuestions={gameQuestions}
-          examsList={examsList}
-          questionBank={questionBank}
-          onSaveQuestions={dbSaveGameQuestions}
-          onDeleteQuestion={dbDeleteGameQuestion}
+          onSaveQuestions={handleSaveQuestions}
+          onDeleteQuestion={handleDeleteQuestion}
           onClearAllQuestions={handleClearAllQuestions}
         />
       )}

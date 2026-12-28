@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  GAME_SUBJECTS,
   GAME_SUBJECT_SHORT_LABELS,
   GamePlayerStats,
   GameQuestion,
@@ -15,7 +16,10 @@ import { GameAudioPlayer } from './GameAudioPlayer';
 import { GameTimerSettings } from './GameSettingsPanel';
 import {
   getGameQuestionTypeLabel,
+  isFillBlankAnswerCorrect,
   pickNextRandomQuestion,
+  shuffleMatchingRightItems,
+  splitFillBlankPrompt,
 } from './gamePool';
 import {
   ArrowRight,
@@ -42,8 +46,8 @@ interface GamePlayPanelProps {
   currentUser: UserProfile;
   sharedPool: GameQuestion[];
   myStats: GamePlayerStats | null;
-  isTeacherOrAdmin: boolean;
-  /** Rỗng = luyện tất cả 9 môn */
+  isAdmin: boolean;
+  /** Rỗng = luyện tất cả 10 môn */
   selectedSubjects: GameSubject[];
   timerSettings: GameTimerSettings;
   soundEnabled: boolean;
@@ -67,7 +71,7 @@ interface GamePlayPanelProps {
 export const GamePlayPanel: React.FC<GamePlayPanelProps> = ({
   sharedPool,
   myStats,
-  isTeacherOrAdmin,
+  isAdmin,
   selectedSubjects,
   timerSettings,
   soundEnabled,
@@ -92,6 +96,11 @@ export const GamePlayPanel: React.FC<GamePlayPanelProps> = ({
   // State câu trả lời hiện tại
   const [shortInput, setShortInput] = useState<string>('');
   const [tfChoices, setTfChoices] = useState<Partial<Record<'a' | 'b' | 'c' | 'd', boolean>>>({});
+  const [isFlashcardFlipped, setIsFlashcardFlipped] = useState<boolean>(false);
+  const [matchingLinks, setMatchingLinks] = useState<Record<string, string>>({});
+  const [selectedLeftId, setSelectedLeftId] = useState<string | null>(null);
+  const [selectedRightId, setSelectedRightId] = useState<string | null>(null);
+  const [blankInputs, setBlankInputs] = useState<string[]>([]);
 
   const [lastFeedback, setLastFeedback] = useState<{
     submittedAnswer: string;
@@ -180,13 +189,18 @@ export const GamePlayPanel: React.FC<GamePlayPanelProps> = ({
   }, [isAllSubjectsMode, sharedPool, solvedIdSet]);
 
   const selectedSubjectsLabel = useMemo(() => {
-    if (isAllSubjectsMode) return 'Tất cả 9 môn học';
+    if (isAllSubjectsMode) return `Tất cả ${GAME_SUBJECTS.length} môn học`;
     return selectedSubjects.map((s) => GAME_SUBJECT_SHORT_LABELS[s] || s).join(', ');
   }, [isAllSubjectsMode, selectedSubjects]);
 
   const resetInputsForQuestion = useCallback(() => {
     setShortInput('');
     setTfChoices({});
+    setIsFlashcardFlipped(false);
+    setMatchingLinks({});
+    setSelectedLeftId(null);
+    setSelectedRightId(null);
+    setBlankInputs([]);
     setLastFeedback(null);
     feedbackRef.current = null;
   }, []);
@@ -291,7 +305,13 @@ export const GamePlayPanel: React.FC<GamePlayPanelProps> = ({
 
   const handleSubmitMcq = useCallback(
     (optionKey: string) => {
-      if (!currentQuestion || currentQuestion.type !== 'mcq' || feedbackRef.current) return;
+      if (!currentQuestion || feedbackRef.current) return;
+      const isMcqLike =
+        currentQuestion.type === 'mcq' ||
+        (currentQuestion.type === 'listening' &&
+          Array.isArray(currentQuestion.options) &&
+          currentQuestion.options.length >= 4);
+      if (!isMcqLike) return;
       const cleaned = optionKey.trim().toUpperCase();
       const isCorrect = cleaned === currentQuestion.correctAnswer.trim().toUpperCase();
       finalizeAnswer({ isCorrect, submittedAnswer: cleaned });
@@ -319,14 +339,134 @@ export const GamePlayPanel: React.FC<GamePlayPanelProps> = ({
   }, [currentQuestion, finalizeAnswer, tfChoices]);
 
   const handleSubmitShort = useCallback(() => {
-    if (!currentQuestion || currentQuestion.type !== 'short_answer' || feedbackRef.current) return;
+    if (!currentQuestion || feedbackRef.current) return;
+    const isShortLike =
+      currentQuestion.type === 'short_answer' ||
+      (currentQuestion.type === 'listening' &&
+        (!Array.isArray(currentQuestion.options) || currentQuestion.options.length < 4));
+    if (!isShortLike) return;
     const cleaned = shortInput.trim();
     if (!cleaned) return;
     const isCorrect = isAnswerEquivalent(cleaned, currentQuestion.correctAnswer.trim());
     finalizeAnswer({ isCorrect, submittedAnswer: cleaned });
   }, [currentQuestion, finalizeAnswer, shortInput]);
 
-  // Phím tắt A/B/C/D (1-4) cho trắc nghiệm & Enter để sang câu mới
+  const handleFlashcardResult = useCallback(
+    (remembered: boolean) => {
+      if (!currentQuestion || currentQuestion.type !== 'flashcard' || feedbackRef.current) return;
+      finalizeAnswer({
+        isCorrect: remembered,
+        submittedAnswer: remembered ? 'Đã nhớ' : 'Chưa nhớ',
+      });
+    },
+    [currentQuestion, finalizeAnswer]
+  );
+
+  const shuffledMatchingRight = useMemo(() => {
+    if (!currentQuestion || currentQuestion.type !== 'matching') return [];
+    const pairs = Array.isArray(currentQuestion.matchingPairs) ? currentQuestion.matchingPairs : [];
+    return shuffleMatchingRightItems(pairs, currentQuestion.id);
+  }, [currentQuestion]);
+
+  const connectMatchingPair = useCallback(
+    (leftId: string, rightId: string) => {
+      if (feedbackRef.current) return;
+      setMatchingLinks((prev) => {
+        const next: Record<string, string> = {};
+        Object.entries(prev).forEach(([lKey, rVal]) => {
+          if (lKey !== leftId && rVal !== rightId) {
+            next[lKey] = rVal;
+          }
+        });
+        next[leftId] = rightId;
+        return next;
+      });
+      setSelectedLeftId(null);
+      setSelectedRightId(null);
+    },
+    []
+  );
+
+  const handleClickMatchingLeft = useCallback(
+    (leftId: string) => {
+      if (feedbackRef.current) return;
+      if (selectedRightId) {
+        connectMatchingPair(leftId, selectedRightId);
+        return;
+      }
+      if (selectedLeftId === leftId) {
+        setSelectedLeftId(null);
+        return;
+      }
+      if (matchingLinks[leftId]) {
+        setMatchingLinks((prev) => {
+          const next = { ...prev };
+          delete next[leftId];
+          return next;
+        });
+      }
+      setSelectedLeftId(leftId);
+    },
+    [connectMatchingPair, matchingLinks, selectedLeftId, selectedRightId]
+  );
+
+  const handleClickMatchingRight = useCallback(
+    (rightId: string) => {
+      if (feedbackRef.current) return;
+      if (selectedLeftId) {
+        connectMatchingPair(selectedLeftId, rightId);
+        return;
+      }
+      if (selectedRightId === rightId) {
+        setSelectedRightId(null);
+        return;
+      }
+      const existingLeft = Object.keys(matchingLinks).find((k) => matchingLinks[k] === rightId);
+      if (existingLeft) {
+        setMatchingLinks((prev) => {
+          const next = { ...prev };
+          delete next[existingLeft];
+          return next;
+        });
+      }
+      setSelectedRightId(rightId);
+    },
+    [connectMatchingPair, matchingLinks, selectedLeftId, selectedRightId]
+  );
+
+  const handleSubmitMatching = useCallback(() => {
+    if (!currentQuestion || currentQuestion.type !== 'matching' || feedbackRef.current) return;
+    const pairs = currentQuestion.matchingPairs || [];
+    if (pairs.length < 2) return;
+    const allMatched = pairs.every((p) => Boolean(matchingLinks[p.id]));
+    if (!allMatched) return;
+
+    const allCorrect = pairs.every((p) => matchingLinks[p.id] === p.id);
+    const summary = pairs
+      .map((p, idx) => {
+        const rightMeta = shuffledMatchingRight.find((r) => r.id === matchingLinks[p.id]);
+        return `${idx + 1}→${rightMeta?.letter || '?'}`;
+      })
+      .join(' · ');
+    finalizeAnswer({ isCorrect: allCorrect, submittedAnswer: summary });
+  }, [currentQuestion, finalizeAnswer, matchingLinks, shuffledMatchingRight]);
+
+  const handleSubmitFillBlank = useCallback(() => {
+    if (!currentQuestion || currentQuestion.type !== 'fill_blank' || feedbackRef.current) return;
+    const expectedList = currentQuestion.blankAnswers || [];
+    const { blankCount } = splitFillBlankPrompt(currentQuestion.prompt);
+    const count = Math.min(expectedList.length, blankCount);
+    if (count < 1) return;
+    const values = Array.from({ length: count }, (_, idx) => String(blankInputs[idx] || '').trim());
+    if (values.some((v) => !v)) return;
+    const allCorrect = values.every((val, idx) => isFillBlankAnswerCorrect(val, expectedList[idx]));
+    finalizeAnswer({
+      isCorrect: allCorrect,
+      submittedAnswer: values.join(' ; '),
+    });
+  }, [blankInputs, currentQuestion, finalizeAnswer]);
+
+  // Phím tắt A/B/C/D (1-4) cho trắc nghiệm/nghe trắc nghiệm, Space lật thẻ & Enter sang câu mới
   useEffect(() => {
     if (phase !== 'PLAYING') return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -343,9 +483,22 @@ export const GamePlayPanel: React.FC<GamePlayPanelProps> = ({
         return;
       }
 
-      if (isTyping || lastFeedback || !currentQuestion || currentQuestion.type !== 'mcq') {
+      if (isTyping || lastFeedback || !currentQuestion) {
         return;
       }
+
+      if (currentQuestion.type === 'flashcard' && e.code === 'Space') {
+        e.preventDefault();
+        setIsFlashcardFlipped((prev) => !prev);
+        return;
+      }
+
+      const isMcqLike =
+        currentQuestion.type === 'mcq' ||
+        (currentQuestion.type === 'listening' &&
+          Array.isArray(currentQuestion.options) &&
+          currentQuestion.options.length >= 4);
+      if (!isMcqLike) return;
 
       const keyMap: Record<string, string> = {
         '1': 'A',
@@ -376,11 +529,11 @@ export const GamePlayPanel: React.FC<GamePlayPanelProps> = ({
             Kho câu hỏi trò chơi đang được chuẩn bị
           </h3>
           <p className="text-sm text-slate-600 max-w-md mx-auto leading-relaxed">
-            {isTeacherOrAdmin
-              ? 'Hãy tải lên câu hỏi trò chơi hoặc nhập từ kho đề thi để học sinh bắt đầu luyện tập.'
-              : 'Giáo viên chưa mở câu hỏi luyện tập. Vui lòng quay lại sau.'}
+            {isAdmin
+              ? 'Hãy đăng câu hỏi mới vào kho trò chơi để học sinh bắt đầu luyện tập.'
+              : 'Quản trị viên chưa mở câu hỏi luyện tập. Vui lòng quay lại sau.'}
           </p>
-          {isTeacherOrAdmin && (
+          {isAdmin && (
             <button
               type="button"
               onClick={onOpenManageQuestions}
@@ -537,6 +690,16 @@ export const GamePlayPanel: React.FC<GamePlayPanelProps> = ({
                     <Trophy size={15} />
                     <span>Bảng xếp hạng</span>
                   </button>
+                  {isAdmin && (
+                    <button
+                      type="button"
+                      onClick={onOpenManageQuestions}
+                      className="h-12 px-5 rounded-xl bg-white/10 hover:bg-white/20 text-white font-semibold text-xs inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <Upload size={15} />
+                      <span>Quản lý câu hỏi</span>
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -579,7 +742,7 @@ export const GamePlayPanel: React.FC<GamePlayPanelProps> = ({
               <ul className="space-y-2.5 text-xs text-slate-600 leading-relaxed">
                 <li className="flex items-start gap-2.5">
                   <span className="font-mono font-bold text-slate-900 shrink-0">01.</span>
-                  <span>Trắc nghiệm, Đúng / Sai và Trả lời ngắn đều tính đồng đều +1 điểm mỗi câu đúng.</span>
+                  <span>Mọi dạng câu hỏi (Trắc nghiệm, Đúng/Sai, Trả lời ngắn, Nối câu, Điền từ, Thẻ ghi nhớ, Bài nghe) đều cộng +1 điểm khi đúng.</span>
                 </li>
                 <li className="flex items-start gap-2.5">
                   <span className="font-mono font-bold text-slate-900 shrink-0">02.</span>
@@ -825,190 +988,544 @@ export const GamePlayPanel: React.FC<GamePlayPanelProps> = ({
             </span>
           </div>
 
-          <div className="text-base sm:text-xl font-semibold text-slate-900 leading-relaxed">
-            <MathView math={currentQuestion.prompt} />
-          </div>
+          {/* Dạng đặc biệt: Thẻ ghi nhớ (Flashcard) cho Tiếng Anh & Tiếng Trung */}
+          {currentQuestion.type === 'flashcard' ? (
+            <div className="space-y-5">
+              <div
+                className={`rounded-3xl border-2 p-7 sm:p-10 text-center transition-colors min-h-[240px] flex flex-col items-center justify-center gap-4 ${
+                  isFlashcardFlipped
+                    ? 'bg-emerald-50/50 border-emerald-400'
+                    : 'bg-slate-50/70 border-slate-200'
+                }`}
+              >
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                  {isFlashcardFlipped ? 'Mặt sau · Nghĩa tiếng Việt' : 'Mặt trước · Từ vựng / Cụm từ'}
+                </span>
 
-          {currentQuestion.audioUrl && (
-            <GameAudioPlayer
-              key={currentQuestion.id}
-              audioUrl={currentQuestion.audioUrl}
-              audioName={currentQuestion.audioName}
-            />
-          )}
+                <div
+                  className={`font-extrabold text-slate-900 leading-snug ${
+                    isFlashcardFlipped ? 'text-xl sm:text-2xl' : 'text-3xl sm:text-5xl'
+                  }`}
+                >
+                  {isFlashcardFlipped ? currentQuestion.correctAnswer : currentQuestion.prompt}
+                </div>
 
-          {currentQuestion.imageUrl && (
-            <ExamImage
-              src={currentQuestion.imageUrl}
-              alt="Hình minh họa câu hỏi"
-              className="max-h-72 rounded-2xl border border-slate-200 bg-white object-contain"
-            />
-          )}
+                {!isFlashcardFlipped && currentQuestion.phonetic && (
+                  <div className="text-base sm:text-lg font-mono text-slate-600">
+                    {currentQuestion.phonetic}
+                  </div>
+                )}
 
-          {/* Dạng 1: Trắc nghiệm A/B/C/D */}
-          {currentQuestion.type === 'mcq' && Array.isArray(currentQuestion.options) && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-              {currentQuestion.options.map((opt) => {
-                const isPicked =
-                  lastFeedback?.submittedAnswer.toUpperCase() === opt.key.toUpperCase();
-
-                let cardCls =
-                  'bg-slate-50/50 border-slate-200 text-slate-800 hover:border-blue-500 hover:bg-blue-50/40';
-                let keyCls = 'bg-white border border-slate-200 text-slate-700';
-
-                if (lastFeedback) {
-                  if (isPicked && lastFeedback.isCorrect) {
-                    cardCls = 'bg-emerald-50 border-emerald-500 text-emerald-950 font-semibold';
-                    keyCls = 'bg-emerald-600 text-white border border-emerald-600';
-                  } else if (isPicked && !lastFeedback.isCorrect) {
-                    cardCls = 'bg-rose-50 border-rose-400 text-rose-950 font-semibold';
-                    keyCls = 'bg-rose-600 text-white border border-rose-600';
-                  } else {
-                    cardCls = 'bg-slate-50 border-slate-200 text-slate-400';
-                    keyCls = 'bg-slate-100 border border-slate-200 text-slate-400';
-                  }
-                }
-
-                return (
-                  <button
-                    key={opt.key}
-                    type="button"
-                    disabled={Boolean(lastFeedback)}
-                    onClick={() => handleSubmitMcq(opt.key)}
-                    className={`min-h-[64px] p-4 rounded-2xl border text-left flex items-start gap-3.5 transition-all duration-150 hover:-translate-y-0.5 disabled:hover:translate-y-0 cursor-pointer disabled:cursor-default focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${cardCls}`}
-                  >
-                    <span
-                      className={`w-8 h-8 rounded-xl font-mono font-bold text-xs flex items-center justify-center shrink-0 transition-colors ${keyCls}`}
-                    >
-                      {opt.key}
-                    </span>
-                    <div className="text-sm sm:text-[15px] flex-1 min-w-0 leading-relaxed space-y-1.5 pt-0.5">
-                      {opt.text && <MathView math={opt.text} />}
-                      {opt.imageUrl && (
-                        <ExamImage
-                          src={opt.imageUrl}
-                          alt={`Đáp án ${opt.key}`}
-                          className="max-h-28 rounded-xl border border-slate-200 bg-white object-contain"
-                        />
-                      )}
+                {isFlashcardFlipped && (
+                  <div className="space-y-2 max-w-xl">
+                    <div className="text-sm text-slate-600 font-semibold">
+                      {currentQuestion.prompt}
+                      {currentQuestion.phonetic ? ` · ${currentQuestion.phonetic}` : ''}
                     </div>
-                  </button>
-                );
-              })}
-            </div>
-          )}
+                    {currentQuestion.explanation && (
+                      <p className="text-sm text-slate-700 leading-relaxed pt-2 border-t border-emerald-200/80">
+                        {currentQuestion.explanation}
+                      </p>
+                    )}
+                  </div>
+                )}
 
-          {/* Dạng 2: Đúng / Sai 4 ý a, b, c, d */}
-          {currentQuestion.type === 'true_false' && Array.isArray(currentQuestion.tfItems) && (
-            <div className="space-y-4">
-              <div className="divide-y divide-slate-200 rounded-2xl border border-slate-200 overflow-hidden">
-                {currentQuestion.tfItems.map((item) => {
-                  const chosen = tfChoices[item.subKey];
-                  const rowEvaluated = lastFeedback !== null;
-                  return (
-                    <div
-                      key={item.subKey}
-                      className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white"
-                    >
-                      <div className="flex items-start gap-3 min-w-0 flex-1">
-                        <span className="w-7 h-7 rounded-lg bg-slate-100 text-slate-800 font-mono font-bold text-xs flex items-center justify-center shrink-0 mt-0.5">
-                          {item.subKey}
-                        </span>
-                        <div className="text-sm sm:text-[15px] text-slate-900 leading-relaxed space-y-1.5 min-w-0">
-                          {item.text && <MathView math={item.text} />}
-                          {item.imageUrl && (
-                            <ExamImage
-                              src={item.imageUrl}
-                              alt={`Ý ${item.subKey}`}
-                              className="max-h-28 rounded-xl border border-slate-200 bg-white object-contain"
-                            />
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-2 shrink-0 pl-10 sm:pl-0">
-                        <button
-                          type="button"
-                          disabled={rowEvaluated}
-                          onClick={() =>
-                            setTfChoices((prev) => ({ ...prev, [item.subKey]: true }))
-                          }
-                          className={`h-9 px-4 rounded-xl border text-xs font-bold transition-colors cursor-pointer disabled:cursor-default ${
-                            chosen === true
-                              ? 'bg-blue-600 border-blue-600 text-white'
-                              : 'bg-white border-slate-300 text-slate-700 hover:border-blue-500'
-                          }`}
-                        >
-                          Đúng
-                        </button>
-                        <button
-                          type="button"
-                          disabled={rowEvaluated}
-                          onClick={() =>
-                            setTfChoices((prev) => ({ ...prev, [item.subKey]: false }))
-                          }
-                          className={`h-9 px-4 rounded-xl border text-xs font-bold transition-colors cursor-pointer disabled:cursor-default ${
-                            chosen === false
-                              ? 'bg-slate-900 border-slate-900 text-white'
-                              : 'bg-white border-slate-300 text-slate-700 hover:border-slate-500'
-                          }`}
-                        >
-                          Sai
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
+                {currentQuestion.audioUrl && (
+                  <div className="w-full max-w-md pt-2">
+                    <GameAudioPlayer
+                      key={currentQuestion.id}
+                      audioUrl={currentQuestion.audioUrl}
+                      audioName={currentQuestion.audioName}
+                      compact
+                    />
+                  </div>
+                )}
               </div>
 
               {!lastFeedback && (
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <span className="text-xs text-slate-500">
-                    Cần chọn đủ cả 4 ý a, b, c, d và đúng hết cả 4 ý để nhận +1 điểm.
-                  </span>
+                !isFlashcardFlipped ? (
+                  <div className="flex justify-center">
+                    <button
+                      type="button"
+                      onClick={() => setIsFlashcardFlipped(true)}
+                      className="h-12 px-8 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-sm inline-flex items-center gap-2 cursor-pointer transition-colors"
+                    >
+                      <RotateCcw size={15} />
+                      <span>Lật thẻ xem nghĩa</span>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap items-center justify-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => handleFlashcardResult(false)}
+                      className="h-12 px-6 rounded-2xl border border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-800 font-bold text-sm inline-flex items-center gap-2 cursor-pointer transition-colors"
+                    >
+                      <XCircle size={16} />
+                      <span>Chưa nhớ (ôn lại)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleFlashcardResult(true)}
+                      className="h-12 px-7 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm inline-flex items-center gap-2 cursor-pointer transition-colors"
+                    >
+                      <CheckCircle2 size={16} />
+                      <span>Đã nhớ (+1 điểm)</span>
+                    </button>
+                  </div>
+                )
+              )}
+            </div>
+          ) : (
+            <>
+              {/* Bài nghe đặt file nghe nổi bật phía trên nội dung câu hỏi */}
+              {currentQuestion.type === 'listening' && currentQuestion.audioUrl && (
+                <GameAudioPlayer
+                  key={currentQuestion.id}
+                  audioUrl={currentQuestion.audioUrl}
+                  audioName={currentQuestion.audioName}
+                />
+              )}
+
+              <div className="text-base sm:text-xl font-semibold text-slate-900 leading-relaxed">
+                {currentQuestion.type === 'fill_blank' ? (() => {
+                  const { parts, blankCount } = splitFillBlankPrompt(currentQuestion.prompt);
+                  const expectedCount = Math.min(
+                    blankCount,
+                    Array.isArray(currentQuestion.blankAnswers)
+                      ? currentQuestion.blankAnswers.length
+                      : blankCount
+                  );
+                  return (
+                    <div className="leading-[2.3]">
+                      {parts.map((part, idx) => (
+                        <React.Fragment key={idx}>
+                          {part && <span>{part}</span>}
+                          {idx < expectedCount && (
+                            <span className="inline-flex items-center align-middle mx-1.5">
+                              <input
+                                type="text"
+                                disabled={Boolean(lastFeedback)}
+                                value={blankInputs[idx] || ''}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setBlankInputs((prev) => {
+                                    const next = [...prev];
+                                    next[idx] = val;
+                                    return next;
+                                  });
+                                }}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' && idx === expectedCount - 1) {
+                                    e.preventDefault();
+                                    handleSubmitFillBlank();
+                                  }
+                                }}
+                                placeholder={`(${idx + 1})`}
+                                aria-label={`Ô trống ${idx + 1}`}
+                                className="w-32 sm:w-40 h-9 px-3 rounded-xl border-2 border-blue-200 bg-blue-50/40 text-sm font-bold text-slate-900 text-center focus:outline-none focus:border-blue-600 focus:bg-white disabled:bg-slate-100 disabled:border-slate-200"
+                              />
+                            </span>
+                          )}
+                        </React.Fragment>
+                      ))}
+                    </div>
+                  );
+                })() : (
+                  <MathView math={currentQuestion.prompt} />
+                )}
+              </div>
+
+              {currentQuestion.type !== 'listening' && currentQuestion.audioUrl && (
+                <GameAudioPlayer
+                  key={currentQuestion.id}
+                  audioUrl={currentQuestion.audioUrl}
+                  audioName={currentQuestion.audioName}
+                />
+              )}
+
+              {currentQuestion.imageUrl && (
+                <ExamImage
+                  src={currentQuestion.imageUrl}
+                  alt="Hình minh họa câu hỏi"
+                  className="max-h-72 rounded-2xl border border-slate-200 bg-white object-contain"
+                />
+              )}
+
+              {/* Dạng 1: Trắc nghiệm A/B/C/D (và Bài nghe dạng trắc nghiệm) */}
+              {(currentQuestion.type === 'mcq' ||
+                (currentQuestion.type === 'listening' &&
+                  Array.isArray(currentQuestion.options) &&
+                  currentQuestion.options.length >= 4)) &&
+                Array.isArray(currentQuestion.options) && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                    {currentQuestion.options.map((opt) => {
+                      const isPicked =
+                        lastFeedback?.submittedAnswer.toUpperCase() === opt.key.toUpperCase();
+
+                      let cardCls =
+                        'bg-slate-50/50 border-slate-200 text-slate-800 hover:border-blue-500 hover:bg-blue-50/40';
+                      let keyCls = 'bg-white border border-slate-200 text-slate-700';
+
+                      if (lastFeedback) {
+                        if (isPicked && lastFeedback.isCorrect) {
+                          cardCls = 'bg-emerald-50 border-emerald-500 text-emerald-950 font-semibold';
+                          keyCls = 'bg-emerald-600 text-white border border-emerald-600';
+                        } else if (isPicked && !lastFeedback.isCorrect) {
+                          cardCls = 'bg-rose-50 border-rose-400 text-rose-950 font-semibold';
+                          keyCls = 'bg-rose-600 text-white border border-rose-600';
+                        } else {
+                          cardCls = 'bg-slate-50 border-slate-200 text-slate-400';
+                          keyCls = 'bg-slate-100 border border-slate-200 text-slate-400';
+                        }
+                      }
+
+                      return (
+                        <button
+                          key={opt.key}
+                          type="button"
+                          disabled={Boolean(lastFeedback)}
+                          onClick={() => handleSubmitMcq(opt.key)}
+                          className={`min-h-[64px] p-4 rounded-2xl border text-left flex items-start gap-3.5 transition-all duration-150 hover:-translate-y-0.5 disabled:hover:translate-y-0 cursor-pointer disabled:cursor-default focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${cardCls}`}
+                        >
+                          <span
+                            className={`w-8 h-8 rounded-xl font-mono font-bold text-xs flex items-center justify-center shrink-0 transition-colors ${keyCls}`}
+                          >
+                            {opt.key}
+                          </span>
+                          <div className="text-sm sm:text-[15px] flex-1 min-w-0 leading-relaxed space-y-1.5 pt-0.5">
+                            {opt.text && <MathView math={opt.text} />}
+                            {opt.imageUrl && (
+                              <ExamImage
+                                src={opt.imageUrl}
+                                alt={`Đáp án ${opt.key}`}
+                                className="max-h-28 rounded-xl border border-slate-200 bg-white object-contain"
+                              />
+                            )}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+              {/* Dạng 2: Đúng / Sai 4 ý a, b, c, d */}
+              {currentQuestion.type === 'true_false' && Array.isArray(currentQuestion.tfItems) && (
+                <div className="space-y-4">
+                  <div className="divide-y divide-slate-200 rounded-2xl border border-slate-200 overflow-hidden">
+                    {currentQuestion.tfItems.map((item) => {
+                      const chosen = tfChoices[item.subKey];
+                      const rowEvaluated = lastFeedback !== null;
+                      return (
+                        <div
+                          key={item.subKey}
+                          className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white"
+                        >
+                          <div className="flex items-start gap-3 min-w-0 flex-1">
+                            <span className="w-7 h-7 rounded-lg bg-slate-100 text-slate-800 font-mono font-bold text-xs flex items-center justify-center shrink-0 mt-0.5">
+                              {item.subKey}
+                            </span>
+                            <div className="text-sm sm:text-[15px] text-slate-900 leading-relaxed space-y-1.5 min-w-0">
+                              {item.text && <MathView math={item.text} />}
+                              {item.imageUrl && (
+                                <ExamImage
+                                  src={item.imageUrl}
+                                  alt={`Ý ${item.subKey}`}
+                                  className="max-h-28 rounded-xl border border-slate-200 bg-white object-contain"
+                                />
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-2 shrink-0 pl-10 sm:pl-0">
+                            <button
+                              type="button"
+                              disabled={rowEvaluated}
+                              onClick={() =>
+                                setTfChoices((prev) => ({ ...prev, [item.subKey]: true }))
+                              }
+                              className={`h-9 px-4 rounded-xl border text-xs font-bold transition-colors cursor-pointer disabled:cursor-default ${
+                                chosen === true
+                                  ? 'bg-blue-600 border-blue-600 text-white'
+                                  : 'bg-white border-slate-300 text-slate-700 hover:border-blue-500'
+                              }`}
+                            >
+                              Đúng
+                            </button>
+                            <button
+                              type="button"
+                              disabled={rowEvaluated}
+                              onClick={() =>
+                                setTfChoices((prev) => ({ ...prev, [item.subKey]: false }))
+                              }
+                              className={`h-9 px-4 rounded-xl border text-xs font-bold transition-colors cursor-pointer disabled:cursor-default ${
+                                chosen === false
+                                  ? 'bg-slate-900 border-slate-900 text-white'
+                                  : 'bg-white border-slate-300 text-slate-700 hover:border-slate-500'
+                              }`}
+                            >
+                              Sai
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {!lastFeedback && (
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <span className="text-xs text-slate-500">
+                        Cần chọn đủ cả 4 ý a, b, c, d và đúng hết cả 4 ý để nhận +1 điểm.
+                      </span>
+                      <button
+                        type="button"
+                        disabled={!isAllTfPicked}
+                        onClick={handleSubmitTrueFalse}
+                        className="h-11 px-6 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-bold text-xs inline-flex items-center gap-2 cursor-pointer shrink-0 transition-colors"
+                      >
+                        <Send size={14} />
+                        <span>Chốt đáp án</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Dạng 4: Nối câu (ghép cặp cột A ↔ cột B) */}
+              {currentQuestion.type === 'matching' &&
+                Array.isArray(currentQuestion.matchingPairs) && (() => {
+                  const pairs = currentQuestion.matchingPairs;
+                  const PAIR_BADGE_STYLES = [
+                    'bg-blue-600 text-white border-blue-600',
+                    'bg-emerald-600 text-white border-emerald-600',
+                    'bg-amber-500 text-slate-950 border-amber-500',
+                    'bg-sky-600 text-white border-sky-600',
+                    'bg-rose-600 text-white border-rose-600',
+                    'bg-teal-600 text-white border-teal-600',
+                    'bg-orange-500 text-white border-orange-500',
+                    'bg-slate-800 text-white border-slate-800',
+                  ];
+                  const PAIR_CARD_STYLES = [
+                    'bg-blue-50/70 border-blue-400',
+                    'bg-emerald-50/70 border-emerald-400',
+                    'bg-amber-50/70 border-amber-400',
+                    'bg-sky-50/70 border-sky-400',
+                    'bg-rose-50/70 border-rose-400',
+                    'bg-teal-50/70 border-teal-400',
+                    'bg-orange-50/70 border-orange-400',
+                    'bg-slate-100 border-slate-500',
+                  ];
+                  const allMatched = pairs.every((p) => Boolean(matchingLinks[p.id]));
+
+                  return (
+                    <div className="space-y-4">
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        {/* Cột A */}
+                        <div className="space-y-2.5">
+                          <div className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                            Cột A
+                          </div>
+                          {pairs.map((pair, idx) => {
+                            const linkedRightId = matchingLinks[pair.id];
+                            const linkedRight = linkedRightId
+                              ? shuffledMatchingRight.find((r) => r.id === linkedRightId)
+                              : null;
+                            const isSelected = selectedLeftId === pair.id;
+                            const cardTone = linkedRight
+                              ? PAIR_CARD_STYLES[idx % PAIR_CARD_STYLES.length]
+                              : isSelected
+                                ? 'bg-blue-50 border-blue-600 ring-2 ring-blue-100'
+                                : 'bg-white border-slate-200 hover:border-blue-400';
+                            const badgeTone = linkedRight
+                              ? PAIR_BADGE_STYLES[idx % PAIR_BADGE_STYLES.length]
+                              : isSelected
+                                ? 'bg-blue-600 text-white border-blue-600'
+                                : 'bg-slate-100 text-slate-700 border-slate-200';
+                            return (
+                              <button
+                                key={pair.id}
+                                type="button"
+                                disabled={Boolean(lastFeedback)}
+                                onClick={() => handleClickMatchingLeft(pair.id)}
+                                className={`w-full p-3.5 rounded-2xl border text-left flex items-center gap-3 transition-all cursor-pointer disabled:cursor-default ${cardTone}`}
+                              >
+                                <span
+                                  className={`w-7 h-7 rounded-lg border font-mono font-bold text-xs flex items-center justify-center shrink-0 ${badgeTone}`}
+                                >
+                                  {idx + 1}
+                                </span>
+                                <span className="text-sm font-medium text-slate-900 flex-1 min-w-0 leading-snug">
+                                  <MathView math={pair.left} />
+                                </span>
+                                {linkedRight && (
+                                  <span
+                                    className={`px-2 py-0.5 rounded-md font-mono font-bold text-[11px] shrink-0 ${
+                                      PAIR_BADGE_STYLES[idx % PAIR_BADGE_STYLES.length]
+                                    }`}
+                                  >
+                                    {linkedRight.letter}
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        {/* Cột B (đã xáo trộn) */}
+                        <div className="space-y-2.5">
+                          <div className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                            Cột B
+                          </div>
+                          {shuffledMatchingRight.map((rightItem) => {
+                            const matchedLeftIdx = pairs.findIndex(
+                              (p) => matchingLinks[p.id] === rightItem.id
+                            );
+                            const isMatched = matchedLeftIdx >= 0;
+                            const isSelected = selectedRightId === rightItem.id;
+                            const cardTone = isMatched
+                              ? PAIR_CARD_STYLES[matchedLeftIdx % PAIR_CARD_STYLES.length]
+                              : isSelected
+                                ? 'bg-blue-50 border-blue-600 ring-2 ring-blue-100'
+                                : 'bg-white border-slate-200 hover:border-blue-400';
+                            const badgeTone = isMatched
+                              ? PAIR_BADGE_STYLES[matchedLeftIdx % PAIR_BADGE_STYLES.length]
+                              : isSelected
+                                ? 'bg-blue-600 text-white border-blue-600'
+                                : 'bg-slate-100 text-slate-700 border-slate-200';
+                            return (
+                              <button
+                                key={rightItem.id}
+                                type="button"
+                                disabled={Boolean(lastFeedback)}
+                                onClick={() => handleClickMatchingRight(rightItem.id)}
+                                className={`w-full p-3.5 rounded-2xl border text-left flex items-center gap-3 transition-all cursor-pointer disabled:cursor-default ${cardTone}`}
+                              >
+                                <span
+                                  className={`w-7 h-7 rounded-lg border font-mono font-bold text-xs flex items-center justify-center shrink-0 ${badgeTone}`}
+                                >
+                                  {rightItem.letter}
+                                </span>
+                                <span className="text-sm font-medium text-slate-900 flex-1 min-w-0 leading-snug">
+                                  <MathView math={rightItem.text} />
+                                </span>
+                                {isMatched && (
+                                  <span
+                                    className={`px-2 py-0.5 rounded-md font-mono font-bold text-[11px] shrink-0 ${
+                                      PAIR_BADGE_STYLES[matchedLeftIdx % PAIR_BADGE_STYLES.length]
+                                    }`}
+                                  >
+                                    {matchedLeftIdx + 1}
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {!lastFeedback && (
+                        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                          <div className="flex items-center gap-3 text-xs text-slate-500">
+                            <span>Bấm 1 mục ở cột A rồi bấm mục tương ứng ở cột B để ghép cặp.</span>
+                            {Object.keys(matchingLinks).length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setMatchingLinks({});
+                                  setSelectedLeftId(null);
+                                  setSelectedRightId(null);
+                                }}
+                                className="text-slate-700 hover:underline font-semibold cursor-pointer whitespace-nowrap"
+                              >
+                                Bỏ ghép hết
+                              </button>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            disabled={!allMatched}
+                            onClick={handleSubmitMatching}
+                            className="h-11 px-6 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-bold text-xs inline-flex items-center gap-2 cursor-pointer shrink-0 transition-colors"
+                          >
+                            <Send size={14} />
+                            <span>Chốt đáp án</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+
+              {/* Dạng 5: Nút chốt cho Điền từ vào chỗ trống */}
+              {currentQuestion.type === 'fill_blank' && !lastFeedback && (() => {
+                const { blankCount } = splitFillBlankPrompt(currentQuestion.prompt);
+                const expectedCount = Math.min(
+                  blankCount,
+                  Array.isArray(currentQuestion.blankAnswers)
+                    ? currentQuestion.blankAnswers.length
+                    : blankCount
+                );
+                const allFilled =
+                  expectedCount > 0 &&
+                  Array.from({ length: expectedCount }, (_, idx) =>
+                    String(blankInputs[idx] || '').trim()
+                  ).every(Boolean);
+                return (
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                    <span className="text-xs text-slate-500">
+                      Điền đầy đủ cả {expectedCount} ô trống để nhận +1 điểm.
+                    </span>
+                    <button
+                      type="button"
+                      disabled={!allFilled}
+                      onClick={handleSubmitFillBlank}
+                      className="h-11 px-6 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-bold text-xs inline-flex items-center gap-2 cursor-pointer shrink-0 transition-colors"
+                    >
+                      <Send size={14} />
+                      <span>Chốt đáp án</span>
+                    </button>
+                  </div>
+                );
+              })()}
+
+              {/* Dạng 3: Trả lời ngắn (và Bài nghe dạng điền đáp án) */}
+              {(currentQuestion.type === 'short_answer' ||
+                (currentQuestion.type === 'listening' &&
+                  (!Array.isArray(currentQuestion.options) ||
+                    currentQuestion.options.length < 4))) && (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    handleSubmitShort();
+                  }}
+                  className="flex flex-col sm:flex-row gap-3"
+                >
+                  <input
+                    type="text"
+                    disabled={Boolean(lastFeedback)}
+                    value={lastFeedback ? lastFeedback.submittedAnswer : shortInput}
+                    onChange={(e) => setShortInput(e.target.value)}
+                    placeholder={
+                      currentQuestion.type === 'listening'
+                        ? 'Nhập đáp án bạn nghe được...'
+                        : 'Nhập đáp án ngắn (VD: 12, -3.5, 3/4)...'
+                    }
+                    className="flex-1 h-12 px-4 rounded-2xl border border-slate-300 bg-white font-mono font-bold text-sm text-slate-900 focus:outline-none focus:border-blue-600 disabled:bg-slate-50"
+                  />
                   <button
-                    type="button"
-                    disabled={!isAllTfPicked}
-                    onClick={handleSubmitTrueFalse}
-                    className="h-11 px-6 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-bold text-xs inline-flex items-center gap-2 cursor-pointer shrink-0 transition-colors"
+                    type="submit"
+                    disabled={Boolean(lastFeedback) || !shortInput.trim()}
+                    className="h-12 px-6 rounded-2xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-bold text-xs inline-flex items-center justify-center gap-2 cursor-pointer shrink-0 transition-colors"
                   >
                     <Send size={14} />
                     <span>Chốt đáp án</span>
                   </button>
-                </div>
+                </form>
               )}
-            </div>
+            </>
           )}
 
-          {/* Dạng 3: Trả lời ngắn */}
-          {currentQuestion.type === 'short_answer' && (
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                handleSubmitShort();
-              }}
-              className="flex flex-col sm:flex-row gap-3"
-            >
-              <input
-                type="text"
-                disabled={Boolean(lastFeedback)}
-                value={lastFeedback ? lastFeedback.submittedAnswer : shortInput}
-                onChange={(e) => setShortInput(e.target.value)}
-                placeholder="Nhập đáp án ngắn (VD: 12, -3.5, 3/4)..."
-                className="flex-1 h-12 px-4 rounded-2xl border border-slate-300 bg-white font-mono font-bold text-sm text-slate-900 focus:outline-none focus:border-blue-600 disabled:bg-slate-50"
-              />
-              <button
-                type="submit"
-                disabled={Boolean(lastFeedback) || !shortInput.trim()}
-                className="h-12 px-6 rounded-2xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-bold text-xs inline-flex items-center justify-center gap-2 cursor-pointer shrink-0 transition-colors"
-              >
-                <Send size={14} />
-                <span>Chốt đáp án</span>
-              </button>
-            </form>
-          )}
-
-          {/* Phản hồi ngay sau khi trả lời (không công bố đáp án hay lời giải) */}
+          {/* Phản hồi ngay sau khi trả lời (không công bố đáp án hay lời giải cho quiz) */}
           {lastFeedback && (
             <div
               className={`p-5 rounded-2xl border ${
@@ -1023,19 +1540,31 @@ export const GamePlayPanel: React.FC<GamePlayPanelProps> = ({
                     {lastFeedback.isCorrect ? (
                       <>
                         <CheckCircle2 size={18} className="text-emerald-600 shrink-0" />
-                        <span>Chính xác! +1 điểm</span>
+                        <span>
+                          {currentQuestion.type === 'flashcard'
+                            ? 'Đã ghi nhớ! +1 điểm'
+                            : 'Chính xác! +1 điểm'}
+                        </span>
                       </>
                     ) : (
                       <>
                         <XCircle size={18} className="text-rose-600 shrink-0" />
-                        <span>Chưa đúng · +0 điểm</span>
+                        <span>
+                          {currentQuestion.type === 'flashcard'
+                            ? 'Sẽ nhắc ôn lại sau · +0 điểm'
+                            : 'Chưa đúng · +0 điểm'}
+                        </span>
                       </>
                     )}
                   </div>
                   <div className="text-xs text-slate-700 pl-6">
                     {lastFeedback.isCorrect
-                      ? 'Câu này đã được ghi nhận hoàn thành và sẽ không hiện lại với bạn.'
-                      : 'Hệ thống không công bố đáp án. Câu này sẽ xuất hiện ngẫu nhiên lại để bạn thử lại sau.'}
+                      ? currentQuestion.type === 'flashcard'
+                        ? 'Thẻ này đã được ghi nhận hoàn thành và sẽ không hiện lại với bạn.'
+                        : 'Câu này đã được ghi nhận hoàn thành và sẽ không hiện lại với bạn.'
+                      : currentQuestion.type === 'flashcard'
+                        ? 'Thẻ này sẽ xuất hiện ngẫu nhiên lại để bạn ôn tập cho đến khi nhớ.'
+                        : 'Hệ thống không công bố đáp án. Câu này sẽ xuất hiện ngẫu nhiên lại để bạn thử lại sau.'}
                   </div>
                 </div>
 
@@ -1044,7 +1573,7 @@ export const GamePlayPanel: React.FC<GamePlayPanelProps> = ({
                   onClick={() => drawAndShowNextQuestion()}
                   className="h-10 px-5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors"
                 >
-                  <span>Câu tiếp theo</span>
+                  <span>{currentQuestion.type === 'flashcard' ? 'Thẻ / Câu tiếp theo' : 'Câu tiếp theo'}</span>
                   <ArrowRight size={14} />
                 </button>
               </div>

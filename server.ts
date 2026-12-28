@@ -7377,8 +7377,28 @@ app.get('/api/db/game/state', async (_req, res) => {
   });
 });
 
+const verifyGameAdminRequester = (requesterId: unknown): { ok: true; user: any } | { ok: false; status: number; error: string } => {
+  const uid = String(requesterId || '').trim();
+  if (!uid) {
+    return { ok: false, status: 401, error: 'Thiếu thông tin người thực hiện!' };
+  }
+  const requester = (serverDb.users || []).find((u: any) => u && u.id === uid);
+  if (!requester || requester.role !== 'admin' || requester.status === 'rejected') {
+    return {
+      ok: false,
+      status: 403,
+      error: 'Chỉ quản trị viên (Admin) mới có quyền đăng, sửa hoặc xóa câu hỏi trò chơi luyện tập!',
+    };
+  }
+  return { ok: true, user: requester };
+};
+
 app.post('/api/db/game/questions/save', (req, res) => {
-  const { items } = req.body || {};
+  const { items, requesterId } = req.body || {};
+  const auth = verifyGameAdminRequester(requesterId);
+  if (!auth.ok) {
+    return res.status(auth.status).json({ success: false, error: auth.error });
+  }
   if (!Array.isArray(items)) {
     return res.status(400).json({ success: false, error: 'Danh sách câu hỏi trò chơi không hợp lệ!' });
   }
@@ -7389,32 +7409,66 @@ app.post('/api/db/game/questions/save', (req, res) => {
   let savedCount = 0;
   const replacedAudioUrls: string[] = [];
   const nowIso = new Date().toISOString();
+  const allowedTypes = [
+    'mcq',
+    'true_false',
+    'short_answer',
+    'flashcard',
+    'listening',
+    'matching',
+    'fill_blank',
+  ];
+  const allowedGameSubjects = [
+    'Toán Học',
+    'Vật Lý',
+    'Hóa Học',
+    'Ngữ Văn',
+    'Tiếng Anh',
+    'Tiếng Trung',
+    'Lịch Sử',
+    'Địa Lý',
+    'Sinh Học',
+    'Pháp Luật',
+  ];
+  const sanitizeGameAudioUrl = (rawUrl: unknown): string => {
+    if (typeof rawUrl !== 'string') return '';
+    const trimmed = rawUrl.trim().slice(0, 2000);
+    if (!trimmed) return '';
+    if (trimmed.startsWith('/api/files/')) return trimmed;
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return trimmed;
+    } catch {
+      return '';
+    }
+    return '';
+  };
+
   items.slice(0, 200).forEach((raw: any) => {
     if (!raw || typeof raw !== 'object') return;
     const id = String(raw.id || '').trim().slice(0, 128);
     const prompt = String(raw.prompt || '').trim().slice(0, 4000);
-    const correctAnswer = String(raw.correctAnswer || '').trim().slice(0, 120);
+    const correctAnswer = String(raw.correctAnswer || '').trim().slice(0, 1000);
     if (!id || !prompt || !correctAnswer) return;
     const prev = map.get(id);
-    const type =
-      raw.type === 'short_answer'
-        ? 'short_answer'
-        : raw.type === 'true_false'
-          ? 'true_false'
-          : 'mcq';
+    const type = allowedTypes.includes(raw.type) ? String(raw.type) : 'mcq';
     const diff = ['nb', 'th', 'vd', 'vdc'].includes(raw.difficulty) ? raw.difficulty : 'th';
-    const sanitizedOptions =
-      type === 'mcq' && Array.isArray(raw.options)
-        ? raw.options.slice(0, 4).map((o: any, idx: number) => ({
-            key: (['A', 'B', 'C', 'D'].includes(String(o?.key || '').toUpperCase())
-              ? String(o.key).toUpperCase()
-              : ['A', 'B', 'C', 'D'][idx]) as 'A' | 'B' | 'C' | 'D',
-            text: String(o?.text || '').trim().slice(0, 1200),
-            ...(typeof o?.imageUrl === 'string' && o.imageUrl.trim()
-              ? { imageUrl: o.imageUrl.trim().slice(0, 2000) }
-              : {}),
-          }))
-        : undefined;
+    const hasMcqOptions =
+      (type === 'mcq' || type === 'listening') &&
+      Array.isArray(raw.options) &&
+      raw.options.length >= 4;
+    const sanitizedOptions = hasMcqOptions
+      ? raw.options.slice(0, 4).map((o: any, idx: number) => ({
+          key: (['A', 'B', 'C', 'D'].includes(String(o?.key || '').toUpperCase())
+            ? String(o.key).toUpperCase()
+            : ['A', 'B', 'C', 'D'][idx]) as 'A' | 'B' | 'C' | 'D',
+          text: String(o?.text || '').trim().slice(0, 1200),
+          ...(typeof o?.imageUrl === 'string' && o.imageUrl.trim()
+            ? { imageUrl: o.imageUrl.trim().slice(0, 2000) }
+            : {}),
+        }))
+      : undefined;
+    if (type === 'mcq' && (!sanitizedOptions || sanitizedOptions.length < 4)) return;
     const sanitizedTfItems =
       type === 'true_false' && Array.isArray(raw.tfItems)
         ? raw.tfItems.slice(0, 4).map((item: any, idx: number) => {
@@ -7433,18 +7487,31 @@ app.post('/api/db/game/questions/save', (req, res) => {
           })
         : undefined;
     if (type === 'true_false' && (!sanitizedTfItems || sanitizedTfItems.length < 4)) return;
+    const sanitizedMatchingPairs =
+      type === 'matching' && Array.isArray(raw.matchingPairs)
+        ? raw.matchingPairs
+            .slice(0, 8)
+            .map((p: any, idx: number) => ({
+              id: String(p?.id || `p_${idx + 1}`).trim().slice(0, 64),
+              left: String(p?.left || '').trim().slice(0, 500),
+              right: String(p?.right || '').trim().slice(0, 500),
+            }))
+            .filter((p: any) => p.left && p.right)
+        : undefined;
+    if (type === 'matching' && (!sanitizedMatchingPairs || sanitizedMatchingPairs.length < 2)) {
+      return;
+    }
+    const sanitizedBlankAnswers =
+      type === 'fill_blank' && Array.isArray(raw.blankAnswers)
+        ? raw.blankAnswers
+            .slice(0, 12)
+            .map((a: any) => String(a || '').trim().slice(0, 240))
+            .filter(Boolean)
+        : undefined;
+    if (type === 'fill_blank' && (!sanitizedBlankAnswers || sanitizedBlankAnswers.length < 1)) {
+      return;
+    }
     const rawSubj = String(raw.subject || '').trim();
-    const allowedGameSubjects = [
-      'Toán Học',
-      'Vật Lý',
-      'Hóa Học',
-      'Ngữ Văn',
-      'Tiếng Anh',
-      'Lịch Sử',
-      'Địa Lý',
-      'Sinh Học',
-      'Pháp Luật',
-    ];
     let normalizedSubject = 'Toán Học';
     if (allowedGameSubjects.includes(rawSubj)) {
       normalizedSubject = rawSubj;
@@ -7454,24 +7521,24 @@ app.post('/api/db/game/questions/save', (req, res) => {
       else if (lower.includes('hóa') || lower.includes('hoa')) normalizedSubject = 'Hóa Học';
       else if (lower.includes('văn') || lower.includes('van')) normalizedSubject = 'Ngữ Văn';
       else if (lower.includes('anh') || lower.includes('english')) normalizedSubject = 'Tiếng Anh';
+      else if (
+        lower.includes('tiếng trung') ||
+        lower.includes('tieng trung') ||
+        lower.includes('trung') ||
+        lower.includes('chinese') ||
+        lower.includes('mandarin') ||
+        lower.includes('hán ngữ') ||
+        lower.includes('han ngu') ||
+        lower.includes('hsk') ||
+        lower.includes('中文')
+      ) {
+        normalizedSubject = 'Tiếng Trung';
+      }
       else if (lower.includes('sử') || lower.includes('su') || lower.includes('history')) normalizedSubject = 'Lịch Sử';
       else if (lower.includes('địa') || lower.includes('dia')) normalizedSubject = 'Địa Lý';
       else if (lower.includes('sinh') || lower.includes('bio')) normalizedSubject = 'Sinh Học';
       else if (lower.includes('pháp luật') || lower.includes('phap luat') || lower.includes('gdkt') || lower.includes('gdcd')) normalizedSubject = 'Pháp Luật';
     }
-    const sanitizeGameAudioUrl = (rawUrl: unknown): string => {
-      if (typeof rawUrl !== 'string') return '';
-      const trimmed = rawUrl.trim().slice(0, 2000);
-      if (!trimmed) return '';
-      if (trimmed.startsWith('/api/files/')) return trimmed;
-      try {
-        const parsed = new URL(trimmed);
-        if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return trimmed;
-      } catch {
-        return '';
-      }
-      return '';
-    };
     const nextAudioUrl = sanitizeGameAudioUrl(raw.audioUrl);
     const nextAudioName =
       nextAudioUrl && typeof raw.audioName === 'string'
@@ -7479,6 +7546,14 @@ app.post('/api/db/game/questions/save', (req, res) => {
         : '';
     const replacedOldAudio =
       prev?.audioUrl && prev.audioUrl !== nextAudioUrl ? String(prev.audioUrl) : '';
+    const sanitizedPhonetic =
+      type === 'flashcard' && typeof raw.phonetic === 'string'
+        ? raw.phonetic.trim().slice(0, 200)
+        : '';
+    const finalCorrectAnswer =
+      type === 'mcq' || (type === 'listening' && sanitizedOptions)
+        ? correctAnswer.toUpperCase()
+        : correctAnswer;
     map.set(id, {
       id,
       grade: normalizeServerGameGrade(raw.grade),
@@ -7487,17 +7562,20 @@ app.post('/api/db/game/questions/save', (req, res) => {
       difficulty: diff,
       type,
       prompt,
+      ...(sanitizedPhonetic ? { phonetic: sanitizedPhonetic } : {}),
       ...(sanitizedOptions ? { options: sanitizedOptions } : {}),
       ...(sanitizedTfItems ? { tfItems: sanitizedTfItems } : {}),
-      correctAnswer: type === 'mcq' ? correctAnswer.toUpperCase() : correctAnswer,
+      ...(sanitizedMatchingPairs ? { matchingPairs: sanitizedMatchingPairs } : {}),
+      ...(sanitizedBlankAnswers ? { blankAnswers: sanitizedBlankAnswers } : {}),
+      correctAnswer: finalCorrectAnswer,
       explanation: typeof raw.explanation === 'string' ? raw.explanation.trim().slice(0, 4000) : '',
       ...(typeof raw.imageUrl === 'string' && raw.imageUrl.trim()
         ? { imageUrl: raw.imageUrl.trim().slice(0, 2000) }
         : {}),
       ...(nextAudioUrl ? { audioUrl: nextAudioUrl } : {}),
       ...(nextAudioName ? { audioName: nextAudioName } : {}),
-      createdById: String(raw.createdById || prev?.createdById || 'teacher').trim().slice(0, 128),
-      createdByName: String(raw.createdByName || prev?.createdByName || 'Giáo viên').trim().slice(0, 160),
+      createdById: String(auth.user.id || raw.createdById || prev?.createdById || 'admin').trim().slice(0, 128),
+      createdByName: String(auth.user.name || raw.createdByName || prev?.createdByName || 'Quản trị viên').trim().slice(0, 160),
       createdAt: String(raw.createdAt || prev?.createdAt || nowIso),
       updatedAt: nowIso,
       totalAttempts: Math.max(0, Number(prev?.totalAttempts ?? raw.totalAttempts) || 0),
@@ -7520,7 +7598,11 @@ app.post('/api/db/game/questions/save', (req, res) => {
 });
 
 app.post('/api/db/game/questions/delete', (req, res) => {
-  const { questionId } = req.body || {};
+  const { questionId, requesterId } = req.body || {};
+  const auth = verifyGameAdminRequester(requesterId);
+  if (!auth.ok) {
+    return res.status(auth.status).json({ success: false, error: auth.error });
+  }
   if (!questionId) {
     return res.status(400).json({ success: false, error: 'Thiếu questionId!' });
   }
@@ -7543,15 +7625,9 @@ app.post('/api/db/game/questions/delete', (req, res) => {
 
 app.post('/api/db/game/questions/clear', (req, res) => {
   const { requesterId } = req.body || {};
-  const uid = String(requesterId || '').trim();
-  if (!uid) {
-    return res.status(401).json({ success: false, error: 'Thiếu thông tin người thực hiện!' });
-  }
-  const requester = (serverDb.users || []).find((u: any) => u && u.id === uid);
-  const isAuthorized =
-    requester && (requester.role === 'teacher' || requester.role === 'admin') && requester.status !== 'rejected';
-  if (!isAuthorized) {
-    return res.status(403).json({ success: false, error: 'Chỉ giáo viên hoặc quản trị viên mới được xóa toàn bộ câu hỏi trò chơi!' });
+  const auth = verifyGameAdminRequester(requesterId);
+  if (!auth.ok) {
+    return res.status(auth.status).json({ success: false, error: auth.error });
   }
   const existing = Array.isArray(serverDb.gameQuestions) ? serverDb.gameQuestions : [];
   const deletedIds = existing.map((it: any) => String(it?.id || '')).filter(Boolean);

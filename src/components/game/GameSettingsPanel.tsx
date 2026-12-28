@@ -39,7 +39,7 @@ export const DEFAULT_GAME_TIMER_SETTINGS: GameTimerSettings = {
 interface GameSettingsPanelProps {
   isOpen: boolean;
   onClose: () => void;
-  /** Rỗng = luyện tất cả 9 môn */
+  /** Rỗng = luyện tất cả 10 môn */
   selectedSubjects: GameSubject[];
   onChangeSubjects: (next: GameSubject[]) => void;
   timerSettings: GameTimerSettings;
@@ -85,6 +85,12 @@ const SUBJECT_META: Record<GameSubject, SubjectMeta> = {
     activeCard: 'bg-amber-50 border-amber-600 text-slate-900',
     activeIcon: 'bg-amber-600 text-white',
     idleIcon: 'bg-amber-50 text-amber-700',
+  },
+  'Tiếng Trung': {
+    icon: Languages,
+    activeCard: 'bg-red-50 border-red-600 text-slate-900',
+    activeIcon: 'bg-red-600 text-white',
+    idleIcon: 'bg-red-50 text-red-700',
   },
   'Lịch Sử': {
     icon: Landmark,
@@ -145,7 +151,7 @@ export const GameSettingsPanel: React.FC<GameSettingsPanelProps> = ({
   const activeCount = isAllMode ? GAME_SUBJECTS.length : selectedSubjects.length;
 
   const selectedSummary = useMemo(() => {
-    if (isAllMode) return 'Tất cả 9 môn học';
+    if (isAllMode) return `Tất cả ${GAME_SUBJECTS.length} môn học`;
     return selectedSubjects.map((s) => GAME_SUBJECT_SHORT_LABELS[s] || s).join(', ');
   }, [isAllMode, selectedSubjects]);
 
@@ -183,7 +189,7 @@ export const GameSettingsPanel: React.FC<GameSettingsPanelProps> = ({
     const next = [...selectedSubjects, subject];
     if (next.length >= GAME_SUBJECTS.length) {
       onChangeSubjects([]);
-      flashNotice('Đã chọn tất cả 9 môn.');
+      flashNotice(`Đã chọn tất cả ${GAME_SUBJECTS.length} môn.`);
     } else {
       onChangeSubjects(next);
       flashNotice(`Đã thêm ${GAME_SUBJECT_SHORT_LABELS[subject]}.`);
@@ -252,7 +258,7 @@ export const GameSettingsPanel: React.FC<GameSettingsPanelProps> = ({
               <div className="space-y-0.5">
                 <h3 className="text-sm font-bold text-slate-900">Môn học luyện tập</h3>
                 <p className="text-xs text-slate-500">
-                  Có thể chọn nhiều môn cùng lúc ({activeCount}/9 môn đang bật)
+                  Có thể chọn nhiều môn cùng lúc ({activeCount}/{GAME_SUBJECTS.length} môn đang bật)
                 </p>
               </div>
               <div className="flex items-center gap-1.5 flex-wrap">

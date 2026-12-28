@@ -10,6 +10,7 @@ export type GameSubject =
   | 'Hóa Học'
   | 'Ngữ Văn'
   | 'Tiếng Anh'
+  | 'Tiếng Trung'
   | 'Lịch Sử'
   | 'Địa Lý'
   | 'Sinh Học'
@@ -21,6 +22,7 @@ export const GAME_SUBJECTS: GameSubject[] = [
   'Hóa Học',
   'Ngữ Văn',
   'Tiếng Anh',
+  'Tiếng Trung',
   'Lịch Sử',
   'Địa Lý',
   'Sinh Học',
@@ -33,11 +35,17 @@ export const GAME_SUBJECT_SHORT_LABELS: Record<GameSubject, string> = {
   'Hóa Học': 'Hóa',
   'Ngữ Văn': 'Văn',
   'Tiếng Anh': 'Anh',
+  'Tiếng Trung': 'Trung',
   'Lịch Sử': 'Sử',
   'Địa Lý': 'Địa',
   'Sinh Học': 'Sinh',
   'Pháp Luật': 'Pháp Luật',
 };
+
+export function isLanguageGameSubject(subject?: GameSubject | string): boolean {
+  const s = normalizeGameSubject(subject);
+  return s === 'Tiếng Anh' || s === 'Tiếng Trung';
+}
 
 export function normalizeGameSubject(raw?: unknown): GameSubject {
   const s = String(raw ?? '').trim();
@@ -47,6 +55,19 @@ export function normalizeGameSubject(raw?: unknown): GameSubject {
   if (lower.includes('hóa') || lower.includes('hoa')) return 'Hóa Học';
   if (lower.includes('văn') || lower.includes('van')) return 'Ngữ Văn';
   if (lower.includes('anh') || lower.includes('english')) return 'Tiếng Anh';
+  if (
+    lower.includes('tiếng trung') ||
+    lower.includes('tieng trung') ||
+    lower.includes('trung') ||
+    lower.includes('chinese') ||
+    lower.includes('mandarin') ||
+    lower.includes('hán ngữ') ||
+    lower.includes('han ngu') ||
+    lower.includes('hsk') ||
+    lower.includes('中文')
+  ) {
+    return 'Tiếng Trung';
+  }
   if (lower.includes('sử') || lower.includes('su') || lower.includes('history')) return 'Lịch Sử';
   if (lower.includes('địa') || lower.includes('dia')) return 'Địa Lý';
   if (lower.includes('sinh') || lower.includes('bio')) return 'Sinh Học';
@@ -794,12 +815,23 @@ export interface DatabaseHealthReport {
 // ==========================================
 export type GameMode = 'unified_random';
 
-export type GameQuestionType = 'mcq' | 'true_false' | 'short_answer';
+export type GameQuestionType =
+  | 'mcq'
+  | 'true_false'
+  | 'short_answer'
+  | 'flashcard'
+  | 'listening'
+  | 'matching'
+  | 'fill_blank';
 
 export const GAME_TIME_BY_TYPE: Record<GameQuestionType, number> = {
   mcq: 90,
   true_false: 180,
   short_answer: 180,
+  flashcard: 60,
+  listening: 180,
+  matching: 180,
+  fill_blank: 120,
 };
 
 export interface GameQuestionOption {
@@ -815,6 +847,12 @@ export interface GameTrueFalseItem {
   imageUrl?: string;
 }
 
+export interface GameMatchingPair {
+  id: string;
+  left: string;
+  right: string;
+}
+
 export interface GameQuestion {
   id: string;
   grade: 10 | 11 | 12;
@@ -823,8 +861,14 @@ export interface GameQuestion {
   difficulty: QuestionDifficulty;
   type: GameQuestionType;
   prompt: string;
+  /** Phiên âm IPA / Pinyin tùy chọn dành cho thẻ ghi nhớ Tiếng Anh / Tiếng Trung */
+  phonetic?: string;
   options?: GameQuestionOption[];
   tfItems?: GameTrueFalseItem[];
+  /** Các cặp nối cột A ↔ cột B cho dạng Nối câu */
+  matchingPairs?: GameMatchingPair[];
+  /** Danh sách đáp án đúng theo thứ tự chỗ trống ___ (mỗi ô hỗ trợ nhiều đáp án cách nhau bởi |) */
+  blankAnswers?: string[];
   correctAnswer: string;
   explanation?: string;
   imageUrl?: string;

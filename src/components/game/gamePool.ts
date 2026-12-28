@@ -1,20 +1,21 @@
 import {
-  Exam,
   GAME_TIME_BY_TYPE,
+  GameMatchingPair,
   GameQuestion,
-  GameQuestionOption,
   GameQuestionType,
-  GameSubject,
   GameTrueFalseItem,
-  normalizeGameSubject,
-  Question,
-  QuestionBankItem,
-  QuestionDifficulty,
 } from '../../types/math';
+import { isAnswerEquivalent } from '../../lib/scoringEngine';
+
+export const FILL_BLANK_TOKEN_REGEX = /_{3,}|\[\s*_{2,}\s*\]/g;
 
 export function getGameQuestionTypeLabel(type: GameQuestionType): string {
   if (type === 'true_false') return 'Đúng / Sai';
   if (type === 'short_answer') return 'Trả lời ngắn';
+  if (type === 'flashcard') return 'Thẻ ghi nhớ';
+  if (type === 'listening') return 'Bài nghe';
+  if (type === 'matching') return 'Nối câu';
+  if (type === 'fill_blank') return 'Điền từ';
   return 'Trắc nghiệm';
 }
 
@@ -51,6 +52,102 @@ export function formatTrueFalseReadable(
     .join(' · ');
 }
 
+export function formatMatchingAnswerKey(
+  pairs: Pick<GameMatchingPair, 'left' | 'right'>[]
+): string {
+  return pairs
+    .map((p, idx) => `${idx + 1}: ${p.left.trim()} ↔ ${p.right.trim()}`)
+    .join(' | ')
+    .slice(0, 1000);
+}
+
+export function formatMatchingReadable(
+  pairs?: GameMatchingPair[],
+  fallback?: string
+): string {
+  if (Array.isArray(pairs) && pairs.length > 0) {
+    return pairs
+      .map((p, idx) => `${idx + 1}) ${p.left} ↔ ${p.right}`)
+      .join(' · ');
+  }
+  return String(fallback || '');
+}
+
+/**
+ * Tách nội dung câu hỏi điền từ thành các đoạn văn bản xen kẽ với ô trống `___`.
+ * Trả về mảng `parts` có độ dài = `blankCount + 1`.
+ */
+export function splitFillBlankPrompt(prompt: string): { parts: string[]; blankCount: number } {
+  const safe = String(prompt || '');
+  const parts = safe.split(new RegExp(FILL_BLANK_TOKEN_REGEX.source, 'g'));
+  return {
+    parts,
+    blankCount: Math.max(0, parts.length - 1),
+  };
+}
+
+export function countFillBlanks(prompt: string): number {
+  return splitFillBlankPrompt(prompt).blankCount;
+}
+
+function normalizeBlankText(raw: string): string {
+  return String(raw || '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+}
+
+export function isFillBlankAnswerCorrect(userInput: string, expectedSpec: string): boolean {
+  const cleanedUser = normalizeBlankText(userInput);
+  if (!cleanedUser) return false;
+  const variants = String(expectedSpec || '')
+    .split('|')
+    .map((v) => v.trim())
+    .filter(Boolean);
+  if (variants.length === 0) return false;
+  return variants.some((variant) => {
+    if (normalizeBlankText(variant) === cleanedUser) return true;
+    return isAnswerEquivalent(userInput.trim(), variant);
+  });
+}
+
+function hashStringSeed(str: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i += 1) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+/**
+ * Xáo trộn xác định danh sách cột B cho câu Nối câu để không bị xếp thẳng hàng với cột A.
+ */
+export function shuffleMatchingRightItems(
+  pairs: GameMatchingPair[],
+  seed: string
+): Array<{ id: string; text: string; letter: string }> {
+  const list = pairs.map((p) => ({ id: p.id, text: p.right }));
+  let state = hashStringSeed(seed || 'matching') || 1;
+  const nextRand = () => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return state / 4294967296;
+  };
+  for (let i = list.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(nextRand() * (i + 1));
+    [list[i], list[j]] = [list[j], list[i]];
+  }
+  // Tránh trường hợp trùng đúng 100% thứ tự ban đầu khi có từ 2 cặp trở lên
+  if (list.length >= 2 && list.every((it, idx) => it.id === pairs[idx].id)) {
+    [list[0], list[1]] = [list[1], list[0]];
+  }
+  const letters = 'ABCDEFGH';
+  return list.map((item, idx) => ({
+    ...item,
+    letter: letters[idx] || String(idx + 1),
+  }));
+}
+
 function normalizeFingerprintText(raw: string): string {
   return raw
     .toLowerCase()
@@ -62,170 +159,30 @@ function normalizeFingerprintText(raw: string): string {
 function getQuestionFingerprint(q: GameQuestion): string {
   const stem = normalizeFingerprintText(q.prompt || '');
   const extra =
-    q.type === 'mcq'
+    q.type === 'mcq' || (q.type === 'listening' && Array.isArray(q.options) && q.options.length > 0)
       ? normalizeFingerprintText((q.options || []).map((o) => o.text).join(''))
       : q.type === 'true_false'
         ? normalizeFingerprintText((q.tfItems || []).map((it) => it.text).join(''))
-        : normalizeFingerprintText(q.correctAnswer || '');
+        : q.type === 'matching'
+          ? normalizeFingerprintText((q.matchingPairs || []).map((p) => `${p.left}:${p.right}`).join(''))
+          : q.type === 'fill_blank'
+            ? normalizeFingerprintText((q.blankAnswers || []).join('|'))
+            : q.type === 'flashcard'
+              ? normalizeFingerprintText(`${q.phonetic || ''}|${q.correctAnswer || ''}`)
+              : normalizeFingerprintText(`${q.audioUrl || ''}|${q.correctAnswer || ''}`);
   return `${q.type}|${stem}|${extra.slice(0, 120)}`;
 }
 
-function resolveSubject(raw?: string): GameSubject {
-  return normalizeGameSubject(raw);
-}
-
-export function mapExamQuestionToGameQuestion(
-  q: Question,
-  fallbackGrade: 10 | 11 | 12,
-  fallbackTopic: string,
-  fallbackSubject: GameSubject | string | undefined,
-  creator: { id: string; name: string },
-  stableId: string,
-  sourceLabel?: string
-): GameQuestion | null {
-  if (!q) return null;
-  if (
-    q.part !== 'part_1_mcq' &&
-    q.part !== 'part_2_true_false' &&
-    q.part !== 'part_3_short_answer'
-  ) {
-    return null;
-  }
-
-  const promptText = [q.prompt || '', q.latex ? `$$${q.latex}$$` : '']
-    .filter((s) => s && s.trim())
-    .join('\n')
-    .trim();
-  if (!promptText) return null;
-
-  const grade: 10 | 11 | 12 =
-    q.grade === 10 || q.grade === 11 || q.grade === 12 ? q.grade : fallbackGrade;
-  const difficulty: QuestionDifficulty =
-    q.difficulty && ['nb', 'th', 'vd', 'vdc'].includes(q.difficulty)
-      ? q.difficulty
-      : 'th';
-  const nowIso = new Date().toISOString();
-  const imgUrl = q.imageAttachment || q.pdfAttachmentUrl;
-  const subject = resolveSubject(fallbackSubject);
-  const topic = (q.topic || fallbackTopic || 'Tổng hợp').trim().slice(0, 160);
-  const explanation = (q.explanation || '').trim().slice(0, 4000);
-
-  if (q.part === 'part_1_mcq') {
-    const correct = String(q.correctAnswer || '').trim().toUpperCase().slice(0, 1);
-    if (!['A', 'B', 'C', 'D'].includes(correct)) return null;
-    const opts: GameQuestionOption[] = (['A', 'B', 'C', 'D'] as const).map((k) => {
-      const found = (q.options || []).find((o) => o.key === k);
-      const txt = [found?.text || '', found?.latex ? `$${found.latex}$` : '']
-        .filter((s) => s.trim())
-        .join(' ')
-        .trim();
-      return {
-        key: k,
-        text: txt || k,
-        ...(found?.imageUrl ? { imageUrl: found.imageUrl } : {}),
-      };
-    });
-    return {
-      id: stableId,
-      grade,
-      subject,
-      topic,
-      difficulty,
-      type: 'mcq',
-      prompt: promptText.slice(0, 4000),
-      options: opts,
-      correctAnswer: correct,
-      explanation,
-      ...(imgUrl ? { imageUrl: imgUrl } : {}),
-      createdById: creator.id,
-      createdByName: creator.name,
-      createdAt: nowIso,
-      updatedAt: nowIso,
-      totalAttempts: 0,
-      totalCorrect: 0,
-      ...(sourceLabel ? { sourceLabel } : {}),
-    };
-  }
-
-  if (q.part === 'part_2_true_false') {
-    const rawItems = Array.isArray(q.items) ? q.items : [];
-    if (rawItems.length < 4) return null;
-    const tfItems: GameTrueFalseItem[] = (['a', 'b', 'c', 'd'] as const).map(
-      (subKey, idx) => {
-        const found = rawItems.find((it) => it.subKey === subKey) || rawItems[idx];
-        const txt = [found?.text || '', found?.latex ? `$${found.latex}$` : '']
-          .filter((s) => s.trim())
-          .join(' ')
-          .trim();
-        return {
-          subKey,
-          text: txt,
-          isCorrect: Boolean(found?.isCorrect),
-          ...(found?.imageUrl ? { imageUrl: found.imageUrl } : {}),
-        };
-      }
-    );
-    const hasContent = tfItems.every((it) => Boolean(it.text.trim() || it.imageUrl));
-    if (!hasContent) return null;
-    return {
-      id: stableId,
-      grade,
-      subject,
-      topic,
-      difficulty,
-      type: 'true_false',
-      prompt: promptText.slice(0, 4000),
-      tfItems,
-      correctAnswer: formatTrueFalseAnswerKey(tfItems),
-      explanation,
-      ...(imgUrl ? { imageUrl: imgUrl } : {}),
-      createdById: creator.id,
-      createdByName: creator.name,
-      createdAt: nowIso,
-      updatedAt: nowIso,
-      totalAttempts: 0,
-      totalCorrect: 0,
-      ...(sourceLabel ? { sourceLabel } : {}),
-    };
-  }
-
-  const correct = String(q.correctAnswer || '').trim().slice(0, 120);
-  if (!correct) return null;
-  return {
-    id: stableId,
-    grade,
-    subject,
-    topic,
-    difficulty,
-    type: 'short_answer',
-    prompt: promptText.slice(0, 4000),
-    correctAnswer: correct,
-    explanation,
-    ...(imgUrl ? { imageUrl: imgUrl } : {}),
-    createdById: creator.id,
-    createdByName: creator.name,
-    createdAt: nowIso,
-    updatedAt: nowIso,
-    totalAttempts: 0,
-    totalCorrect: 0,
-    ...(sourceLabel ? { sourceLabel } : {}),
-  };
-}
-
 /**
- * Hợp nhất toàn bộ kho đề chung (câu hỏi giáo viên đăng + ngân hàng câu hỏi + đề thi đã xuất bản)
- * và loại bỏ trùng lặp để bốc ngẫu nhiên không có quy luật.
+ * Xây dựng kho câu hỏi trò chơi HOÀN TOÀN ĐỘC LẬP từ `gameQuestions` do Admin đăng riêng,
+ * không lấy hay phụ thuộc vào đề thi / ngân hàng câu hỏi của giáo viên.
  */
-export function buildSharedGamePool(
-  gameQuestions: GameQuestion[],
-  questionBank: QuestionBankItem[],
-  examsList: Exam[]
-): GameQuestion[] {
+export function buildSharedGamePool(gameQuestions: GameQuestion[]): GameQuestion[] {
   const pool: GameQuestion[] = [];
   const seenIds = new Set<string>();
   const seenFingerprints = new Set<string>();
 
-  const pushUnique = (item: GameQuestion | null) => {
+  (gameQuestions || []).forEach((item) => {
     if (!item || !item.id || !item.prompt?.trim()) return;
     if (seenIds.has(item.id)) return;
     if (item.type === 'true_false' && (!Array.isArray(item.tfItems) || item.tfItems.length < 4)) {
@@ -234,55 +191,33 @@ export function buildSharedGamePool(
     if (item.type === 'mcq' && (!Array.isArray(item.options) || item.options.length < 4)) {
       return;
     }
+    if (
+      item.type === 'matching' &&
+      (!Array.isArray(item.matchingPairs) ||
+        item.matchingPairs.length < 2 ||
+        item.matchingPairs.some((p) => !p.left?.trim() || !p.right?.trim()))
+    ) {
+      return;
+    }
+    if (
+      item.type === 'fill_blank' &&
+      (!Array.isArray(item.blankAnswers) ||
+        item.blankAnswers.length < 1 ||
+        countFillBlanks(item.prompt) < 1)
+    ) {
+      return;
+    }
+    if (item.type === 'flashcard' && !item.correctAnswer?.trim()) {
+      return;
+    }
+    if (item.type === 'listening' && !item.correctAnswer?.trim()) {
+      return;
+    }
     const fp = getQuestionFingerprint(item);
     if (seenFingerprints.has(fp)) return;
     seenIds.add(item.id);
     seenFingerprints.add(fp);
     pool.push(item);
-  };
-
-  // 1. Ưu tiên câu hỏi giáo viên tải trực tiếp lên mục Trò Chơi
-  (gameQuestions || []).forEach((q) => {
-    pushUnique({
-      ...q,
-      sourceLabel: q.sourceLabel || 'Kho trò chơi',
-    });
-  });
-
-  // 2. Ngân hàng câu hỏi chung
-  (questionBank || []).forEach((item) => {
-    if (!item?.question) return;
-    const g: 10 | 11 | 12 =
-      item.grade === 10 || item.grade === 11 ? item.grade : 12;
-    const converted = mapExamQuestionToGameQuestion(
-      item.question,
-      g,
-      item.topic || 'Ngân hàng câu hỏi',
-      item.subject,
-      { id: item.createdById || 'teacher', name: item.createdByName || 'Giáo viên' },
-      `pool_qb_${item.id}`,
-      item.sourceExamTitle || 'Ngân hàng câu hỏi'
-    );
-    pushUnique(converted);
-  });
-
-  // 3. Các đề thi không phải bản nháp trong Kho đề chung
-  (examsList || []).forEach((ex) => {
-    if (!ex || ex.status === 'draft' || ex.isPracticeWrongBank) return;
-    const g: 10 | 11 | 12 = ex.grade === 10 || ex.grade === 11 ? ex.grade : 12;
-    (ex.questions || []).forEach((q) => {
-      if (!q?.id) return;
-      const converted = mapExamQuestionToGameQuestion(
-        q,
-        g,
-        q.topic || ex.title || 'Kho đề chung',
-        'Toán Học',
-        { id: ex.createdById || ex.teacherId || 'teacher', name: ex.createdBy || 'Giáo viên' },
-        `pool_ex_${ex.id}_${q.id}`,
-        ex.title || 'Kho đề chung'
-      );
-      pushUnique(converted);
-    });
   });
 
   return pool;

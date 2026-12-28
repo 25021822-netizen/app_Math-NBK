@@ -4413,23 +4413,58 @@ export async function dbUploadAudioFile(file: File): Promise<{
   }
 }
 
-export async function dbSaveGameQuestions(items: GameQuestion[]): Promise<boolean> {
+export async function dbSaveGameQuestions(
+  items: GameQuestion[],
+  requesterId?: string
+): Promise<boolean> {
+  const uid = String(requesterId || '').trim();
+  if (!uid) return false;
   const nowIso = new Date().toISOString();
+  const allowedTypes = [
+    'mcq',
+    'true_false',
+    'short_answer',
+    'flashcard',
+    'listening',
+    'matching',
+    'fill_blank',
+  ];
   const valid = items
     .filter((it) => it && it.id && it.prompt?.trim() && it.correctAnswer?.trim())
     .map((it) => {
       DELETED_GAME_QUESTION_IDS.delete(it.id);
-      const normalizedType =
-        it.type === 'short_answer'
-          ? 'short_answer'
-          : it.type === 'true_false'
-            ? 'true_false'
-            : 'mcq';
+      const normalizedType = allowedTypes.includes(it.type) ? it.type : 'mcq';
       const safeAudioUrl = sanitizeSafeAudioUrl(it.audioUrl);
       const safeAudioName =
         safeAudioUrl && typeof it.audioName === 'string'
           ? it.audioName.trim().slice(0, 240)
           : '';
+      const hasMcqOptions =
+        (normalizedType === 'mcq' || normalizedType === 'listening') &&
+        Array.isArray(it.options) &&
+        it.options.length >= 4;
+      const sanitizedPhonetic =
+        normalizedType === 'flashcard' && typeof it.phonetic === 'string'
+          ? it.phonetic.trim().slice(0, 200)
+          : '';
+      const sanitizedMatchingPairs =
+        normalizedType === 'matching' && Array.isArray(it.matchingPairs)
+          ? it.matchingPairs
+              .slice(0, 8)
+              .map((p, idx) => ({
+                id: String(p?.id || `p_${idx + 1}`).trim().slice(0, 64),
+                left: String(p?.left || '').trim().slice(0, 500),
+                right: String(p?.right || '').trim().slice(0, 500),
+              }))
+              .filter((p) => p.left && p.right)
+          : undefined;
+      const sanitizedBlankAnswers =
+        normalizedType === 'fill_blank' && Array.isArray(it.blankAnswers)
+          ? it.blankAnswers
+              .slice(0, 12)
+              .map((a) => String(a || '').trim().slice(0, 240))
+              .filter(Boolean)
+          : undefined;
       const base: Record<string, unknown> = {
         ...it,
         id: String(it.id).trim().slice(0, 128),
@@ -4439,6 +4474,17 @@ export async function dbSaveGameQuestions(items: GameQuestion[]): Promise<boolea
         difficulty: ['nb', 'th', 'vd', 'vdc'].includes(it.difficulty) ? it.difficulty : 'th',
         type: normalizedType,
         prompt: String(it.prompt).trim().slice(0, 4000),
+        ...(hasMcqOptions && it.options
+          ? {
+              options: it.options.slice(0, 4).map((o, idx) => ({
+                key: (['A', 'B', 'C', 'D'].includes(String(o?.key || '').toUpperCase())
+                  ? String(o.key).toUpperCase()
+                  : ['A', 'B', 'C', 'D'][idx]) as 'A' | 'B' | 'C' | 'D',
+                text: String(o?.text || '').trim().slice(0, 1200),
+                ...(o?.imageUrl ? { imageUrl: String(o.imageUrl).trim().slice(0, 2000) } : {}),
+              })),
+            }
+          : {}),
         ...(normalizedType === 'true_false' && Array.isArray(it.tfItems)
           ? {
               tfItems: it.tfItems.slice(0, 4).map((item, idx) => ({
@@ -4452,17 +4498,35 @@ export async function dbSaveGameQuestions(items: GameQuestion[]): Promise<boolea
             }
           : {}),
         correctAnswer:
-          normalizedType === 'mcq'
-            ? String(it.correctAnswer).trim().toUpperCase().slice(0, 120)
-            : String(it.correctAnswer).trim().slice(0, 120),
+          normalizedType === 'mcq' || (normalizedType === 'listening' && hasMcqOptions)
+            ? String(it.correctAnswer).trim().toUpperCase().slice(0, 1000)
+            : String(it.correctAnswer).trim().slice(0, 1000),
         explanation: typeof it.explanation === 'string' ? it.explanation.trim().slice(0, 4000) : '',
-        createdById: String(it.createdById || 'teacher').trim().slice(0, 128),
-        createdByName: String(it.createdByName || 'Giáo viên').trim().slice(0, 160),
+        createdById: String(it.createdById || uid).trim().slice(0, 128),
+        createdByName: String(it.createdByName || 'Quản trị viên').trim().slice(0, 160),
         createdAt: it.createdAt || nowIso,
         updatedAt: nowIso,
         totalAttempts: Math.max(0, Number(it.totalAttempts) || 0),
         totalCorrect: Math.max(0, Number(it.totalCorrect) || 0),
       };
+      if (!hasMcqOptions) {
+        delete base.options;
+      }
+      if (sanitizedMatchingPairs && sanitizedMatchingPairs.length >= 2) {
+        base.matchingPairs = sanitizedMatchingPairs;
+      } else {
+        delete base.matchingPairs;
+      }
+      if (sanitizedBlankAnswers && sanitizedBlankAnswers.length >= 1) {
+        base.blankAnswers = sanitizedBlankAnswers;
+      } else {
+        delete base.blankAnswers;
+      }
+      if (sanitizedPhonetic) {
+        base.phonetic = sanitizedPhonetic;
+      } else {
+        delete base.phonetic;
+      }
       if (safeAudioUrl) {
         base.audioUrl = safeAudioUrl;
         if (safeAudioName) base.audioName = safeAudioName;
@@ -4473,6 +4537,16 @@ export async function dbSaveGameQuestions(items: GameQuestion[]): Promise<boolea
       return cleanForFirestore(base) as GameQuestion;
     });
   if (valid.length === 0) return false;
+
+  const serverRes = await fetch('/api/db/game/questions/save', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ items: valid, requesterId: uid }),
+  }).catch(() => null);
+
+  if (!serverRes || !serverRes.ok) {
+    return false;
+  }
 
   if (activeAccumulatorRef) {
     const map = new Map<string, GameQuestion>();
@@ -4486,36 +4560,37 @@ export async function dbSaveGameQuestions(items: GameQuestion[]): Promise<boolea
     activeDispatchRef?.();
   }
 
-  const serverPromise = fetch('/api/db/game/questions/save', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ items: valid }),
-  }).catch(() => null);
-
-  const firestorePromise = isFirestoreQuotaCoolingDown()
-    ? Promise.resolve([])
-    : Promise.allSettled(
-        valid.map((it) =>
-          setDoc(doc(db, 'game_questions', it.id), it, { merge: true }).catch((err) => {
-            if (isFirestoreQuotaError(err)) {
-              markFirestoreQuotaExhausted('game_questions_save');
-            } else {
-              console.warn('Firestore game_questions save warning:', err?.message || err);
-            }
-            return null;
-          })
-        )
-      );
-
-  const [serverRes] = await Promise.all([serverPromise, firestorePromise]);
-  if (serverRes && !serverRes.ok) {
-    return false;
+  if (!isFirestoreQuotaCoolingDown()) {
+    await Promise.allSettled(
+      valid.map((it) =>
+        setDoc(doc(db, 'game_questions', it.id), it, { merge: true }).catch((err) => {
+          if (isFirestoreQuotaError(err)) {
+            markFirestoreQuotaExhausted('game_questions_save');
+          } else {
+            console.warn('Firestore game_questions save warning:', err?.message || err);
+          }
+          return null;
+        })
+      )
+    );
   }
   return true;
 }
 
-export async function dbDeleteGameQuestion(questionId: string): Promise<boolean> {
-  if (!questionId) return false;
+export async function dbDeleteGameQuestion(
+  questionId: string,
+  requesterId?: string
+): Promise<boolean> {
+  const uid = String(requesterId || '').trim();
+  if (!questionId || !uid) return false;
+  const serverRes = await fetch('/api/db/game/questions/delete', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ questionId, requesterId: uid }),
+  }).catch(() => null);
+  if (!serverRes || !serverRes.ok) {
+    return false;
+  }
   DELETED_GAME_QUESTION_IDS.add(questionId);
   if (activeAccumulatorRef) {
     activeAccumulatorRef.gameQuestions = (activeAccumulatorRef.gameQuestions || []).filter(
@@ -4523,18 +4598,12 @@ export async function dbDeleteGameQuestion(questionId: string): Promise<boolean>
     );
     activeDispatchRef?.();
   }
-  const serverPromise = fetch('/api/db/game/questions/delete', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ questionId }),
-  }).catch(() => null);
-  const firestorePromise = isFirestoreQuotaCoolingDown()
-    ? Promise.resolve(null)
-    : deleteDoc(doc(db, 'game_questions', questionId)).catch((err) => {
-        if (isFirestoreQuotaError(err)) markFirestoreQuotaExhausted('game_questions_delete');
-        return null;
-      });
-  await Promise.allSettled([serverPromise, firestorePromise]);
+  if (!isFirestoreQuotaCoolingDown()) {
+    await deleteDoc(doc(db, 'game_questions', questionId)).catch((err) => {
+      if (isFirestoreQuotaError(err)) markFirestoreQuotaExhausted('game_questions_delete');
+      return null;
+    });
+  }
   return true;
 }
 

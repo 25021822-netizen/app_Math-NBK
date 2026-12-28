@@ -1,31 +1,32 @@
 import React, { useMemo, useState } from 'react';
 import {
-  Exam,
+  GameMatchingPair,
   GameQuestion,
   GameQuestionType,
   GameTrueFalseItem,
   GAME_SUBJECTS,
   GameSubject,
-  QuestionBankItem,
   QuestionDifficulty,
   UserProfile,
+  isLanguageGameSubject,
   normalizeGameSubject,
 } from '../../types/math';
 import { MathView } from '../MathView';
 import { dbUploadAudioFile } from '../../services/dbSyncService';
 import { GameAudioPlayer } from './GameAudioPlayer';
 import {
+  countFillBlanks,
+  formatMatchingAnswerKey,
+  formatMatchingReadable,
   formatTrueFalseAnswerKey,
   formatTrueFalseReadable,
   getGameQuestionTypeLabel,
-  mapExamQuestionToGameQuestion,
 } from './gamePool';
 import {
   AlertTriangle,
   CheckCircle2,
   Edit3,
   FileText,
-  Layers,
   Plus,
   Search,
   Trash2,
@@ -37,14 +38,12 @@ import {
 interface GameQuestionManagerPanelProps {
   currentUser: UserProfile;
   gameQuestions: GameQuestion[];
-  examsList: Exam[];
-  questionBank: QuestionBankItem[];
   onSaveQuestions: (items: GameQuestion[]) => Promise<boolean>;
   onDeleteQuestion: (questionId: string) => Promise<boolean>;
   onClearAllQuestions: () => Promise<{ success: boolean; deletedCount: number; error?: string }>;
 }
 
-type UploadSubTab = 'manual' | 'bulk' | 'import';
+type UploadSubTab = 'manual' | 'bulk';
 const PAGE_SIZE = 30;
 
 const DIFF_LABELS: Record<QuestionDifficulty, string> = {
@@ -166,11 +165,16 @@ function parseBulkMcqText(
   return out;
 }
 
+const EMPTY_MATCHING_PAIRS = (): GameMatchingPair[] => [
+  { id: 'p_1', left: '', right: '' },
+  { id: 'p_2', left: '', right: '' },
+  { id: 'p_3', left: '', right: '' },
+  { id: 'p_4', left: '', right: '' },
+];
+
 export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> = ({
   currentUser,
   gameQuestions,
-  examsList,
-  questionBank,
   onSaveQuestions,
   onDeleteQuestion,
   onClearAllQuestions,
@@ -187,12 +191,16 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
   const [difficulty, setDifficulty] = useState<QuestionDifficulty>('th');
   const [qType, setQType] = useState<GameQuestionType>('mcq');
   const [prompt, setPrompt] = useState<string>('');
+  const [phonetic, setPhonetic] = useState<string>('');
+  const [listeningAnswerMode, setListeningAnswerMode] = useState<'mcq' | 'short_answer'>('mcq');
   const [optA, setOptA] = useState<string>('');
   const [optB, setOptB] = useState<string>('');
   const [optC, setOptC] = useState<string>('');
   const [optD, setOptD] = useState<string>('');
   const [correctMcq, setCorrectMcq] = useState<'A' | 'B' | 'C' | 'D'>('A');
   const [tfItems, setTfItems] = useState<GameTrueFalseItem[]>(() => EMPTY_TF_ITEMS());
+  const [matchingPairs, setMatchingPairs] = useState<GameMatchingPair[]>(() => EMPTY_MATCHING_PAIRS());
+  const [blankAnswers, setBlankAnswers] = useState<string[]>(['']);
   const [correctShort, setCorrectShort] = useState<string>('');
   const [explanation, setExplanation] = useState<string>('');
   const [audioUrl, setAudioUrl] = useState<string>('');
@@ -206,13 +214,6 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
   const [bulkTopic, setBulkTopic] = useState<string>('Tổng hợp');
   const [bulkDifficulty, setBulkDifficulty] = useState<QuestionDifficulty>('th');
 
-  // Import từ đề thi / ngân hàng câu hỏi có sẵn
-  const [importSource, setImportSource] = useState<'exams' | 'bank'>('exams');
-  const [selectedExamId, setSelectedExamId] = useState<string>(examsList[0]?.id || '');
-  const [importGrade, setImportGrade] = useState<10 | 11 | 12>(12);
-  const [importSubject, setImportSubject] = useState<GameSubject>('Toán Học');
-  const [selectedImportIds, setSelectedImportIds] = useState<Set<string>>(new Set());
-
   // Quản lý danh sách đã đăng (phân trang để tiết kiệm RAM)
   const [listGradeFilter, setListGradeFilter] = useState<'all' | 10 | 11 | 12>('all');
   const [listSubjectFilter, setListSubjectFilter] = useState<'all' | GameSubject>('all');
@@ -222,15 +223,21 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
   const [confirmClearAll, setConfirmClearAll] = useState<boolean>(false);
   const [isClearingAll, setIsClearingAll] = useState<boolean>(false);
 
+  const detectedBlankCount = useMemo(() => countFillBlanks(prompt), [prompt]);
+
   const resetManualForm = () => {
     setEditingId(null);
     setPrompt('');
+    setPhonetic('');
+    setListeningAnswerMode('mcq');
     setOptA('');
     setOptB('');
     setOptC('');
     setOptD('');
     setCorrectMcq('A');
     setTfItems(EMPTY_TF_ITEMS());
+    setMatchingPairs(EMPTY_MATCHING_PAIRS());
+    setBlankAnswers(['']);
     setCorrectShort('');
     setExplanation('');
     setAudioUrl('');
@@ -291,21 +298,91 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
     e.preventDefault();
     setNotice(null);
 
+    const effectiveType: GameQuestionType =
+      !isLanguageGameSubject(subject) && (qType === 'flashcard' || qType === 'listening')
+        ? 'mcq'
+        : qType;
+    const isMcqLike =
+      effectiveType === 'mcq' ||
+      (effectiveType === 'listening' && listeningAnswerMode === 'mcq');
+
     if (!prompt.trim()) {
-      setNotice({ type: 'error', text: 'Vui lòng nhập nội dung câu hỏi.' });
+      setNotice({
+        type: 'error',
+        text:
+          effectiveType === 'flashcard'
+            ? 'Vui lòng nhập từ vựng / nội dung mặt trước của thẻ ghi nhớ.'
+            : 'Vui lòng nhập nội dung câu hỏi.',
+      });
       return;
     }
-    if (qType === 'mcq' && (!optA.trim() || !optB.trim() || !optC.trim() || !optD.trim())) {
+    if (effectiveType === 'listening' && !audioUrl.trim()) {
+      setNotice({
+        type: 'error',
+        text: 'Vui lòng tải lên file nghe MP3 hoặc dán đường dẫn âm thanh cho bài nghe.',
+      });
+      return;
+    }
+    if (isMcqLike && (!optA.trim() || !optB.trim() || !optC.trim() || !optD.trim())) {
       setNotice({ type: 'error', text: 'Vui lòng nhập đầy đủ cả 4 phương án A, B, C, D.' });
       return;
     }
-    if (qType === 'true_false' && tfItems.some((it) => !it.text.trim())) {
+    if (effectiveType === 'true_false' && tfItems.some((it) => !it.text.trim())) {
       setNotice({ type: 'error', text: 'Vui lòng nhập đầy đủ cả 4 mệnh đề a, b, c, d.' });
       return;
     }
-    if (qType === 'short_answer' && !correctShort.trim()) {
-      setNotice({ type: 'error', text: 'Vui lòng nhập đáp án đúng cho câu trả lời ngắn.' });
+    if (
+      (effectiveType === 'short_answer' ||
+        (effectiveType === 'listening' && listeningAnswerMode === 'short_answer')) &&
+      !correctShort.trim()
+    ) {
+      setNotice({ type: 'error', text: 'Vui lòng nhập đáp án đúng cho câu hỏi.' });
       return;
+    }
+    if (effectiveType === 'flashcard' && !correctShort.trim()) {
+      setNotice({ type: 'error', text: 'Vui lòng nhập nghĩa / nội dung mặt sau của thẻ ghi nhớ.' });
+      return;
+    }
+
+    const cleanedMatchingPairs = matchingPairs
+      .map((p, idx) => ({
+        id: p.id || `p_${idx + 1}`,
+        left: p.left.trim(),
+        right: p.right.trim(),
+      }))
+      .filter((p) => p.left || p.right);
+
+    if (effectiveType === 'matching') {
+      if (cleanedMatchingPairs.length < 2) {
+        setNotice({ type: 'error', text: 'Vui lòng nhập ít nhất 2 cặp nối cột A và cột B.' });
+        return;
+      }
+      if (cleanedMatchingPairs.some((p) => !p.left || !p.right)) {
+        setNotice({ type: 'error', text: 'Mỗi cặp nối cần điền đầy đủ cả hai cột A và B.' });
+        return;
+      }
+    }
+
+    const blankCount = countFillBlanks(prompt);
+    const cleanedBlankAnswers = Array.from({ length: blankCount }, (_, i) =>
+      String(blankAnswers[i] || '').trim()
+    );
+    if (effectiveType === 'fill_blank') {
+      if (blankCount < 1) {
+        setNotice({
+          type: 'error',
+          text: 'Hãy chèn ít nhất 1 ô trống bằng ký hiệu ___ (hoặc bấm nút "+ Chèn ô trống") trong nội dung câu hỏi.',
+        });
+        return;
+      }
+      if (blankCount > 12) {
+        setNotice({ type: 'error', text: 'Mỗi câu điền từ hỗ trợ tối đa 12 ô trống.' });
+        return;
+      }
+      if (cleanedBlankAnswers.some((ans) => !ans)) {
+        setNotice({ type: 'error', text: 'Vui lòng nhập đáp án đúng cho tất cả các ô trống.' });
+        return;
+      }
     }
 
     const nowIso = new Date().toISOString();
@@ -320,9 +397,12 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
       subject,
       topic: topic.trim() || 'Tổng hợp',
       difficulty,
-      type: qType,
+      type: effectiveType,
       prompt: prompt.trim(),
-      ...(qType === 'mcq'
+      ...(effectiveType === 'flashcard' && phonetic.trim()
+        ? { phonetic: phonetic.trim().slice(0, 200) }
+        : {}),
+      ...(isMcqLike
         ? {
             options: [
               { key: 'A', text: optA.trim() },
@@ -331,15 +411,22 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
               { key: 'D', text: optD.trim() },
             ],
           }
-        : qType === 'true_false'
+        : effectiveType === 'true_false'
           ? { tfItems: cleanedTfItems }
-          : {}),
-      correctAnswer:
-        qType === 'mcq'
-          ? correctMcq
-          : qType === 'true_false'
-            ? formatTrueFalseAnswerKey(cleanedTfItems)
-            : correctShort.trim(),
+          : effectiveType === 'matching'
+            ? { matchingPairs: cleanedMatchingPairs }
+            : effectiveType === 'fill_blank'
+              ? { blankAnswers: cleanedBlankAnswers }
+              : {}),
+      correctAnswer: isMcqLike
+        ? correctMcq
+        : effectiveType === 'true_false'
+          ? formatTrueFalseAnswerKey(cleanedTfItems)
+          : effectiveType === 'matching'
+            ? formatMatchingAnswerKey(cleanedMatchingPairs)
+            : effectiveType === 'fill_blank'
+              ? cleanedBlankAnswers.join(' ; ').slice(0, 1000)
+              : correctShort.trim(),
       explanation: explanation.trim(),
       ...(audioUrl.trim()
         ? {
@@ -411,100 +498,20 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
     }
   };
 
-  const selectedExam = useMemo(
-    () => examsList.find((ex) => ex.id === selectedExamId) || examsList[0] || null,
-    [examsList, selectedExamId]
-  );
-
-  const importCandidates = useMemo(() => {
-    if (importSource === 'exams') {
-      if (!selectedExam) return [];
-      const exGrade: 10 | 11 | 12 =
-        selectedExam.grade === 10 || selectedExam.grade === 11 ? selectedExam.grade : importGrade;
-      return (selectedExam.questions || [])
-        .filter(
-          (q) =>
-            q.part === 'part_1_mcq' ||
-            q.part === 'part_2_true_false' ||
-            q.part === 'part_3_short_answer'
-        )
-        .map((q) => ({
-          id: q.id,
-          question: q,
-          grade: q.grade === 10 || q.grade === 11 || q.grade === 12 ? q.grade : exGrade,
-          topic: q.topic || selectedExam.title,
-        }));
-    }
-    return (questionBank || [])
-      .filter(
-        (b) =>
-          b.question?.part === 'part_1_mcq' ||
-          b.question?.part === 'part_2_true_false' ||
-          b.question?.part === 'part_3_short_answer'
-      )
-      .map((b) => ({
-        id: b.id,
-        question: b.question,
-        grade:
-          b.grade === 10 || b.grade === 11 || b.grade === 12 ? b.grade : importGrade,
-        topic: b.topic || 'Ngân hàng câu hỏi',
-      }));
-  }, [importSource, selectedExam, questionBank, importGrade]);
-
-  const handleImportSelected = async () => {
-    const picked = importCandidates.filter((c) => selectedImportIds.has(c.id));
-    if (picked.length === 0) {
-      setNotice({ type: 'error', text: 'Vui lòng tick chọn ít nhất 1 câu hỏi để đưa vào trò chơi.' });
-      return;
-    }
-    const prefix = importSource === 'exams' ? 'gq_ex' : 'gq_qb';
-    const converted = picked
-      .map((c) =>
-        mapExamQuestionToGameQuestion(
-          c.question,
-          c.grade,
-          c.topic,
-          importSubject,
-          { id: currentUser.id, name: currentUser.name },
-          `${prefix}_${c.question.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-          importSource === 'exams' ? selectedExam?.title : 'Ngân hàng câu hỏi'
-        )
-      )
-      .filter((x): x is GameQuestion => Boolean(x));
-
-    if (converted.length === 0) {
-      setNotice({ type: 'error', text: 'Các câu đã chọn thiếu đáp án hợp lệ.' });
-      return;
-    }
-
-    setIsSaving(true);
-    setNotice(null);
-    try {
-      const ok = await onSaveQuestions(converted);
-      if (ok) {
-        setNotice({
-          type: 'success',
-          text: `Đã đưa ${converted.length} câu hỏi vào kho trò chơi thành công.`,
-        });
-        setSelectedImportIds(new Set());
-      } else {
-        setNotice({ type: 'error', text: 'Không thể nhập câu hỏi. Vui lòng thử lại.' });
-      }
-    } finally {
-      setIsSaving(false);
-    }
-  };
-
   const handleStartEdit = (q: GameQuestion) => {
     setSubTab('manual');
     setEditingId(q.id);
     setGrade(q.grade);
-    setSubject(normalizeGameSubject(q.subject));
+    const subj = normalizeGameSubject(q.subject);
+    setSubject(subj);
     setTopic(q.topic || 'Tổng hợp');
     setDifficulty(q.difficulty || 'th');
     setQType(q.type);
     setPrompt(q.prompt);
-    if (q.type === 'mcq') {
+    setPhonetic(q.phonetic || '');
+    const hasMcqOpts = Array.isArray(q.options) && q.options.length >= 4;
+    if (q.type === 'mcq' || (q.type === 'listening' && hasMcqOpts)) {
+      setListeningAnswerMode('mcq');
       const opts = q.options || [];
       setOptA(opts.find((o) => o.key === 'A')?.text || '');
       setOptB(opts.find((o) => o.key === 'B')?.text || '');
@@ -515,6 +522,7 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
           ? q.correctAnswer.toUpperCase()
           : 'A') as 'A' | 'B' | 'C' | 'D'
       );
+      setCorrectShort('');
     } else if (q.type === 'true_false') {
       const existing = q.tfItems || [];
       setTfItems(
@@ -527,7 +535,24 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
           };
         })
       );
+    } else if (q.type === 'matching') {
+      const existingPairs = Array.isArray(q.matchingPairs) ? q.matchingPairs : [];
+      setMatchingPairs(
+        existingPairs.length >= 2
+          ? existingPairs.map((p, idx) => ({
+              id: p.id || `p_${idx + 1}`,
+              left: p.left || '',
+              right: p.right || '',
+            }))
+          : EMPTY_MATCHING_PAIRS()
+      );
+      setCorrectShort('');
+    } else if (q.type === 'fill_blank') {
+      const existingBlanks = Array.isArray(q.blankAnswers) ? q.blankAnswers : [];
+      setBlankAnswers(existingBlanks.length > 0 ? [...existingBlanks] : ['']);
+      setCorrectShort('');
     } else {
+      if (q.type === 'listening') setListeningAnswerMode('short_answer');
       setCorrectShort(q.correctAnswer);
     }
     setExplanation(q.explanation || '');
@@ -557,14 +582,13 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
 
   return (
     <div className="space-y-6">
-      {/* Thanh chọn cách tải câu hỏi */}
+      {/* Thanh chọn cách tải câu hỏi (độc lập hoàn toàn với kho đề thi giáo viên) */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100">
           {(
             [
               { id: 'manual' as const, label: 'Thêm từng câu', icon: Plus },
               { id: 'bulk' as const, label: 'Nhập nhanh nhiều câu', icon: FileText },
-              { id: 'import' as const, label: 'Lấy từ đề thi / Ngân hàng', icon: Layers },
             ] as const
           ).map((t) => {
             const Icon = t.icon;
@@ -644,7 +668,16 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
               <label className="font-semibold text-slate-700 block">Môn học</label>
               <select
                 value={subject}
-                onChange={(e) => setSubject(normalizeGameSubject(e.target.value))}
+                onChange={(e) => {
+                  const nextSubj = normalizeGameSubject(e.target.value);
+                  setSubject(nextSubj);
+                  if (
+                    !isLanguageGameSubject(nextSubj) &&
+                    (qType === 'flashcard' || qType === 'listening')
+                  ) {
+                    setQType('mcq');
+                  }
+                }}
                 className="w-full h-9 px-2.5 rounded-xl border border-slate-300 bg-white focus:outline-none focus:border-blue-600"
               >
                 {GAME_SUBJECTS.map((s) => (
@@ -677,6 +710,14 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
                 <option value="mcq">Trắc nghiệm</option>
                 <option value="true_false">Đúng / Sai (4 ý)</option>
                 <option value="short_answer">Trả lời ngắn</option>
+                <option value="matching">Nối câu (ghép cặp)</option>
+                <option value="fill_blank">Điền từ vào chỗ trống</option>
+                {isLanguageGameSubject(subject) && (
+                  <>
+                    <option value="flashcard">Thẻ ghi nhớ</option>
+                    <option value="listening">Bài nghe (MP3)</option>
+                  </>
+                )}
               </select>
             </div>
             <div className="space-y-1 col-span-2 sm:col-span-1">
@@ -691,18 +732,108 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
             </div>
           </div>
 
+          {qType === 'listening' && (
+            <div className="p-4 rounded-xl bg-blue-50/70 border border-blue-200 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Volume2 size={15} className="text-blue-700 shrink-0" />
+                  <label className="font-bold text-slate-900">
+                    File nghe MP3 bắt buộc cho bài nghe (tối đa 15 MB)
+                  </label>
+                </div>
+                <label
+                  className={`h-8 px-3 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                    isUploadingAudio
+                      ? 'bg-slate-200 border-slate-300 text-slate-500 pointer-events-none'
+                      : 'bg-blue-600 border-blue-600 text-white hover:bg-blue-700'
+                  }`}
+                >
+                  <Upload size={13} />
+                  <span>{isUploadingAudio ? 'Đang tải lên...' : 'Tải file MP3'}</span>
+                  <input
+                    type="file"
+                    accept=".mp3,.m4a,.wav,.ogg,audio/mpeg,audio/mp3,audio/wav,audio/mp4,audio/ogg"
+                    onChange={handleAudioFileChange}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  value={audioUrl}
+                  onChange={(e) => setAudioUrl(e.target.value)}
+                  placeholder="Hoặc dán đường dẫn https://... tới file MP3"
+                  className="flex-1 h-9 px-3 rounded-xl border border-blue-200 bg-white text-xs focus:outline-none focus:border-blue-600"
+                />
+                {audioUrl.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAudioUrl('');
+                      setAudioName('');
+                    }}
+                    className="h-9 px-3 rounded-xl border border-rose-200 bg-white hover:bg-rose-50 text-rose-700 text-xs font-semibold inline-flex items-center justify-center gap-1 cursor-pointer shrink-0"
+                  >
+                    <X size={13} />
+                    <span>Gỡ file nghe</span>
+                  </button>
+                )}
+              </div>
+
+              {audioUrl.trim() && (
+                <GameAudioPlayer audioUrl={audioUrl} audioName={audioName} compact />
+              )}
+            </div>
+          )}
+
           <div className="space-y-1">
-            <label className="font-semibold text-slate-700 block">
-              Nội dung câu hỏi (hỗ trợ LaTeX bằng $...$)
-            </label>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="font-semibold text-slate-700 block">
+                {qType === 'flashcard'
+                  ? 'Mặt trước thẻ ghi nhớ (Từ vựng / cụm từ / chữ Hán)'
+                  : qType === 'listening'
+                    ? 'Yêu cầu / Câu hỏi bài nghe'
+                    : qType === 'matching'
+                      ? 'Yêu cầu nối câu'
+                      : qType === 'fill_blank'
+                        ? 'Câu / đoạn văn có chỗ trống (dùng ký hiệu ___ cho mỗi ô trống)'
+                        : 'Nội dung câu hỏi (hỗ trợ LaTeX bằng $...$)'}
+              </label>
+              {qType === 'fill_blank' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPrompt((prev) => `${prev}${prev && !prev.endsWith(' ') ? ' ' : ''}___ `);
+                  }}
+                  className="h-7 px-2.5 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-700 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer transition-colors"
+                >
+                  <Plus size={12} />
+                  <span>Chèn ô trống (___)</span>
+                </button>
+              )}
+            </div>
             <textarea
-              rows={3}
+              rows={qType === 'flashcard' ? 2 : 3}
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
-              placeholder="VD: Tìm giá trị lớn nhất của hàm số $y = -x^2 + 4x + 1$..."
+              placeholder={
+                qType === 'flashcard'
+                  ? subject === 'Tiếng Trung'
+                    ? 'VD: 你好 / 学习 / 谢谢'
+                    : 'VD: resilience / take for granted'
+                  : qType === 'listening'
+                    ? 'VD: Nghe đoạn hội thoại và chọn đáp án đúng...'
+                    : qType === 'matching'
+                      ? 'VD: Nối mỗi khái niệm ở cột A với ý đúng ở cột B.'
+                      : qType === 'fill_blank'
+                        ? 'VD: Thủ đô của Việt Nam là ___ và nằm ở miền ___.'
+                        : 'VD: Tìm giá trị lớn nhất của hàm số $y = -x^2 + 4x + 1$...'
+              }
               className="w-full p-3 rounded-xl border border-slate-300 bg-white focus:outline-none focus:border-blue-600"
             />
-            {prompt.trim() && (
+            {prompt.trim() && qType !== 'flashcard' && qType !== 'fill_blank' && (
               <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 text-slate-800 text-xs">
                 <span className="text-slate-500 mr-1.5">Xem trước:</span>
                 <MathView math={prompt} />
@@ -710,7 +841,66 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
             )}
           </div>
 
-          {qType === 'mcq' ? (
+          {qType === 'flashcard' && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <label className="font-semibold text-slate-700 block">
+                  {subject === 'Tiếng Trung' ? 'Pinyin (tùy chọn)' : 'Phiên âm IPA (tùy chọn)'}
+                </label>
+                <input
+                  type="text"
+                  value={phonetic}
+                  onChange={(e) => setPhonetic(e.target.value)}
+                  placeholder={subject === 'Tiếng Trung' ? 'VD: nǐ hǎo' : 'VD: /rɪˈzɪl.jəns/'}
+                  className="w-full h-9 px-3 rounded-xl border border-slate-300 bg-white focus:outline-none focus:border-blue-600"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="font-semibold text-slate-700 block">
+                  Mặt sau thẻ (Nghĩa tiếng Việt)
+                </label>
+                <input
+                  type="text"
+                  value={correctShort}
+                  onChange={(e) => setCorrectShort(e.target.value)}
+                  placeholder={subject === 'Tiếng Trung' ? 'VD: Xin chào' : 'VD: Sự kiên cường, khả năng phục hồi'}
+                  className="w-full h-9 px-3 rounded-xl border border-slate-300 bg-white font-semibold focus:outline-none focus:border-blue-600"
+                />
+              </div>
+            </div>
+          )}
+
+          {qType === 'listening' && (
+            <div className="flex items-center gap-2">
+              <span className="font-semibold text-slate-700">Hình thức trả lời:</span>
+              <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setListeningAnswerMode('mcq')}
+                  className={`px-3 py-1 rounded-lg text-xs font-semibold cursor-pointer ${
+                    listeningAnswerMode === 'mcq'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Trắc nghiệm A/B/C/D
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setListeningAnswerMode('short_answer')}
+                  className={`px-3 py-1 rounded-lg text-xs font-semibold cursor-pointer ${
+                    listeningAnswerMode === 'short_answer'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Điền đáp án ngắn
+                </button>
+              </div>
+            </div>
+          )}
+
+          {qType === 'mcq' || (qType === 'listening' && listeningAnswerMode === 'mcq') ? (
             <div className="space-y-3">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {(
@@ -812,83 +1002,212 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
                 ))}
               </div>
             </div>
-          ) : (
-            <div className="space-y-1 max-w-xs">
+          ) : qType === 'matching' ? (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="font-semibold text-slate-700 block">
+                  Các cặp nối cột A ↔ cột B (hệ thống tự động xáo trộn cột B khi học sinh chơi)
+                </label>
+                {matchingPairs.length < 8 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setMatchingPairs((prev) => [
+                        ...prev,
+                        { id: `p_${Date.now()}_${prev.length + 1}`, left: '', right: '' },
+                      ])
+                    }
+                    className="h-8 px-3 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Plus size={13} />
+                    <span>Thêm cặp</span>
+                  </button>
+                )}
+              </div>
+              <div className="space-y-2">
+                {matchingPairs.map((pair, idx) => (
+                  <div key={pair.id} className="grid grid-cols-12 gap-2 items-center">
+                    <span className="col-span-1 h-9 rounded-lg bg-slate-100 border border-slate-200 font-mono font-bold text-slate-700 flex items-center justify-center">
+                      {idx + 1}
+                    </span>
+                    <input
+                      type="text"
+                      value={pair.left}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setMatchingPairs((prev) =>
+                          prev.map((row, rIdx) => (rIdx === idx ? { ...row, left: val } : row))
+                        );
+                      }}
+                      placeholder={`Cột A - mục ${idx + 1}...`}
+                      className="col-span-5 h-9 px-3 rounded-xl border border-slate-300 bg-white focus:outline-none focus:border-blue-600"
+                    />
+                    <input
+                      type="text"
+                      value={pair.right}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setMatchingPairs((prev) =>
+                          prev.map((row, rIdx) => (rIdx === idx ? { ...row, right: val } : row))
+                        );
+                      }}
+                      placeholder={`Cột B - cặp tương ứng ${idx + 1}...`}
+                      className="col-span-5 h-9 px-3 rounded-xl border border-slate-300 bg-white focus:outline-none focus:border-blue-600"
+                    />
+                    <div className="col-span-1 flex justify-end">
+                      <button
+                        type="button"
+                        disabled={matchingPairs.length <= 2}
+                        onClick={() =>
+                          setMatchingPairs((prev) => prev.filter((_, rIdx) => rIdx !== idx))
+                        }
+                        title="Xóa cặp này"
+                        className="h-9 w-9 rounded-lg border border-slate-200 text-slate-500 hover:bg-rose-50 hover:text-rose-600 hover:border-rose-200 disabled:opacity-30 flex items-center justify-center cursor-pointer disabled:cursor-default"
+                      >
+                        <X size={14} />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <p className="text-[11px] text-slate-500">
+                Tối thiểu 2 cặp, tối đa 8 cặp. Học sinh phải ghép đúng toàn bộ để nhận +1 điểm.
+              </p>
+            </div>
+          ) : qType === 'fill_blank' ? (
+            <div className="space-y-3 p-4 rounded-xl bg-slate-50 border border-slate-200">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold text-slate-800">
+                  Đáp án cho từng ô trống (phát hiện:{' '}
+                  <strong className="text-blue-700 font-mono">{detectedBlankCount}</strong> ô)
+                </span>
+                <span className="text-[11px] text-slate-500">
+                  Có thể ngăn cách nhiều đáp án tương đương bằng dấu | (VD: Hà Nội|Hanoi)
+                </span>
+              </div>
+              {detectedBlankCount === 0 ? (
+                <p className="text-xs text-amber-700">
+                  Chưa có ô trống nào trong nội dung câu hỏi. Hãy bấm nút &ldquo;Chèn ô trống (___)&rdquo; ở phía trên.
+                </p>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {Array.from({ length: Math.min(12, detectedBlankCount) }, (_, idx) => (
+                    <div key={idx} className="space-y-1">
+                      <label className="text-[11px] font-semibold text-slate-600 block">
+                        Ô trống ({idx + 1})
+                      </label>
+                      <input
+                        type="text"
+                        value={blankAnswers[idx] || ''}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setBlankAnswers((prev) => {
+                            const next = [...prev];
+                            next[idx] = val;
+                            return next;
+                          });
+                        }}
+                        placeholder={`Đáp án cho ô (${idx + 1})...`}
+                        className="w-full h-9 px-3 rounded-xl border border-slate-300 bg-white font-semibold focus:outline-none focus:border-blue-600"
+                      />
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          ) : qType !== 'flashcard' ? (
+            <div className="space-y-1 max-w-sm">
               <label className="font-semibold text-slate-700 block">Đáp án chuẩn</label>
               <input
                 type="text"
                 value={correctShort}
                 onChange={(e) => setCorrectShort(e.target.value)}
-                placeholder="VD: 5, -2.5, 3/4..."
+                placeholder={
+                  qType === 'listening'
+                    ? 'VD: library / 你好 / 12:30...'
+                    : 'VD: 5, -2.5, 3/4...'
+                }
                 className="w-full h-9 px-3 rounded-xl border border-slate-300 bg-white font-mono font-bold focus:outline-none focus:border-blue-600"
               />
             </div>
-          )}
+          ) : null}
 
-          {/* File nghe MP3 (tùy chọn, lưu nhị phân trực tiếp tối ưu RAM) */}
-          <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Volume2 size={15} className="text-blue-600 shrink-0" />
-                <label className="font-semibold text-slate-800">
-                  File nghe MP3 cho câu hỏi (tùy chọn, tối đa 15 MB)
+          {/* File nghe MP3 tùy chọn cho các dạng câu hỏi khác (Bài nghe đã có ở trên) */}
+          {qType !== 'listening' && (
+            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Volume2 size={15} className="text-blue-600 shrink-0" />
+                  <label className="font-semibold text-slate-800">
+                    {qType === 'flashcard'
+                      ? 'File phát âm MP3 cho thẻ ghi nhớ (tùy chọn, tối đa 15 MB)'
+                      : 'File nghe MP3 cho câu hỏi (tùy chọn, tối đa 15 MB)'}
+                  </label>
+                </div>
+                <label
+                  className={`h-8 px-3 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                    isUploadingAudio
+                      ? 'bg-slate-200 border-slate-300 text-slate-500 pointer-events-none'
+                      : 'bg-white border-blue-200 text-blue-700 hover:bg-blue-50'
+                  }`}
+                >
+                  <Upload size={13} />
+                  <span>{isUploadingAudio ? 'Đang tải lên...' : 'Tải file MP3'}</span>
+                  <input
+                    type="file"
+                    accept=".mp3,.m4a,.wav,.ogg,audio/mpeg,audio/mp3,audio/wav,audio/mp4,audio/ogg"
+                    onChange={handleAudioFileChange}
+                    className="hidden"
+                  />
                 </label>
               </div>
-              <label
-                className={`h-8 px-3 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
-                  isUploadingAudio
-                    ? 'bg-slate-200 border-slate-300 text-slate-500 pointer-events-none'
-                    : 'bg-white border-blue-200 text-blue-700 hover:bg-blue-50'
-                }`}
-              >
-                <Upload size={13} />
-                <span>{isUploadingAudio ? 'Đang tải lên...' : 'Tải file MP3'}</span>
-                <input
-                  type="file"
-                  accept=".mp3,.m4a,.wav,.ogg,audio/mpeg,audio/mp3,audio/wav,audio/mp4,audio/ogg"
-                  onChange={handleAudioFileChange}
-                  className="hidden"
-                />
-              </label>
-            </div>
 
-            <div className="flex flex-col sm:flex-row gap-2">
-              <input
-                type="text"
-                value={audioUrl}
-                onChange={(e) => setAudioUrl(e.target.value)}
-                placeholder="Hoặc dán đường dẫn https://... tới file MP3"
-                className="flex-1 h-9 px-3 rounded-xl border border-slate-300 bg-white text-xs focus:outline-none focus:border-blue-600"
-              />
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  value={audioUrl}
+                  onChange={(e) => setAudioUrl(e.target.value)}
+                  placeholder="Hoặc dán đường dẫn https://... tới file MP3"
+                  className="flex-1 h-9 px-3 rounded-xl border border-slate-300 bg-white text-xs focus:outline-none focus:border-blue-600"
+                />
+                {audioUrl.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAudioUrl('');
+                      setAudioName('');
+                    }}
+                    className="h-9 px-3 rounded-xl border border-rose-200 bg-white hover:bg-rose-50 text-rose-700 text-xs font-semibold inline-flex items-center justify-center gap-1 cursor-pointer shrink-0"
+                  >
+                    <X size={13} />
+                    <span>Gỡ file nghe</span>
+                  </button>
+                )}
+              </div>
+
               {audioUrl.trim() && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAudioUrl('');
-                    setAudioName('');
-                  }}
-                  className="h-9 px-3 rounded-xl border border-rose-200 bg-white hover:bg-rose-50 text-rose-700 text-xs font-semibold inline-flex items-center justify-center gap-1 cursor-pointer shrink-0"
-                >
-                  <X size={13} />
-                  <span>Gỡ file nghe</span>
-                </button>
+                <GameAudioPlayer audioUrl={audioUrl} audioName={audioName} compact />
               )}
             </div>
-
-            {audioUrl.trim() && (
-              <GameAudioPlayer audioUrl={audioUrl} audioName={audioName} compact />
-            )}
-          </div>
+          )}
 
           <div className="space-y-1">
             <label className="font-semibold text-slate-700 block">
-              Giải thích ngắn gọn (tùy chọn)
+              {qType === 'flashcard'
+                ? 'Ví dụ / ghi chú cách dùng (hiển thị ở mặt sau khi lật thẻ, tùy chọn)'
+                : 'Giải thích ngắn gọn (tùy chọn)'}
             </label>
             <textarea
               rows={2}
               value={explanation}
               onChange={(e) => setExplanation(e.target.value)}
-              placeholder="Ghi chú lời giải nội bộ dành cho giáo viên (không công bố cho học sinh)..."
+              placeholder={
+                qType === 'flashcard'
+                  ? subject === 'Tiếng Trung'
+                    ? 'VD: 你好，很高兴认识你！ (Xin chào, rất vui được gặp bạn!)'
+                    : 'VD: She showed great resilience after the setback.'
+                  : 'Ghi chú lời giải nội bộ dành cho quản trị viên (không công bố cho học sinh)...'
+              }
               className="w-full p-3 rounded-xl border border-slate-300 bg-white focus:outline-none focus:border-blue-600"
             />
           </div>
@@ -995,171 +1314,6 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
               </span>
             </button>
           </div>
-        </div>
-      )}
-
-      {/* 3. LẤY TỪ ĐỀ THI / NGÂN HÀNG CÓ SẴN */}
-      {subTab === 'import' && (
-        <div className="p-5 rounded-2xl bg-white border border-slate-200 space-y-4 text-xs">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100">
-              <button
-                type="button"
-                onClick={() => {
-                  setImportSource('exams');
-                  setSelectedImportIds(new Set());
-                }}
-                className={`px-3 py-1.5 rounded-lg font-semibold cursor-pointer ${
-                  importSource === 'exams' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
-                }`}
-              >
-                Từ Kho Đề Thi ({examsList.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setImportSource('bank');
-                  setSelectedImportIds(new Set());
-                }}
-                className={`px-3 py-1.5 rounded-lg font-semibold cursor-pointer ${
-                  importSource === 'bank' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
-                }`}
-              >
-                Từ Ngân Hàng Câu Hỏi ({questionBank.length})
-              </button>
-            </div>
-
-            <div className="flex items-center gap-2 flex-wrap">
-              <select
-                value={importSubject}
-                onChange={(e) => setImportSubject(normalizeGameSubject(e.target.value))}
-                className="h-9 px-2.5 rounded-xl border border-slate-300 bg-white"
-              >
-                {GAME_SUBJECTS.map((s) => (
-                  <option key={s} value={s}>
-                    {s}
-                  </option>
-                ))}
-              </select>
-              <select
-                value={importGrade}
-                onChange={(e) => setImportGrade(Number(e.target.value) as 10 | 11 | 12)}
-                className="h-9 px-2.5 rounded-xl border border-slate-300 bg-white"
-                title="Khối mặc định nếu câu hỏi chưa gắn khối"
-              >
-                <option value={10}>Mặc định Khối 10</option>
-                <option value={11}>Mặc định Khối 11</option>
-                <option value={12}>Mặc định Khối 12</option>
-              </select>
-            </div>
-          </div>
-
-          {importSource === 'exams' && (
-            <select
-              value={selectedExam?.id || ''}
-              onChange={(e) => {
-                setSelectedExamId(e.target.value);
-                setSelectedImportIds(new Set());
-              }}
-              className="w-full h-9 px-3 rounded-xl border border-slate-300 bg-white font-semibold"
-            >
-              {examsList.length === 0 ? (
-                <option value="">Chưa có đề thi nào trong kho</option>
-              ) : (
-                examsList.map((ex) => (
-                  <option key={ex.id} value={ex.id}>
-                    {ex.title} (Khối {ex.grade === 'tong_hop' ? 'Tổng hợp' : ex.grade})
-                  </option>
-                ))
-              )}
-            </select>
-          )}
-
-          {importCandidates.length === 0 ? (
-            <div className="p-6 rounded-xl bg-slate-50 border border-dashed border-slate-300 text-center text-slate-500">
-              Nguồn này hiện chưa có câu hỏi Trắc nghiệm, Đúng / Sai hoặc Trả lời ngắn phù hợp.
-            </div>
-          ) : (
-            <>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-slate-600 tabular-nums">
-                  Tìm thấy {importCandidates.length} câu phù hợp · Đã chọn{' '}
-                  <strong className="text-blue-700">{selectedImportIds.size}</strong>
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (selectedImportIds.size === importCandidates.length) {
-                      setSelectedImportIds(new Set());
-                    } else {
-                      setSelectedImportIds(new Set(importCandidates.map((c) => c.id)));
-                    }
-                  }}
-                  className="text-xs font-semibold text-blue-600 hover:underline cursor-pointer"
-                >
-                  {selectedImportIds.size === importCandidates.length
-                    ? 'Bỏ chọn tất cả'
-                    : 'Chọn tất cả'}
-                </button>
-              </div>
-
-              <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 rounded-xl border border-slate-200">
-                {importCandidates.map((c) => {
-                  const checked = selectedImportIds.has(c.id);
-                  return (
-                    <label
-                      key={c.id}
-                      className={`p-3 flex items-start gap-3 cursor-pointer ${
-                        checked ? 'bg-blue-50/70' : 'hover:bg-slate-50'
-                      }`}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={(e) => {
-                          const next = new Set(selectedImportIds);
-                          if (e.target.checked) next.add(c.id);
-                          else next.delete(c.id);
-                          setSelectedImportIds(next);
-                        }}
-                        className="mt-1 w-4 h-4 rounded border-slate-300 text-blue-600 cursor-pointer"
-                      />
-                      <div className="min-w-0 flex-1 space-y-0.5">
-                        <div className="text-[11px] text-slate-500">
-                          Khối {c.grade} ·{' '}
-                          {c.question.part === 'part_1_mcq'
-                            ? 'Trắc nghiệm'
-                            : c.question.part === 'part_2_true_false'
-                              ? 'Đúng / Sai'
-                              : 'Trả lời ngắn'}{' '}
-                          · {c.topic}
-                        </div>
-                        <div className="text-slate-800 line-clamp-2">
-                          <MathView math={c.question.prompt} />
-                        </div>
-                      </div>
-                    </label>
-                  );
-                })}
-              </div>
-
-              <div className="flex justify-end">
-                <button
-                  type="button"
-                  disabled={isSaving || selectedImportIds.size === 0}
-                  onClick={handleImportSelected}
-                  className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Upload size={14} />
-                  <span>
-                    {isSaving
-                      ? 'Đang nhập...'
-                      : `Đưa ${selectedImportIds.size} câu vào Trò Chơi`}
-                  </span>
-                </button>
-              </div>
-            </>
-          )}
         </div>
       )}
 
@@ -1323,13 +1477,26 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
                       </div>
                       <div className="text-xs font-medium text-slate-900 line-clamp-2">
                         <MathView math={q.prompt} />
+                        {q.type === 'flashcard' && q.phonetic && (
+                          <span className="ml-2 text-slate-500 font-normal">{q.phonetic}</span>
+                        )}
                       </div>
                       <div className="text-[11px] text-slate-500">
-                        Đáp án:{' '}
+                        {q.type === 'flashcard'
+                          ? 'Mặt sau: '
+                          : q.type === 'matching'
+                            ? 'Cặp đúng: '
+                            : 'Đáp án: '}
                         <strong className="font-mono text-emerald-700">
                           {q.type === 'true_false'
                             ? formatTrueFalseReadable(q.tfItems, q.correctAnswer)
-                            : q.correctAnswer}
+                            : q.type === 'matching'
+                              ? formatMatchingReadable(q.matchingPairs, q.correctAnswer)
+                              : q.type === 'fill_blank' && Array.isArray(q.blankAnswers)
+                                ? q.blankAnswers
+                                    .map((ans, idx) => `(${idx + 1}) ${ans}`)
+                                    .join(' · ')
+                                : q.correctAnswer}
                         </strong>
                       </div>
                     </div>
