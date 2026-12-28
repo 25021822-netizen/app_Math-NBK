@@ -23,8 +23,16 @@ import {
   getGameQuestionTypeLabel,
 } from './gamePool';
 import {
+  buildFullSubjectLatexTemplate,
+  getGameSubjectLatexTemplate,
+} from './gameLatexTemplates';
+import {
   AlertTriangle,
+  Check,
   CheckCircle2,
+  Code2,
+  Copy,
+  Download,
   Edit3,
   FileText,
   Plus,
@@ -43,7 +51,7 @@ interface GameQuestionManagerPanelProps {
   onClearAllQuestions: () => Promise<{ success: boolean; deletedCount: number; error?: string }>;
 }
 
-type UploadSubTab = 'manual' | 'bulk';
+type UploadSubTab = 'manual' | 'bulk' | 'templates';
 const PAGE_SIZE = 30;
 
 const DIFF_LABELS: Record<QuestionDifficulty, string> = {
@@ -222,6 +230,46 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [confirmClearAll, setConfirmClearAll] = useState<boolean>(false);
   const [isClearingAll, setIsClearingAll] = useState<boolean>(false);
+
+  // Mẫu LaTeX theo môn & dạng câu hỏi
+  const [templateSubject, setTemplateSubject] = useState<GameSubject>('Toán Học');
+  const [templateTypeFilter, setTemplateTypeFilter] = useState<'all' | GameQuestionType>('all');
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  const activeSubjectTemplate = useMemo(
+    () => getGameSubjectLatexTemplate(templateSubject),
+    [templateSubject]
+  );
+
+  const visibleTemplateSections = useMemo(() => {
+    if (templateTypeFilter === 'all') return activeSubjectTemplate.sections;
+    return activeSubjectTemplate.sections.filter((s) => s.type === templateTypeFilter);
+  }, [activeSubjectTemplate, templateTypeFilter]);
+
+  const handleCopyTemplate = async (key: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      window.setTimeout(() => {
+        setCopiedKey((prev) => (prev === key ? null : prev));
+      }, 1800);
+    } catch {
+      setNotice({ type: 'error', text: 'Trình duyệt không cho phép sao chép tự động.' });
+    }
+  };
+
+  const handleDownloadSubjectLatex = () => {
+    const content = buildFullSubjectLatexTemplate(templateSubject);
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `mau-latex-tro-choi-${activeSubjectTemplate.slug}.tex`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
 
   const detectedBlankCount = useMemo(() => countFillBlanks(prompt), [prompt]);
 
@@ -589,6 +637,7 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
             [
               { id: 'manual' as const, label: 'Thêm từng câu', icon: Plus },
               { id: 'bulk' as const, label: 'Nhập nhanh nhiều câu', icon: FileText },
+              { id: 'templates' as const, label: 'Mẫu LaTeX', icon: Code2 },
             ] as const
           ).map((t) => {
             const Icon = t.icon;
@@ -1313,6 +1362,161 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
                   : `Tải lên ${bulkParsedPreview.length} câu hỏi`}
               </span>
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* 3. MẪU LATEX THEO TỪNG MÔN & TỪNG DẠNG CÂU HỎI (2-3 CÂU MẪU/DẠNG) */}
+      {subTab === 'templates' && (
+        <div className="p-5 rounded-2xl bg-white border border-slate-200 space-y-5 text-xs">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="space-y-1">
+              <h4 className="font-bold text-sm text-slate-900">
+                Mẫu LaTeX câu hỏi trò chơi theo từng môn
+              </h4>
+              <p className="text-slate-500">
+                Chọn môn học để xem, sao chép hoặc tải file <code className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-mono">.tex</code> (mỗi dạng có sẵn 2–3 câu mẫu; riêng Tiếng Anh &amp; Tiếng Trung có thêm Thẻ ghi nhớ và Bài nghe MP3).
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  handleCopyTemplate(
+                    `all_${templateSubject}`,
+                    buildFullSubjectLatexTemplate(templateSubject)
+                  )
+                }
+                className="px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 font-semibold flex items-center gap-1.5 cursor-pointer"
+              >
+                {copiedKey === `all_${templateSubject}` ? (
+                  <>
+                    <Check size={14} className="text-emerald-600" />
+                    <span className="text-emerald-700">Đã sao chép cả môn</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy size={14} />
+                    <span>Sao chép cả môn</span>
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={handleDownloadSubjectLatex}
+                className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold flex items-center gap-1.5 cursor-pointer"
+              >
+                <Download size={14} />
+                <span>Tải file .tex</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Chọn môn học */}
+          <div className="space-y-1.5">
+            <span className="font-semibold text-slate-700 block">Chọn môn học (10 môn)</span>
+            <div className="flex flex-wrap gap-1.5">
+              {GAME_SUBJECTS.map((subj) => {
+                const isSelected = templateSubject === subj;
+                return (
+                  <button
+                    key={subj}
+                    type="button"
+                    onClick={() => {
+                      setTemplateSubject(subj);
+                      setTemplateTypeFilter('all');
+                    }}
+                    className={`px-3 py-1.5 rounded-xl font-semibold border transition-colors cursor-pointer whitespace-nowrap ${
+                      isSelected
+                        ? 'bg-blue-600 border-blue-600 text-white'
+                        : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    {subj}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Lọc theo dạng câu hỏi */}
+          <div className="space-y-1.5">
+            <span className="font-semibold text-slate-700 block">
+              Lọc theo dạng câu hỏi ({activeSubjectTemplate.sections.length} dạng)
+            </span>
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                onClick={() => setTemplateTypeFilter('all')}
+                className={`px-2.5 py-1 rounded-lg font-semibold border cursor-pointer transition-colors ${
+                  templateTypeFilter === 'all'
+                    ? 'bg-slate-900 border-slate-900 text-white'
+                    : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                Tất cả dạng
+              </button>
+              {activeSubjectTemplate.sections.map((sec) => (
+                <button
+                  key={sec.type}
+                  type="button"
+                  onClick={() => setTemplateTypeFilter(sec.type)}
+                  className={`px-2.5 py-1 rounded-lg font-semibold border cursor-pointer transition-colors ${
+                    templateTypeFilter === sec.type
+                      ? 'bg-slate-900 border-slate-900 text-white'
+                      : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  {sec.label} ({sec.count} câu)
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Danh sách block LaTeX theo từng dạng */}
+          <div className="space-y-4">
+            {visibleTemplateSections.map((sec) => {
+              const secKey = `${templateSubject}_${sec.type}`;
+              const isCopied = copiedKey === secKey;
+              return (
+                <div
+                  key={secKey}
+                  className="rounded-2xl border border-slate-200 overflow-hidden bg-slate-50/60"
+                >
+                  <div className="px-4 py-2.5 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                    <div className="space-y-0.5">
+                      <div className="flex items-center gap-2">
+                        <span className="font-bold text-slate-900">{sec.label}</span>
+                        <span className="px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 text-[11px] font-semibold">
+                          {sec.count} câu mẫu
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-500">{sec.note}</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleCopyTemplate(secKey, sec.latex)}
+                      className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold flex items-center gap-1.5 cursor-pointer shrink-0"
+                    >
+                      {isCopied ? (
+                        <>
+                          <Check size={13} className="text-emerald-600" />
+                          <span className="text-emerald-700">Đã sao chép</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy size={13} />
+                          <span>Sao chép mẫu</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                  <pre className="p-4 text-[11px] leading-relaxed font-mono text-slate-800 overflow-x-auto whitespace-pre-wrap">
+                    {sec.latex}
+                  </pre>
+                </div>
+              );
+            })}
           </div>
         </div>
       )}

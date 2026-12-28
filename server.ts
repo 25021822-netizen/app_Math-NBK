@@ -40,8 +40,8 @@ dotenv.config();
 const app = express();
 const PORT = parseInt(process.env.PORT || '3000', 10);
 
-app.use(express.json({ limit: '500mb' }));
-app.use(express.urlencoded({ limit: '500mb', extended: true }));
+app.use(express.json({ limit: '50mb' }));
+app.use(express.urlencoded({ limit: '50mb', extended: true }));
 
 // Khởi tạo Gemini AI Client phía Server theo chuẩn @google/genai
 const apiKey = (process.env.GEMINI_API_KEY || '').trim();
@@ -3680,6 +3680,7 @@ interface ServerDatabase {
   deletedLessonIds?: string[];
   deletedSubmissionIds?: string[];
   deletedCheatLogIds?: string[];
+  deletedGameQuestionIds?: string[];
   adminBroadcasts?: any[];
   deletedBroadcastIds?: string[];
   userNotifications?: Record<string, any[]>;
@@ -3960,6 +3961,7 @@ function getCleanInitialDb(): ServerDatabase {
     deletedLessonIds: [],
     deletedSubmissionIds: [],
     deletedCheatLogIds: [],
+    deletedGameQuestionIds: [],
     adminBroadcasts: [],
     deletedBroadcastIds: [],
     userNotifications: {},
@@ -3998,6 +4000,7 @@ function loadDatabase(): ServerDatabase {
     parsed.exams = (parsed.exams || []).filter((e: any) => e && e.id && e.id !== 'exam_bgd_2025_01' && !deletedExamSet.has(e.id));
     const parsedExamMap = new Map<string, any>();
     parsed.exams.forEach((e: any) => parsedExamMap.set(e.id, e));
+    const hasLoadedExams = parsed.exams.length > 0;
     parsed.classrooms = (parsed.classrooms || [])
       .filter((cls: any) => cls && typeof cls === 'object' && cls.id && !deletedClassSet.has(cls.id))
       .map((cls: any) => {
@@ -4005,7 +4008,7 @@ function loadDatabase(): ServerDatabase {
           ? Array.from(new Set(cls.assignedExamIds)).filter((eid: any) => {
               if (typeof eid !== 'string' || !eid || deletedExamSet.has(eid)) return false;
               const ex = parsedExamMap.get(eid);
-              if (!ex) return true;
+              if (!ex) return !hasLoadedExams;
               if (ex.distributionType === 'repository') return false;
               if (Array.isArray(ex.targetClassIds) && ex.targetClassIds.length > 0 && !ex.targetClassIds.includes(cls.id)) return false;
               return true;
@@ -4017,7 +4020,11 @@ function loadDatabase(): ServerDatabase {
       (l: any) => l && l.id && !deletedLessonSet.has(l.id) && (!l.classId || !deletedClassSet.has(l.classId))
     );
     parsed.questionBank = Array.isArray(parsed.questionBank) ? parsed.questionBank : [];
-    parsed.gameQuestions = Array.isArray(parsed.gameQuestions) ? parsed.gameQuestions : [];
+    parsed.deletedGameQuestionIds = Array.isArray(parsed.deletedGameQuestionIds) ? parsed.deletedGameQuestionIds : [];
+    const deletedGameQSet = new Set(parsed.deletedGameQuestionIds);
+    parsed.gameQuestions = (Array.isArray(parsed.gameQuestions) ? parsed.gameQuestions : []).filter(
+      (it: any) => it && it.id && !deletedGameQSet.has(it.id)
+    );
     parsed.gameLeaderboard =
       parsed.gameLeaderboard && typeof parsed.gameLeaderboard === 'object' && !Array.isArray(parsed.gameLeaderboard)
         ? parsed.gameLeaderboard
@@ -4093,7 +4100,9 @@ function saveDatabase(db: ServerDatabase) {
       fs.mkdirSync(DB_DIR, { recursive: true });
     }
     db.lastUpdated = new Date().toISOString();
-    fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2), 'utf-8');
+    const tmpFile = `${DB_FILE}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmpFile, JSON.stringify(db), 'utf-8');
+    fs.renameSync(tmpFile, DB_FILE);
   } catch (err) {
     console.error('Lỗi ghi database.json:', err);
   }
@@ -4365,6 +4374,7 @@ async function hydrateDatabaseFromFirestoreOnBoot() {
       deletedExamsMetaRes,
       deletedClassesMetaRes,
       deletedLessonsMetaRes,
+      deletedGameQuestionsMetaRes,
       adminConfigMetaRes,
       passwordResetMetaRes,
       usersRes,
@@ -4383,6 +4393,7 @@ async function hydrateDatabaseFromFirestoreOnBoot() {
       getDoc(doc(fsDb, 'meta', 'deleted_exams')),
       getDoc(doc(fsDb, 'meta', 'deleted_classrooms')),
       getDoc(doc(fsDb, 'meta', 'deleted_lessons')),
+      getDoc(doc(fsDb, 'meta', 'deleted_game_questions')),
       getDoc(doc(fsDb, 'system_settings', 'admin_config')),
       getDoc(doc(fsDb, 'system_settings', 'password_reset_requests')),
       getDocs(collection(fsDb, 'users')),
@@ -4442,6 +4453,20 @@ async function hydrateDatabaseFromFirestoreOnBoot() {
       }
     }
     serverDb.deletedLessonIds = Array.from(deletedLessonSet).slice(-500);
+
+    const deletedGameQuestionSet = new Set<string>(serverDb.deletedGameQuestionIds || []);
+    if (deletedGameQuestionsMetaRes.status === 'fulfilled' && deletedGameQuestionsMetaRes.value.exists()) {
+      const ids = deletedGameQuestionsMetaRes.value.data()?.ids;
+      if (Array.isArray(ids)) {
+        ids.forEach((id: unknown) => {
+          if (typeof id === 'string' && id && !deletedGameQuestionSet.has(id)) {
+            deletedGameQuestionSet.add(id);
+            changed = true;
+          }
+        });
+      }
+    }
+    serverDb.deletedGameQuestionIds = Array.from(deletedGameQuestionSet).slice(-2000);
 
     if (adminConfigMetaRes.status === 'fulfilled' && adminConfigMetaRes.value.exists()) {
       const cfg = adminConfigMetaRes.value.data();
@@ -4812,12 +4837,12 @@ async function hydrateDatabaseFromFirestoreOnBoot() {
     if (gameQuestionsRes.status === 'fulfilled') {
       const gqMap = new Map<string, any>();
       (serverDb.gameQuestions || []).forEach((it: any) => {
-        if (it && it.id) gqMap.set(it.id, it);
+        if (it && it.id && !deletedGameQuestionSet.has(it.id)) gqMap.set(it.id, it);
       });
       gameQuestionsRes.value.forEach((d) => {
         const raw = d.data();
         const gid = String(raw?.id || d.id || '').trim();
-        if (!raw || !gid) return;
+        if (!raw || !gid || deletedGameQuestionSet.has(gid)) return;
         const existing = gqMap.get(gid);
         const normalized = { ...raw, id: gid };
         if (!existing || JSON.stringify(normalized) !== JSON.stringify(existing)) {
@@ -4908,6 +4933,7 @@ async function hydrateDatabaseFromFirestoreOnBoot() {
       deletedLessonsMetaRes,
       adminConfigMetaRes,
       passwordResetMetaRes,
+      deletedGameQuestionsMetaRes,
       usersRes,
       classroomsRes,
       examsRes,
@@ -7589,6 +7615,10 @@ app.post('/api/db/game/questions/save', (req, res) => {
   serverDb.gameQuestions = Array.from(map.values()).sort(
     (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
   );
+  if (Array.isArray(serverDb.deletedGameQuestionIds) && serverDb.deletedGameQuestionIds.length > 0) {
+    const savedIds = new Set(items.map((raw: any) => String(raw?.id || '').trim()).filter(Boolean));
+    serverDb.deletedGameQuestionIds = serverDb.deletedGameQuestionIds.filter((id) => !savedIds.has(id));
+  }
   if (replacedAudioUrls.length > 0) {
     cleanupOrphanedGameAudioFiles(replacedAudioUrls);
   }
@@ -7615,6 +7645,9 @@ app.post('/api/db/game/questions/delete', (req, res) => {
     }
     return true;
   });
+  serverDb.deletedGameQuestionIds = Array.from(
+    new Set([...(serverDb.deletedGameQuestionIds || []), targetId])
+  ).slice(-2000);
   if (removedAudioUrls.length > 0) {
     cleanupOrphanedGameAudioFiles(removedAudioUrls);
   }
@@ -7635,6 +7668,11 @@ app.post('/api/db/game/questions/clear', (req, res) => {
     .map((it: any) => (typeof it?.audioUrl === 'string' ? it.audioUrl : ''))
     .filter(Boolean);
   serverDb.gameQuestions = [];
+  if (deletedIds.length > 0) {
+    serverDb.deletedGameQuestionIds = Array.from(
+      new Set([...(serverDb.deletedGameQuestionIds || []), ...deletedIds])
+    ).slice(-2000);
+  }
   const removedAudioFiles = cleanupOrphanedGameAudioFiles(removedAudioUrls);
   serverDb.version = (serverDb.version || 1) + 1;
   saveDatabase(serverDb);

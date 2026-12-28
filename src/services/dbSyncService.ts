@@ -5955,9 +5955,7 @@ export function startDbPolling(
       });
       if (res.ok) {
         const json = await res.json();
-        if (typeof json.version === 'number') {
-          lastSyncedServerVersion = json.version;
-        }
+        const nextServerVersion = typeof json.version === 'number' ? json.version : null;
         if (json.success && json.data) {
           let hasChanges = false;
 
@@ -6368,6 +6366,24 @@ export function startDbPolling(
               hasChanges = true;
             }
           }
+          if (Array.isArray(json.data.deletedGameQuestionIds)) {
+            let deletedGqChanged = false;
+            json.data.deletedGameQuestionIds.forEach((delId: unknown) => {
+              if (typeof delId === 'string' && delId && !DELETED_GAME_QUESTION_IDS.has(delId)) {
+                DELETED_GAME_QUESTION_IDS.add(delId);
+                deletedGqChanged = true;
+              }
+            });
+            if (deletedGqChanged) {
+              const filteredGq = (stateAccumulator.gameQuestions || []).filter(
+                (it) => it && it.id && !DELETED_GAME_QUESTION_IDS.has(it.id)
+              );
+              if (filteredGq.length !== (stateAccumulator.gameQuestions || []).length) {
+                stateAccumulator.gameQuestions = filteredGq;
+              }
+              hasChanges = true;
+            }
+          }
           if (Array.isArray(json.data.gameQuestions)) {
             const gqMap = new Map<string, GameQuestion>();
             (stateAccumulator.gameQuestions || []).forEach((it) => {
@@ -6425,10 +6441,15 @@ export function startDbPolling(
           if (hasChanges) {
             dispatchUpdate();
           }
+          if (nextServerVersion !== null) {
+            lastSyncedServerVersion = nextServerVersion;
+          }
         }
       }
-    } catch {
-      // offline
+    } catch (err) {
+      if (err instanceof Error && !/failed to fetch|networkerror|aborted/i.test(err.message)) {
+        console.warn('[dbSync] Lỗi đồng bộ fallbackPoll:', err.message);
+      }
     }
   };
 
