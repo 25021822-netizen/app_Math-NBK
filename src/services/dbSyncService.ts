@@ -5953,6 +5953,68 @@ export function startDbPolling(
             }
           }
 
+          // Đồng bộ Bài nộp thi (submissions) từ Server DB (đảm bảo dữ liệu đầy đủ khi tắt Firestore listener để tiết kiệm lượt đọc)
+          if (Array.isArray(json.data.submissions)) {
+            const subMap = new Map<string, StudentExamSubmission>();
+            (stateAccumulator.submissions || []).forEach((s) => {
+              if (
+                s &&
+                s.id &&
+                !deletedSubmissionIdsSet.has(s.id) &&
+                !deletedExamIdsSet.has(s.examId) &&
+                !isPracticeWrongBankSubmission(s)
+              ) {
+                subMap.set(s.id, s);
+              }
+            });
+            (json.data.submissions as StudentExamSubmission[]).forEach((s) => {
+              if (
+                s &&
+                s.id &&
+                !deletedSubmissionIdsSet.has(s.id) &&
+                !deletedExamIdsSet.has(s.examId) &&
+                !isPracticeWrongBankSubmission(s)
+              ) {
+                subMap.set(s.id, s);
+              }
+            });
+            const mergedSubs = Array.from(subMap.values()).sort(
+              (a, b) => new Date(b.submittedAt || 0).getTime() - new Date(a.submittedAt || 0).getTime()
+            );
+            if (
+              mergedSubs.length !== stateAccumulator.submissions.length ||
+              JSON.stringify(mergedSubs) !== JSON.stringify(stateAccumulator.submissions)
+            ) {
+              stateAccumulator.submissions = mergedSubs;
+              hasChanges = true;
+            }
+          }
+
+          // Đồng bộ Nhật ký giám sát thi (cheatLogs) từ Server DB
+          if (Array.isArray(json.data.cheatLogs)) {
+            const logMap = new Map<string, CheatLog>();
+            (stateAccumulator.cheatLogs || []).forEach((l) => {
+              if (l && l.id && !deletedCheatLogIdsSet.has(l.id) && !deletedExamIdsSet.has(l.examId)) {
+                logMap.set(l.id, l);
+              }
+            });
+            (json.data.cheatLogs as CheatLog[]).forEach((l) => {
+              if (l && l.id && !deletedCheatLogIdsSet.has(l.id) && !deletedExamIdsSet.has(l.examId)) {
+                logMap.set(l.id, l);
+              }
+            });
+            const mergedLogs = Array.from(logMap.values()).sort(
+              (a, b) => new Date(b.timestamp || 0).getTime() - new Date(a.timestamp || 0).getTime()
+            );
+            if (
+              mergedLogs.length !== stateAccumulator.cheatLogs.length ||
+              JSON.stringify(mergedLogs) !== JSON.stringify(stateAccumulator.cheatLogs)
+            ) {
+              stateAccumulator.cheatLogs = mergedLogs;
+              hasChanges = true;
+            }
+          }
+
           // Đồng bộ Users (hợp nhất an toàn, không bao giờ xóa danh sách tài khoản đã tải từ Firestore)
           if (json.data.users && Array.isArray(json.data.users) && json.data.users.length > 0) {
             const userMap = new Map<string, UserProfile>();
