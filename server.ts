@@ -6335,6 +6335,21 @@ app.post('/api/db/user/update', async (req, res) => {
   }
 
   const { password: rawPass, hasPassword: _hp, ...incomingFields } = user;
+  if (typeof incomingFields.name === 'string') {
+    const trimmedName = incomingFields.name.trim();
+    if (trimmedName.length < 2 || trimmedName.length > 100) {
+      return res.status(400).json({ success: false, error: 'Họ và tên phải có từ 2 đến 100 ký tự!' });
+    }
+    incomingFields.name = trimmedName;
+  }
+  if (incomingFields.grade !== undefined) {
+    const parsedGrade = Number(incomingFields.grade);
+    if (parsedGrade !== 10 && parsedGrade !== 11 && parsedGrade !== 12) {
+      return res.status(400).json({ success: false, error: 'Khối học chỉ chấp nhận 10, 11 hoặc 12!' });
+    }
+    incomingFields.grade = parsedGrade;
+  }
+
   const trimmedPass = typeof rawPass === 'string' ? rawPass.trim() : '';
   if (trimmedPass && trimmedPass.length < 8) {
     return res.status(400).json({ success: false, error: 'Mật khẩu phải có tối thiểu 8 ký tự!' });
@@ -6389,6 +6404,20 @@ app.post('/api/db/user/update', async (req, res) => {
       delete savedRecord.password;
     }
     serverDb.users.unshift(savedRecord);
+  }
+
+  // Đồng bộ tên & khối học mới sang bảng xếp hạng trò chơi trong bộ nhớ (không tốn lượt đọc/ghi Firestore)
+  if (serverDb.gameLeaderboard && typeof serverDb.gameLeaderboard === 'object' && savedRecord?.id) {
+    Object.values(serverDb.gameLeaderboard).forEach((entry: any) => {
+      if (entry && entry.studentId === savedRecord.id) {
+        if (typeof savedRecord.name === 'string' && savedRecord.name.trim()) {
+          entry.studentName = savedRecord.name.trim();
+        }
+        if (savedRecord.grade === 10 || savedRecord.grade === 11 || savedRecord.grade === 12) {
+          entry.grade = savedRecord.grade;
+        }
+      }
+    });
   }
 
   serverDb.version = (serverDb.version || 1) + 1;

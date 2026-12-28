@@ -48,6 +48,7 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
 }) => {
   const isTeacher = userProfile.role === 'teacher';
   const isAdmin = userProfile.role === 'admin';
+  const isStudent = !isTeacher && !isAdmin;
 
   // Form edit states
   const [name, setName] = useState(userProfile.name);
@@ -67,6 +68,7 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
   );
 
   const [saveSuccessMessage, setSaveSuccessMessage] = useState<string | null>(null);
+  const [saveErrorMessage, setSaveErrorMessage] = useState<string | null>(null);
 
   // Trạng thái mật khẩu đã mã hóa (không đọc mật khẩu thô ở client)
   const hasProtectedPassword = userProfile.hasPassword !== false;
@@ -137,13 +139,30 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
 
   const handleSaveProfile = (e: React.FormEvent) => {
     e.preventDefault();
+    setSaveErrorMessage(null);
+    setSaveSuccessMessage(null);
+
+    const trimmedName = name.trim();
+    const safeGrade: 10 | 11 | 12 = grade === 10 || grade === 11 || grade === 12 ? grade : userProfile.grade;
+
+    if (isStudent) {
+      if (trimmedName.length < 2) {
+        setSaveErrorMessage('Họ và tên phải có tối thiểu 2 ký tự.');
+        return;
+      }
+      if (trimmedName.length > 100) {
+        setSaveErrorMessage('Họ và tên không được vượt quá 100 ký tự.');
+        return;
+      }
+    }
+
     const updated: UserProfile = {
       ...userProfile,
-      name: userProfile.name, // Cố định theo quy định, không cho phép sửa họ tên
+      name: isStudent ? trimmedName : userProfile.name,
       email: email.trim(),
       phone: phone.trim(),
       schoolName: schoolName.trim(),
-      grade: userProfile.grade, // Cố định theo quy định, không cho phép sửa khối lớp
+      grade: isStudent ? safeGrade : userProfile.grade,
       subject: userProfile.subject, // Cố định theo môn giảng dạy khi tạo tài khoản
       bio: bio.trim(),
       avatar: avatarUrl.trim(),
@@ -254,6 +273,13 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
         <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold flex items-center gap-2 animate-in fade-in duration-200">
           <CheckCircle2 size={18} />
           <span>{saveSuccessMessage}</span>
+        </div>
+      )}
+
+      {saveErrorMessage && (
+        <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-bold flex items-center gap-2 animate-in fade-in duration-200">
+          <AlertTriangle size={18} />
+          <span>{saveErrorMessage}</span>
         </div>
       )}
 
@@ -393,25 +419,43 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
 
         {/* Grid Inputs */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
-          {/* Họ và tên: Cố định theo quy định bảo mật GDPT, KHÔNG CHO PHÉP SỬA */}
+          {/* Họ và tên: Học sinh được phép đổi tên; giáo viên & admin giữ cố định */}
           <div className="space-y-1">
             <div className="flex items-center justify-between">
               <label className="font-bold text-slate-700">Họ và tên *</label>
-              <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full">
-                <Lock size={10} />
-                <span>Không cho phép sửa</span>
-              </span>
+              {!isStudent && (
+                <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full">
+                  <Lock size={10} />
+                  <span>Không cho phép sửa</span>
+                </span>
+              )}
             </div>
-            <div className="relative">
+            {isStudent ? (
               <input
                 type="text"
-                value={userProfile.name}
-                readOnly
-                disabled
-                className="w-full h-11 px-3.5 pr-9 rounded-xl border border-slate-300 bg-slate-100/90 text-slate-800 font-bold cursor-not-allowed select-none shadow-inner"
+                value={name}
+                onChange={(e) => {
+                  setName(e.target.value);
+                  if (saveErrorMessage) setSaveErrorMessage(null);
+                }}
+                minLength={2}
+                maxLength={100}
+                placeholder="Nhập họ và tên của bạn..."
+                className="w-full h-11 px-3.5 rounded-xl border border-slate-300 bg-white text-slate-900 font-semibold focus:border-blue-600 focus:outline-none"
+                required
               />
-              <Lock size={15} className="absolute right-3 top-3 text-slate-400" />
-            </div>
+            ) : (
+              <div className="relative">
+                <input
+                  type="text"
+                  value={userProfile.name}
+                  readOnly
+                  disabled
+                  className="w-full h-11 px-3.5 pr-9 rounded-xl border border-slate-300 bg-slate-100/90 text-slate-800 font-bold cursor-not-allowed select-none shadow-inner"
+                />
+                <Lock size={15} className="absolute right-3 top-3 text-slate-400" />
+              </div>
+            )}
           </div>
 
           <div className="space-y-1">
@@ -450,17 +494,19 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
             />
           </div>
 
-          {/* Khối Lớp Đang Học / Môn Giảng Dạy: Cố định theo tài khoản đã đăng ký (ẩn với Admin) */}
+          {/* Khối Lớp Đang Học (học sinh được phép đổi) / Môn Giảng Dạy (giáo viên cố định, ẩn với Admin) */}
           {!isAdmin && (
             <div className="space-y-1 sm:col-span-2">
               <div className="flex items-center justify-between">
                 <label className="font-bold text-slate-700">
                   {isTeacher ? 'Môn Giảng Dạy *' : 'Khối Lớp Đang Học *'}
                 </label>
-                <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full">
-                  <Lock size={10} />
-                  <span>Không cho phép sửa</span>
-                </span>
+                {isTeacher && (
+                  <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full">
+                    <Lock size={10} />
+                    <span>Không cho phép sửa</span>
+                  </span>
+                )}
               </div>
               {isTeacher ? (
                 <div className="space-y-1">
@@ -476,18 +522,21 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
                   </div>
                 </div>
               ) : (
-                <div className="space-y-1">
-                  <div className="relative">
-                    <input
-                      type="text"
-                      value={`Khối Lớp ${userProfile.grade}`}
-                      readOnly
-                      disabled
-                      className="w-full h-11 px-3.5 pr-9 rounded-xl border border-slate-300 bg-slate-100/90 text-slate-800 font-bold cursor-not-allowed select-none shadow-inner"
-                    />
-                    <Lock size={15} className="absolute right-3 top-3 text-slate-400" />
-                  </div>
-                </div>
+                <select
+                  value={grade}
+                  onChange={(e) => {
+                    const nextVal = Number(e.target.value);
+                    if (nextVal === 10 || nextVal === 11 || nextVal === 12) {
+                      setGrade(nextVal);
+                    }
+                  }}
+                  className="w-full h-11 px-3.5 rounded-xl border border-slate-300 bg-white text-slate-900 font-semibold focus:border-blue-600 focus:outline-none cursor-pointer"
+                  required
+                >
+                  <option value={10}>Khối Lớp 10</option>
+                  <option value={11}>Khối Lớp 11</option>
+                  <option value={12}>Khối Lớp 12</option>
+                </select>
               )}
             </div>
           )}
