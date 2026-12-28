@@ -4,6 +4,8 @@ import {
   GameQuestion,
   GameQuestionType,
   GameTrueFalseItem,
+  isLanguageGameSubject,
+  normalizeGameSubject,
 } from '../../types/math';
 import { isAnswerEquivalent } from '../../lib/scoringEngine';
 
@@ -255,4 +257,16 @@ export function pickNextRandomQuestion(
     : unsolved;
   const activeList = candidates.length > 0 ? candidates : unsolved;
   return activeList[getSecureRandomIndex(activeList.length)];
+}
+
+/**
+ * Tiếng Anh và Tiếng Trung dùng chung cho mọi khối lớp (10, 11, 12).
+ * Các môn còn lại lọc đúng theo khối học của học sinh.
+ */
+export function isQuestionEligibleForGrade(
+  q: Pick<GameQuestion, 'subject' | 'grade'>,
+  studentGrade: 10 | 11 | 12
+): boolean {
+  if (isLanguageGameSubject(normalizeGameSubject(q.subject))) return true;
+  return q.grade === studentGrade;
 }

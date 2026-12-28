@@ -737,6 +737,7 @@ let inMemoryServerAuthToken: string | null = null;
 
 export function clearServerAuthToken(): void {
   inMemoryServerAuthToken = null;
+  fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' }).catch(() => {});
 }
 
 export function buildServerAuthHeaders(extra?: Record<string, string>): Record<string, string> {
@@ -4341,6 +4342,93 @@ function sanitizeSafeAudioUrl(rawUrl: unknown): string {
 
 const ALLOWED_GAME_AUDIO_EXTS = ['.mp3', '.m4a', '.wav', '.ogg'];
 const MAX_GAME_AUDIO_BYTES = 15 * 1024 * 1024;
+const ALLOWED_GAME_IMAGE_EXTS = ['.png', '.jpg', '.jpeg', '.webp', '.gif'];
+const MAX_GAME_IMAGE_BYTES = 10 * 1024 * 1024;
+
+function sanitizeSafeImageUrl(rawUrl: unknown): string {
+  if (typeof rawUrl !== 'string') return '';
+  const trimmed = rawUrl.trim().slice(0, 2000);
+  if (!trimmed) return '';
+  if (trimmed.startsWith('/api/files/') || trimmed.startsWith('/assets/')) return trimmed;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return trimmed;
+  } catch {
+    return '';
+  }
+  return '';
+}
+
+/**
+ * Tải file ảnh minh họa (PNG/JPG/JPEG/WEBP/GIF) dạng nhị phân lên máy chủ,
+ * trả về đường dẫn ngắn `/api/files/...` để lưu vào câu hỏi (0 lượt đọc Firestore).
+ */
+export async function dbUploadImageFile(file: File): Promise<{
+  success: boolean;
+  fileUrl?: string;
+  fileName?: string;
+  fileSize?: string;
+  error?: string;
+}> {
+  if (!file) {
+    return { success: false, error: 'Vui lòng chọn file ảnh.' };
+  }
+  const lowerName = (file.name || '').toLowerCase();
+  const hasValidExt = ALLOWED_GAME_IMAGE_EXTS.some((ext) => lowerName.endsWith(ext));
+  if (!hasValidExt) {
+    return {
+      success: false,
+      error: 'Chỉ hỗ trợ ảnh định dạng .png, .jpg, .jpeg, .webp hoặc .gif.',
+    };
+  }
+  if (file.size === 0) {
+    return { success: false, error: 'File ảnh rỗng.' };
+  }
+  if (file.size > MAX_GAME_IMAGE_BYTES) {
+    return {
+      success: false,
+      error: 'Ảnh vượt quá giới hạn tối đa 10 MB. Hãy nén nhẹ trước khi tải lên.',
+    };
+  }
+  try {
+    const contentType =
+      file.type && file.type.startsWith('image/')
+        ? file.type
+        : lowerName.endsWith('.png')
+          ? 'image/png'
+          : lowerName.endsWith('.webp')
+            ? 'image/webp'
+            : lowerName.endsWith('.gif')
+              ? 'image/gif'
+              : 'image/jpeg';
+    const res = await fetch('/api/upload/file-binary', {
+      method: 'POST',
+      headers: {
+        'Content-Type': contentType,
+        'x-file-name': encodeURIComponent(file.name),
+      },
+      body: file,
+    });
+    const json = await res.json().catch(() => null);
+    if (!res.ok || !json?.success || !json?.fileUrl) {
+      return {
+        success: false,
+        error: json?.error || `Không thể tải ảnh (mã ${res.status}).`,
+      };
+    }
+    return {
+      success: true,
+      fileUrl: String(json.fileUrl),
+      fileName: String(json.fileName || file.name),
+      fileSize: json.fileSize ? String(json.fileSize) : undefined,
+    };
+  } catch (err: any) {
+    return {
+      success: false,
+      error: err?.message || 'Lỗi kết nối khi tải ảnh lên máy chủ.',
+    };
+  }
+}
 
 /**
  * Tải file nghe (MP3/M4A/WAV/OGG) trực tiếp dạng nhị phân (không mã hóa base64 +33% RAM),
@@ -4413,12 +4501,22 @@ export async function dbUploadAudioFile(file: File): Promise<{
   }
 }
 
+let lastGameSaveError = '';
+
+export function getLastGameSaveError(): string {
+  return lastGameSaveError;
+}
+
 export async function dbSaveGameQuestions(
   items: GameQuestion[],
   requesterId?: string
 ): Promise<boolean> {
+  lastGameSaveError = '';
   const uid = String(requesterId || '').trim();
-  if (!uid) return false;
+  if (!uid) {
+    lastGameSaveError = 'Thiếu thông tin người thực hiện. Vui lòng đăng nhập lại.';
+    return false;
+  }
   const nowIso = new Date().toISOString();
   const allowedTypes = [
     'mcq',
@@ -4527,6 +4625,12 @@ export async function dbSaveGameQuestions(
       } else {
         delete base.phonetic;
       }
+      const safeImageUrl = sanitizeSafeImageUrl(it.imageUrl);
+      if (safeImageUrl) {
+        base.imageUrl = safeImageUrl;
+      } else {
+        delete base.imageUrl;
+      }
       if (safeAudioUrl) {
         base.audioUrl = safeAudioUrl;
         if (safeAudioName) base.audioName = safeAudioName;
@@ -4540,11 +4644,27 @@ export async function dbSaveGameQuestions(
 
   const serverRes = await fetch('/api/db/game/questions/save', {
     method: 'POST',
+    credentials: 'same-origin',
     headers: buildServerAuthHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ items: valid, requesterId: uid }),
   }).catch(() => null);
 
   if (!serverRes || !serverRes.ok) {
+    const errJson = serverRes ? await serverRes.json().catch(() => null) : null;
+    if (serverRes?.status === 401) {
+      lastGameSaveError =
+        errJson?.error ||
+        'Phiên quản trị trên máy chủ đã hết hạn. Vui lòng đăng xuất rồi đăng nhập lại tài khoản Admin để đăng câu hỏi.';
+    } else if (serverRes?.status === 403) {
+      lastGameSaveError =
+        errJson?.error || 'Chỉ tài khoản Quản trị viên (Admin) mới có quyền đăng câu hỏi trò chơi.';
+    } else if (errJson?.error) {
+      lastGameSaveError = String(errJson.error);
+    } else if (!serverRes) {
+      lastGameSaveError = 'Không kết nối được tới máy chủ. Vui lòng thử lại.';
+    } else {
+      lastGameSaveError = 'Không thể lưu câu hỏi. Kiểm tra quyền Admin hoặc đăng nhập lại.';
+    }
     return false;
   }
 
@@ -4585,6 +4705,7 @@ export async function dbDeleteGameQuestion(
   if (!questionId || !uid) return false;
   const serverRes = await fetch('/api/db/game/questions/delete', {
     method: 'POST',
+    credentials: 'same-origin',
     headers: buildServerAuthHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ questionId, requesterId: uid }),
   }).catch(() => null);
@@ -4626,6 +4747,7 @@ export async function dbClearAllGameQuestions(
   try {
     const serverRes = await fetch('/api/db/game/questions/clear', {
       method: 'POST',
+      credentials: 'same-origin',
       headers: buildServerAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ requesterId: uid }),
     });

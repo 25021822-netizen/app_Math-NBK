@@ -3748,11 +3748,91 @@ function sanitizeUserForClient(user: any): any {
   };
 }
 
-const SESSION_SIGNING_SECRET =
-  (process.env.SESSION_SECRET || '').trim() || crypto.randomBytes(32).toString('hex');
+const AUTH_COOKIE_NAME = 'liki_auth_token';
+
+function loadOrCreateSessionSecret(): string {
+  const fromEnv = (process.env.SESSION_SECRET || '').trim();
+  if (fromEnv) return fromEnv;
+  const secretDir = process.env.VERCEL ? '/tmp' : path.resolve(process.cwd(), 'data');
+  const secretFile = path.join(secretDir, '.session-secret');
+  try {
+    if (fs.existsSync(secretFile)) {
+      const existing = fs.readFileSync(secretFile, 'utf8').trim();
+      if (existing.length >= 32) return existing;
+    }
+    const generated = crypto.randomBytes(32).toString('hex');
+    if (!fs.existsSync(secretDir)) {
+      fs.mkdirSync(secretDir, { recursive: true });
+    }
+    fs.writeFileSync(secretFile, generated, { encoding: 'utf8', mode: 0o600 });
+    return generated;
+  } catch {
+    return crypto.randomBytes(32).toString('hex');
+  }
+}
+
+const SESSION_SIGNING_SECRET = loadOrCreateSessionSecret();
 const AUTH_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
 const PASSWORD_RESET_OTP_TTL_MS = 15 * 60 * 1000;
 const MAX_OTP_ATTEMPTS = 5;
+
+function parseCookieHeader(cookieHeader: string): Record<string, string> {
+  const result: Record<string, string> = {};
+  if (!cookieHeader) return result;
+  for (const part of cookieHeader.split(';')) {
+    const eqIdx = part.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const key = part.slice(0, eqIdx).trim();
+    const rawVal = part.slice(eqIdx + 1).trim();
+    if (!key) continue;
+    try {
+      result[key] = decodeURIComponent(rawVal);
+    } catch {
+      result[key] = rawVal;
+    }
+  }
+  return result;
+}
+
+function isHttpsRequest(req: express.Request): boolean {
+  const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  return req.secure || proto === 'https';
+}
+
+function setServerAuthCookie(req: express.Request, res: express.Response, token: string): void {
+  const secure = isHttpsRequest(req);
+  const maxAgeSec = Math.floor(AUTH_TOKEN_TTL_MS / 1000);
+  const flags = [
+    `${AUTH_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    `Max-Age=${maxAgeSec}`,
+    'HttpOnly',
+    secure ? 'SameSite=None' : 'SameSite=Lax',
+    ...(secure ? ['Secure'] : []),
+  ];
+  res.append('Set-Cookie', flags.join('; '));
+}
+
+function clearServerAuthCookie(req: express.Request, res: express.Response): void {
+  const secure = isHttpsRequest(req);
+  const flags = [
+    `${AUTH_COOKIE_NAME}=`,
+    'Path=/',
+    'Max-Age=0',
+    'HttpOnly',
+    secure ? 'SameSite=None' : 'SameSite=Lax',
+    ...(secure ? ['Secure'] : []),
+  ];
+  res.append('Set-Cookie', flags.join('; '));
+}
+
+function extractServerAuthToken(req: express.Request): string {
+  const authHeader = String(req.headers.authorization || '').trim();
+  const match = authHeader.match(/^Bearer\s+(.+)$/i);
+  if (match && match[1].trim()) return match[1].trim();
+  const cookies = parseCookieHeader(String(req.headers.cookie || ''));
+  return (cookies[AUTH_COOKIE_NAME] || '').trim();
+}
 
 function issueServerAuthToken(user: any): string {
   const now = Date.now();
@@ -3796,16 +3876,14 @@ function requireAdminAuth(
   res: express.Response,
   next: express.NextFunction
 ) {
-  const authHeader = String(req.headers.authorization || '').trim();
-  const match = authHeader.match(/^Bearer\s+(.+)$/i);
-  const token = match ? match[1].trim() : '';
+  const token = extractServerAuthToken(req);
   const claims = verifyServerAuthToken(token);
   if (!claims || claims.role !== 'admin') {
     return res.status(401).json({
       success: false,
       reason: 'ADMIN_AUTH_REQUIRED',
       error:
-        'Phiên quản trị không hợp lệ hoặc đã hết hạn. Vui lòng đăng nhập lại tài khoản Quản trị viên!',
+        'Phiên quản trị trên máy chủ đã hết hạn hoặc chưa được xác thực. Vui lòng đăng xuất rồi đăng nhập lại tài khoản Admin!',
     });
   }
   const adminUser = (serverDb.users || []).find(
@@ -5230,6 +5308,7 @@ app.post('/api/auth/login', async (req, res) => {
     }
 
     const authToken = issueServerAuthToken(targetUser);
+    setServerAuthCookie(req, res, authToken);
     return res.json({
       success: true,
       user: sanitizeUserForClient(targetUser),
@@ -5242,6 +5321,11 @@ app.post('/api/auth/login', async (req, res) => {
       error: 'Có lỗi máy chủ khi xác thực đăng nhập. Vui lòng thử lại!',
     });
   }
+});
+
+app.post('/api/auth/logout', (req, res) => {
+  clearServerAuthCookie(req, res);
+  return res.json({ success: true });
 });
 
 // Bộ nhớ đệm chứng chỉ công khai X509 của Google để xác thực Firebase ID Token phía Server
@@ -5448,6 +5532,7 @@ app.post('/api/auth/google', async (req, res) => {
       }
 
       const authToken = issueServerAuthToken(targetUser);
+      setServerAuthCookie(req, res, authToken);
       return res.json({
         success: true,
         mode: 'login',
@@ -5584,6 +5669,7 @@ app.post('/api/auth/google', async (req, res) => {
     }
 
     const authToken = isAutoApprove ? issueServerAuthToken(newUser) : undefined;
+    if (authToken) setServerAuthCookie(req, res, authToken);
     return res.json({
       success: true,
       mode: isAutoApprove ? 'registered_active' : 'registered_pending',
@@ -7576,7 +7662,7 @@ app.post('/api/db/game/questions/save', requireAdminAuth, (req, res) => {
       ...(sanitizedBlankAnswers ? { blankAnswers: sanitizedBlankAnswers } : {}),
       correctAnswer: finalCorrectAnswer,
       explanation: typeof raw.explanation === 'string' ? raw.explanation.trim().slice(0, 4000) : '',
-      ...(typeof raw.imageUrl === 'string' && raw.imageUrl.trim()
+      ...(typeof raw.imageUrl === 'string' && /^(\/api\/files\/|\/assets\/|https?:\/\/)/i.test(raw.imageUrl.trim())
         ? { imageUrl: raw.imageUrl.trim().slice(0, 2000) }
         : {}),
       ...(nextAudioUrl ? { audioUrl: nextAudioUrl } : {}),
@@ -7943,6 +8029,8 @@ app.post('/api/db/reset-clean', requireAdminAuth, (_req, res) => {
 
 const ALLOWED_AUDIO_EXTENSIONS = new Set(['.mp3', '.m4a', '.wav', '.ogg']);
 const MAX_AUDIO_UPLOAD_BYTES = 15 * 1024 * 1024; // 15 MB
+const ALLOWED_IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
+const MAX_IMAGE_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MB
 
 const ALLOWED_UPLOAD_EXTENSIONS = new Set([
   '.pdf',
@@ -8066,6 +8154,12 @@ app.post('/api/upload/file', (req, res) => {
         error: 'File nghe vượt quá giới hạn tối đa 15 MB. Hãy nén nhẹ trước khi tải lên.',
       });
     }
+    if (ALLOWED_IMAGE_EXTENSIONS.has(ext) && buffer.length > MAX_IMAGE_UPLOAD_BYTES) {
+      return res.status(413).json({
+        success: false,
+        error: 'Ảnh tải lên vượt quá giới hạn tối đa 10 MB. Hãy nén nhẹ trước khi tải lên.',
+      });
+    }
 
     fs.writeFileSync(targetPath, buffer);
 
@@ -8102,6 +8196,11 @@ app.post(
       'audio/mp4',
       'audio/x-m4a',
       'audio/ogg',
+      'image/png',
+      'image/jpeg',
+      'image/jpg',
+      'image/webp',
+      'image/gif',
     ],
     limit: '100mb',
   }),
@@ -8130,6 +8229,12 @@ app.post(
         return res.status(413).json({
           success: false,
           error: 'File nghe vượt quá giới hạn tối đa 15 MB. Hãy nén nhẹ trước khi tải lên.',
+        });
+      }
+      if (ALLOWED_IMAGE_EXTENSIONS.has(ext) && buffer.length > MAX_IMAGE_UPLOAD_BYTES) {
+        return res.status(413).json({
+          success: false,
+          error: 'Ảnh tải lên vượt quá giới hạn tối đa 10 MB. Hãy nén nhẹ trước khi tải lên.',
         });
       }
 

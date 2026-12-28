@@ -17,6 +17,7 @@ import { GameTimerSettings } from './GameSettingsPanel';
 import {
   getGameQuestionTypeLabel,
   isFillBlankAnswerCorrect,
+  isQuestionEligibleForGrade,
   pickNextRandomQuestion,
   shuffleMatchingRightItems,
   splitFillBlankPrompt,
@@ -69,6 +70,7 @@ interface GamePlayPanelProps {
 }
 
 export const GamePlayPanel: React.FC<GamePlayPanelProps> = ({
+  currentUser,
   sharedPool,
   myStats,
   isAdmin,
@@ -172,11 +174,19 @@ export const GamePlayPanel: React.FC<GamePlayPanelProps> = ({
     return merged;
   }, [myStats?.answeredCorrectQuestionIds, sessionSolvedIds]);
 
+  const studentGrade: 10 | 11 | 12 =
+    currentUser.grade === 10 || currentUser.grade === 11 ? currentUser.grade : 12;
+
+  const gradeEligiblePool = useMemo(() => {
+    if (currentUser.role !== 'student') return sharedPool;
+    return sharedPool.filter((q) => isQuestionEligibleForGrade(q, studentGrade));
+  }, [sharedPool, currentUser.role, studentGrade]);
+
   const activePool = useMemo(() => {
-    if (isAllSubjectsMode) return sharedPool;
+    if (isAllSubjectsMode) return gradeEligiblePool;
     const chosen = new Set<GameSubject>(selectedSubjects);
-    return sharedPool.filter((q) => chosen.has(normalizeGameSubject(q.subject)));
-  }, [sharedPool, isAllSubjectsMode, selectedSubjects]);
+    return gradeEligiblePool.filter((q) => chosen.has(normalizeGameSubject(q.subject)));
+  }, [gradeEligiblePool, isAllSubjectsMode, selectedSubjects]);
 
   const hasUnsolvedInActivePool = useMemo(
     () => activePool.some((q) => !solvedIdSet.has(q.id)),
@@ -185,8 +195,8 @@ export const GamePlayPanel: React.FC<GamePlayPanelProps> = ({
 
   const hasUnsolvedOutsideSelection = useMemo(() => {
     if (isAllSubjectsMode) return false;
-    return sharedPool.some((q) => !solvedIdSet.has(q.id));
-  }, [isAllSubjectsMode, sharedPool, solvedIdSet]);
+    return gradeEligiblePool.some((q) => !solvedIdSet.has(q.id));
+  }, [isAllSubjectsMode, gradeEligiblePool, solvedIdSet]);
 
   const selectedSubjectsLabel = useMemo(() => {
     if (isAllSubjectsMode) return `Tất cả ${GAME_SUBJECTS.length} môn học`;
@@ -522,7 +532,7 @@ export const GamePlayPanel: React.FC<GamePlayPanelProps> = ({
 
   // Trạng thái 1: Sảnh luyện tập (2 cột cân đối, không lộ số lượng câu hỏi mỗi môn)
   if (phase === 'READY') {
-    if (sharedPool.length === 0) {
+    if (gradeEligiblePool.length === 0) {
       return (
         <div className="max-w-3xl mx-auto p-8 sm:p-10 rounded-3xl border border-dashed border-slate-300 bg-white text-center space-y-4">
           <h3 className="text-lg font-extrabold text-slate-900">
@@ -603,6 +613,11 @@ export const GamePlayPanel: React.FC<GamePlayPanelProps> = ({
                   <div className="text-sm font-bold text-white leading-snug">
                     {selectedSubjectsLabel}
                   </div>
+                  {currentUser.role === 'student' && (
+                    <div className="text-[11px] text-slate-400">
+                      Câu hỏi đúng theo Khối {studentGrade} · Tiếng Anh & Tiếng Trung dùng chung mọi khối
+                    </div>
+                  )}
                 </div>
                 <button
                   type="button"
@@ -1028,6 +1043,14 @@ export const GamePlayPanel: React.FC<GamePlayPanelProps> = ({
                       </p>
                     )}
                   </div>
+                )}
+
+                {currentQuestion.imageUrl && (
+                  <ExamImage
+                    src={currentQuestion.imageUrl}
+                    alt="Hình minh họa thẻ ghi nhớ"
+                    className="max-h-52 rounded-2xl border border-slate-200 bg-white object-contain"
+                  />
                 )}
 
                 {currentQuestion.audioUrl && (

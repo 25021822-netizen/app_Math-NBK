@@ -12,7 +12,11 @@ import {
   normalizeGameSubject,
 } from '../../types/math';
 import { MathView } from '../MathView';
-import { dbUploadAudioFile } from '../../services/dbSyncService';
+import {
+  dbUploadAudioFile,
+  dbUploadImageFile,
+  getLastGameSaveError,
+} from '../../services/dbSyncService';
 import { GameAudioPlayer } from './GameAudioPlayer';
 import {
   countFillBlanks,
@@ -39,6 +43,7 @@ import {
   Download,
   Edit3,
   FileText,
+  ImagePlus,
   Plus,
   Search,
   Trash2,
@@ -229,6 +234,7 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
   // Quản lý danh sách đã đăng (phân trang để tiết kiệm RAM)
   const [listGradeFilter, setListGradeFilter] = useState<'all' | 10 | 11 | 12>('all');
   const [listSubjectFilter, setListSubjectFilter] = useState<'all' | GameSubject>('all');
+  const [listTypeFilter, setListTypeFilter] = useState<'all' | GameQuestionType>('all');
   const [listSearch, setListSearch] = useState<string>('');
   const [visibleLimit, setVisibleLimit] = useState<number>(PAGE_SIZE);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -250,6 +256,7 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
   const [latexParsedItems, setLatexParsedItems] = useState<ParsedLatexGameItem[]>([]);
   const [latexWarnings, setLatexWarnings] = useState<Array<{ index: number; message: string }>>([]);
   const [latexUploadingId, setLatexUploadingId] = useState<string | null>(null);
+  const [latexUploadingImageId, setLatexUploadingImageId] = useState<string | null>(null);
   const [latexHasParsed, setLatexHasParsed] = useState<boolean>(false);
 
   const handleParseLatex = (overrideText?: string) => {
@@ -352,6 +359,60 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
     );
   };
 
+  const handleLatexItemImageUpload = async (
+    questionId: string,
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setNotice(null);
+    setLatexUploadingImageId(questionId);
+    try {
+      const res = await dbUploadImageFile(file);
+      if (res.success && res.fileUrl) {
+        setLatexParsedItems((prev) =>
+          prev.map((it) =>
+            it.question.id === questionId
+              ? {
+                  ...it,
+                  imageHint: undefined,
+                  question: {
+                    ...it.question,
+                    imageUrl: res.fileUrl,
+                  },
+                }
+              : it
+          )
+        );
+        setNotice({
+          type: 'success',
+          text: `Đã chèn ảnh "${res.fileName || file.name}".`,
+        });
+      } else {
+        setNotice({ type: 'error', text: res.error || 'Tải ảnh thất bại.' });
+      }
+    } finally {
+      setLatexUploadingImageId(null);
+    }
+  };
+
+  const handleRemoveLatexItemImage = (questionId: string) => {
+    setLatexParsedItems((prev) =>
+      prev.map((it) =>
+        it.question.id === questionId
+          ? {
+              ...it,
+              question: {
+                ...it.question,
+                imageUrl: undefined,
+              },
+            }
+          : it
+      )
+    );
+  };
+
   const handleRemoveLatexPreviewItem = (questionId: string) => {
     setLatexParsedItems((prev) => prev.filter((it) => it.question.id !== questionId));
   };
@@ -390,7 +451,9 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
       } else {
         setNotice({
           type: 'error',
-          text: 'Không thể lưu câu hỏi. Kiểm tra quyền Admin hoặc đăng nhập lại.',
+          text:
+            getLastGameSaveError() ||
+            'Không thể lưu câu hỏi. Kiểm tra quyền Admin hoặc đăng nhập lại.',
         });
       }
     } finally {
@@ -664,7 +727,10 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
         });
         resetManualForm();
       } else {
-        setNotice({ type: 'error', text: 'Không thể lưu câu hỏi. Vui lòng thử lại.' });
+        setNotice({
+          type: 'error',
+          text: getLastGameSaveError() || 'Không thể lưu câu hỏi. Vui lòng thử lại.',
+        });
       }
     } finally {
       setIsSaving(false);
@@ -701,7 +767,10 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
         });
         setBulkText('');
       } else {
-        setNotice({ type: 'error', text: 'Lưu hàng loạt thất bại. Vui lòng thử lại.' });
+        setNotice({
+          type: 'error',
+          text: getLastGameSaveError() || 'Lưu hàng loạt thất bại. Vui lòng thử lại.',
+        });
       }
     } finally {
       setIsSaving(false);
@@ -778,17 +847,21 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
       if (listSubjectFilter !== 'all' && normalizeGameSubject(q.subject) !== listSubjectFilter) {
         return false;
       }
+      if (listTypeFilter !== 'all' && q.type !== listTypeFilter) {
+        return false;
+      }
       if (
         kw &&
         !q.prompt.toLowerCase().includes(kw) &&
         !(q.topic || '').toLowerCase().includes(kw) &&
-        !normalizeGameSubject(q.subject).toLowerCase().includes(kw)
+        !normalizeGameSubject(q.subject).toLowerCase().includes(kw) &&
+        !getGameQuestionTypeLabel(q.type).toLowerCase().includes(kw)
       ) {
         return false;
       }
       return true;
     });
-  }, [gameQuestions, listGradeFilter, listSubjectFilter, listSearch]);
+  }, [gameQuestions, listGradeFilter, listSubjectFilter, listTypeFilter, listSearch]);
 
   return (
     <div className="space-y-6">
@@ -1616,7 +1689,12 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
                 </h5>
                 <button
                   type="button"
-                  disabled={isSaving || missingListeningAudioCount > 0 || Boolean(latexUploadingId)}
+                  disabled={
+                    isSaving ||
+                    missingListeningAudioCount > 0 ||
+                    Boolean(latexUploadingId) ||
+                    Boolean(latexUploadingImageId)
+                  }
                   onClick={handleSaveLatexQuestions}
                   className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-bold flex items-center gap-1.5 cursor-pointer"
                 >
@@ -1748,6 +1826,54 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
                           <MathView math={q.correctAnswer} />
                         </div>
                       )}
+
+                      {/* Chèn ảnh minh họa trực tiếp cho mọi dạng câu hỏi */}
+                      <div className="pt-2 border-t border-slate-200/80 flex flex-wrap items-center justify-between gap-2">
+                        <div className="space-y-1 flex-1 min-w-[200px]">
+                          {q.imageUrl ? (
+                            <div className="flex flex-wrap items-center gap-3">
+                              <img
+                                src={q.imageUrl}
+                                alt={`Ảnh minh họa câu ${idx + 1}`}
+                                className="max-h-28 rounded-lg border border-slate-200 bg-white object-contain"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveLatexItemImage(q.id)}
+                                className="text-[11px] font-semibold text-rose-600 hover:underline cursor-pointer"
+                              >
+                                Gỡ ảnh
+                              </button>
+                            </div>
+                          ) : (
+                            <span className="text-[11px] text-slate-500 font-medium flex items-center gap-1">
+                              <ImagePlus size={13} />
+                              <span>
+                                {entry.imageHint
+                                  ? `Chèn ảnh (gợi ý trong LaTeX: ${entry.imageHint})`
+                                  : 'Ảnh minh họa (tùy chọn — hoặc dùng \\image{url})'}
+                              </span>
+                            </span>
+                          )}
+                        </div>
+                        <label className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 font-semibold flex items-center gap-1.5 cursor-pointer shrink-0">
+                          <ImagePlus size={13} />
+                          <span>
+                            {latexUploadingImageId === q.id
+                              ? 'Đang tải...'
+                              : q.imageUrl
+                                ? 'Đổi ảnh'
+                                : 'Chèn ảnh'}
+                          </span>
+                          <input
+                            type="file"
+                            accept=".png,.jpg,.jpeg,.webp,.gif,image/png,image/jpeg,image/webp,image/gif"
+                            disabled={latexUploadingImageId === q.id}
+                            onChange={(e) => handleLatexItemImageUpload(q.id, e)}
+                            className="hidden"
+                          />
+                        </label>
+                      </div>
 
                       {canAttachAudio && (
                         <div className="pt-2 border-t border-slate-200/80 flex flex-wrap items-center justify-between gap-2">
@@ -2090,6 +2216,24 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
               <option value={10}>Khối 10</option>
               <option value={11}>Khối 11</option>
               <option value={12}>Khối 12</option>
+            </select>
+            <select
+              value={listTypeFilter}
+              onChange={(e) => {
+                setListTypeFilter(e.target.value as 'all' | GameQuestionType);
+                setVisibleLimit(PAGE_SIZE);
+              }}
+              aria-label="Lọc theo loại câu hỏi"
+              className="h-9 px-2.5 rounded-xl border border-slate-300 bg-white text-xs"
+            >
+              <option value="all">Tất cả loại câu hỏi</option>
+              <option value="mcq">Trắc nghiệm</option>
+              <option value="true_false">Đúng / Sai</option>
+              <option value="short_answer">Trả lời ngắn</option>
+              <option value="matching">Nối câu</option>
+              <option value="fill_blank">Điền từ</option>
+              <option value="flashcard">Thẻ ghi nhớ</option>
+              <option value="listening">Bài nghe</option>
             </select>
             <div className="relative">
               <Search

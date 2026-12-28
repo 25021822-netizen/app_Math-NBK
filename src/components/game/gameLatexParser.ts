@@ -24,6 +24,7 @@ export interface ParsedLatexWarning {
 export interface ParsedLatexGameItem {
   question: GameQuestion;
   audioHint?: string;
+  imageHint?: string;
   needsAudioUpload: boolean;
 }
 
@@ -246,6 +247,17 @@ export function parseGameLatexQuestions(
     const phoneticCalls = extractMacroCalls(rawBody, 'phonetic', 1);
     const exampleCalls = extractMacroCalls(rawBody, 'example', 1);
     const audioCalls = extractMacroCalls(rawBody, 'audio', 1);
+    const imageCalls = extractMacroCalls(rawBody, 'image', 1);
+    const includeGraphicsCalls: Array<{ args: string[]; start: number; end: number }> = [];
+    const igRegex = /\\includegraphics(?:\s*\[[^\]]*\])?\s*\{([^{}]+)\}/g;
+    let igMatch: RegExpExecArray | null;
+    while ((igMatch = igRegex.exec(rawBody)) !== null) {
+      includeGraphicsCalls.push({
+        args: [igMatch[1].trim()],
+        start: igMatch.index,
+        end: igMatch.index + igMatch[0].length,
+      });
+    }
     const promptCalls = extractMacroCalls(rawBody, 'prompt', 1);
 
     const allMacroRanges = [
@@ -260,12 +272,21 @@ export function parseGameLatexQuestions(
       ...phoneticCalls,
       ...exampleCalls,
       ...audioCalls,
+      ...imageCalls,
+      ...includeGraphicsCalls,
       ...promptCalls,
     ];
 
     const leftoverPrompt = normalizeTextFormatting(removeRanges(rawBody, allMacroRanges));
     const explain = normalizeTextFormatting(explainCalls[0]?.args[0] || '').slice(0, 4000);
     const audioHint = audioCalls[0]?.args[0]?.trim() || undefined;
+    const rawImageArg = (imageCalls[0]?.args[0] || includeGraphicsCalls[0]?.args[0] || '').trim();
+    const isSafeDirectImageUrl =
+      rawImageArg.length > 0 &&
+      rawImageArg.length <= 2000 &&
+      /^(\/api\/files\/|\/assets\/|https?:\/\/)/i.test(rawImageArg);
+    const directImageUrl = isSafeDirectImageUrl ? rawImageArg : undefined;
+    const imageHint = rawImageArg && !isSafeDirectImageUrl ? rawImageArg : undefined;
     const baseId = `gq_tex_${Date.now()}_${blockIndex}_${Math.random().toString(36).slice(2, 6)}`;
 
     const commonBase: Omit<GameQuestion, 'type' | 'prompt' | 'correctAnswer'> = {
@@ -281,6 +302,7 @@ export function parseGameLatexQuestions(
       totalAttempts: 0,
       totalCorrect: 0,
       ...(explain ? { explanation: explain } : {}),
+      ...(directImageUrl ? { imageUrl: directImageUrl } : {}),
     };
 
     if (rawType === 'mcq') {
@@ -301,6 +323,7 @@ export function parseGameLatexQuestions(
         continue;
       }
       items.push({
+        imageHint,
         needsAudioUpload: false,
         question: {
           ...commonBase,
@@ -341,6 +364,7 @@ export function parseGameLatexQuestions(
         (k) => tfItems.find((it) => it.subKey === k) as GameTrueFalseItem
       );
       items.push({
+        imageHint,
         needsAudioUpload: false,
         question: {
           ...commonBase,
@@ -364,6 +388,7 @@ export function parseGameLatexQuestions(
         continue;
       }
       items.push({
+        imageHint,
         needsAudioUpload: false,
         question: {
           ...commonBase,
@@ -396,6 +421,7 @@ export function parseGameLatexQuestions(
         continue;
       }
       items.push({
+        imageHint,
         needsAudioUpload: false,
         question: {
           ...commonBase,
@@ -433,6 +459,7 @@ export function parseGameLatexQuestions(
         continue;
       }
       items.push({
+        imageHint,
         needsAudioUpload: false,
         question: {
           ...commonBase,
@@ -459,6 +486,7 @@ export function parseGameLatexQuestions(
       }
       items.push({
         audioHint,
+        imageHint,
         needsAudioUpload: false,
         question: {
           ...commonBase,
@@ -501,6 +529,7 @@ export function parseGameLatexQuestions(
         }
         items.push({
           audioHint,
+          imageHint,
           needsAudioUpload: true,
           question: {
             ...commonBase,
@@ -513,6 +542,7 @@ export function parseGameLatexQuestions(
       } else {
         items.push({
           audioHint,
+          imageHint,
           needsAudioUpload: true,
           question: {
             ...commonBase,
