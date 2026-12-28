@@ -4995,7 +4995,7 @@ app.get('/api/db/health', async (_req, res) => {
 });
 
 // 0c. Dọn dẹp / tối ưu CSDL bởi Quản trị viên
-app.post('/api/db/cleanup', (req, res) => {
+app.post('/api/db/cleanup', requireAdminAuth, (req, res) => {
   const { action, days } = req.body || {};
   let removedCount = 0;
 
@@ -6215,7 +6215,7 @@ app.post('/api/db/register', (req, res) => {
 });
 
 // 3. Admin phê duyệt kích hoạt tài khoản
-app.post('/api/db/user/approve', (req, res) => {
+app.post('/api/db/user/approve', requireAdminAuth, (req, res) => {
   const { userId } = req.body || {};
   let found = false;
   serverDb.users = serverDb.users.map((u) => {
@@ -6235,7 +6235,7 @@ app.post('/api/db/user/approve', (req, res) => {
 });
 
 // 3b. Admin Phê Duyệt Tự Động Toàn Bộ Người Dùng Chờ Duyệt (Bulk Auto-Approve)
-app.post('/api/db/user/approve-all', (req, res) => {
+app.post('/api/db/user/approve-all', requireAdminAuth, (req, res) => {
   const { targetRole, tier } = req.body || {};
   let approvedCount = 0;
   const approvedIds: string[] = [];
@@ -6288,7 +6288,7 @@ app.get('/api/db/admin/settings', (_req, res) => {
 });
 
 // 3d. Cập nhật cấu hình Admin Settings (Duyệt tự động, ...)
-app.post('/api/db/admin/settings', (req, res) => {
+app.post('/api/db/admin/settings', requireAdminAuth, (req, res) => {
   const { autoApproval } = req.body || {};
   if (!serverDb.adminSettings) {
     serverDb.adminSettings = {
@@ -6320,7 +6320,7 @@ app.post('/api/db/admin/settings', (req, res) => {
 });
 
 // 4. Admin từ chối phê duyệt
-app.post('/api/db/user/reject', (req, res) => {
+app.post('/api/db/user/reject', requireAdminAuth, (req, res) => {
   const { userId, reason } = req.body || {};
   let found = false;
   serverDb.users = serverDb.users.map((u) => {
@@ -6340,7 +6340,7 @@ app.post('/api/db/user/reject', (req, res) => {
 });
 
 // 5. Admin xóa tài khoản
-app.post('/api/db/user/delete', (req, res) => {
+app.post('/api/db/user/delete', requireAdminAuth, (req, res) => {
   const { userId } = req.body || {};
   const initialLength = serverDb.users.length;
   serverDb.users = serverDb.users.filter((u) => u.id !== userId);
@@ -6833,7 +6833,7 @@ app.post('/api/db/cheat-logs/delete', (req, res) => {
 });
 
 // 9c. Admin xóa toàn bộ nhật ký thi
-app.post('/api/db/cheat-logs/clear', (_req, res) => {
+app.post('/api/db/cheat-logs/clear', requireAdminAuth, (_req, res) => {
   const delSet = new Set(serverDb.deletedCheatLogIds || []);
   (serverDb.cheatLogs || []).forEach((c: any) => {
     if (c?.id) delSet.add(c.id);
@@ -6999,7 +6999,7 @@ app.get('/api/db/exams', async (_req, res) => {
 });
 
 // 10h. Xóa sạch toàn bộ dữ liệu đề thi cũ, bài làm, cheat logs và phân bổ đề thi
-app.post('/api/db/exams/purge-all', (_req, res) => {
+app.post('/api/db/exams/purge-all', requireAdminAuth, (_req, res) => {
   const delSet = new Set(serverDb.deletedExamIds || []);
   (serverDb.exams || []).forEach((e: any) => {
     if (e?.id) delSet.add(e.id);
@@ -7371,7 +7371,7 @@ app.post('/api/db/question-bank/delete', (req, res) => {
   res.json({ success: true, version: serverDb.version });
 });
 
-app.post('/api/db/question-bank/clear', (_req, res) => {
+app.post('/api/db/question-bank/clear', requireAdminAuth, (_req, res) => {
   serverDb.questionBank = [];
   serverDb.version = (serverDb.version || 1) + 1;
   saveDatabase(serverDb);
@@ -7403,28 +7403,9 @@ app.get('/api/db/game/state', async (_req, res) => {
   });
 });
 
-const verifyGameAdminRequester = (requesterId: unknown): { ok: true; user: any } | { ok: false; status: number; error: string } => {
-  const uid = String(requesterId || '').trim();
-  if (!uid) {
-    return { ok: false, status: 401, error: 'Thiếu thông tin người thực hiện!' };
-  }
-  const requester = (serverDb.users || []).find((u: any) => u && u.id === uid);
-  if (!requester || requester.role !== 'admin' || requester.status === 'rejected') {
-    return {
-      ok: false,
-      status: 403,
-      error: 'Chỉ quản trị viên (Admin) mới có quyền đăng, sửa hoặc xóa câu hỏi trò chơi luyện tập!',
-    };
-  }
-  return { ok: true, user: requester };
-};
-
-app.post('/api/db/game/questions/save', (req, res) => {
-  const { items, requesterId } = req.body || {};
-  const auth = verifyGameAdminRequester(requesterId);
-  if (!auth.ok) {
-    return res.status(auth.status).json({ success: false, error: auth.error });
-  }
+app.post('/api/db/game/questions/save', requireAdminAuth, (req, res) => {
+  const { items } = req.body || {};
+  const authUser = (req as any).authUser;
   if (!Array.isArray(items)) {
     return res.status(400).json({ success: false, error: 'Danh sách câu hỏi trò chơi không hợp lệ!' });
   }
@@ -7600,8 +7581,8 @@ app.post('/api/db/game/questions/save', (req, res) => {
         : {}),
       ...(nextAudioUrl ? { audioUrl: nextAudioUrl } : {}),
       ...(nextAudioName ? { audioName: nextAudioName } : {}),
-      createdById: String(auth.user.id || raw.createdById || prev?.createdById || 'admin').trim().slice(0, 128),
-      createdByName: String(auth.user.name || raw.createdByName || prev?.createdByName || 'Quản trị viên').trim().slice(0, 160),
+      createdById: String(authUser?.id || raw.createdById || prev?.createdById || 'admin').trim().slice(0, 128),
+      createdByName: String(authUser?.name || raw.createdByName || prev?.createdByName || 'Quản trị viên').trim().slice(0, 160),
       createdAt: String(raw.createdAt || prev?.createdAt || nowIso),
       updatedAt: nowIso,
       totalAttempts: Math.max(0, Number(prev?.totalAttempts ?? raw.totalAttempts) || 0),
@@ -7627,12 +7608,8 @@ app.post('/api/db/game/questions/save', (req, res) => {
   res.json({ success: true, savedCount, count: serverDb.gameQuestions.length, version: serverDb.version });
 });
 
-app.post('/api/db/game/questions/delete', (req, res) => {
-  const { questionId, requesterId } = req.body || {};
-  const auth = verifyGameAdminRequester(requesterId);
-  if (!auth.ok) {
-    return res.status(auth.status).json({ success: false, error: auth.error });
-  }
+app.post('/api/db/game/questions/delete', requireAdminAuth, (req, res) => {
+  const { questionId } = req.body || {};
   if (!questionId) {
     return res.status(400).json({ success: false, error: 'Thiếu questionId!' });
   }
@@ -7656,12 +7633,7 @@ app.post('/api/db/game/questions/delete', (req, res) => {
   res.json({ success: true, version: serverDb.version });
 });
 
-app.post('/api/db/game/questions/clear', (req, res) => {
-  const { requesterId } = req.body || {};
-  const auth = verifyGameAdminRequester(requesterId);
-  if (!auth.ok) {
-    return res.status(auth.status).json({ success: false, error: auth.error });
-  }
+app.post('/api/db/game/questions/clear', requireAdminAuth, (_req, res) => {
   const existing = Array.isArray(serverDb.gameQuestions) ? serverDb.gameQuestions : [];
   const deletedIds = existing.map((it: any) => String(it?.id || '')).filter(Boolean);
   const removedAudioUrls = existing
@@ -7958,7 +7930,7 @@ app.post('/api/db/live-quizzes/delete', (req, res) => {
 });
 
 // 12. Khởi tạo lại dữ liệu sạch (Chỉ giữ duy nhất 1 tài khoản Admin)
-app.post('/api/db/reset-clean', (_req, res) => {
+app.post('/api/db/reset-clean', requireAdminAuth, (_req, res) => {
   serverDb = getCleanInitialDb();
   serverDb.version = (serverDb.version || 1) + 1;
   saveDatabase(serverDb);

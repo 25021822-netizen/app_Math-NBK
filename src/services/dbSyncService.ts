@@ -656,7 +656,7 @@ export async function dbSaveAdminSettings(settings: AutoApprovalSettings): Promi
 
     const res = await fetch('/api/db/admin/settings', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: buildServerAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ autoApproval: settings }),
     });
 
@@ -1247,7 +1247,7 @@ export async function dbRunAdminCleanup(
   try {
     const res = await fetch('/api/db/cleanup', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: buildServerAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ action, days }),
     });
     const json = await res.json();
@@ -1316,7 +1316,7 @@ export async function dbApproveUser(userId: string): Promise<boolean> {
 
     fetch('/api/db/user/approve', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: buildServerAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ userId }),
     }).catch(() => {});
 
@@ -1336,7 +1336,7 @@ export async function dbApproveAllUsers(
   try {
     const res = await fetch('/api/db/user/approve-all', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: buildServerAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ targetRole, tier }),
     });
 
@@ -1400,7 +1400,7 @@ export async function dbRejectUser(userId: string, reason?: string): Promise<boo
 
     fetch('/api/db/user/reject', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: buildServerAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ userId, reason }),
     }).catch(() => {});
 
@@ -1419,7 +1419,7 @@ export async function dbDeleteUser(userId: string): Promise<boolean> {
 
     fetch('/api/db/user/delete', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: buildServerAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ userId }),
     }).catch(() => {});
 
@@ -2197,7 +2197,7 @@ export async function dbClearAllCheatLogs(): Promise<boolean> {
 
   const serverPromise = fetch('/api/db/cheat-logs/clear', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: buildServerAuthHeaders({ 'Content-Type': 'application/json' }),
   }).catch((err) => {
     console.warn('Lỗi dbClearAllCheatLogs Server API:', err);
     return null;
@@ -3242,7 +3242,7 @@ export async function dbPurgeAllOldExams(): Promise<boolean> {
   // 1. Dọn dẹp máy chủ file data/database.json
   const serverPromise = fetch('/api/db/exams/purge-all', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: buildServerAuthHeaders({ 'Content-Type': 'application/json' }),
   }).catch((err) => {
     console.warn('Lỗi dbPurgeAllOldExams Server API:', err);
     return null;
@@ -4275,7 +4275,7 @@ export async function dbClearQuestionBank(knownItemIds: string[] = []): Promise<
 
   const serverPromise = fetch('/api/db/question-bank/clear', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: buildServerAuthHeaders({ 'Content-Type': 'application/json' }),
   }).catch(() => null);
 
   const firestorePromise = (async () => {
@@ -4540,7 +4540,7 @@ export async function dbSaveGameQuestions(
 
   const serverRes = await fetch('/api/db/game/questions/save', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: buildServerAuthHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ items: valid, requesterId: uid }),
   }).catch(() => null);
 
@@ -4585,7 +4585,7 @@ export async function dbDeleteGameQuestion(
   if (!questionId || !uid) return false;
   const serverRes = await fetch('/api/db/game/questions/delete', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: buildServerAuthHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ questionId, requesterId: uid }),
   }).catch(() => null);
   if (!serverRes || !serverRes.ok) {
@@ -4626,7 +4626,7 @@ export async function dbClearAllGameQuestions(
   try {
     const serverRes = await fetch('/api/db/game/questions/clear', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: buildServerAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ requesterId: uid }),
     });
     const json = await serverRes.json().catch(() => null);

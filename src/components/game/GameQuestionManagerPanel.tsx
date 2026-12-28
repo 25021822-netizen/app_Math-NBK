@@ -27,6 +27,10 @@ import {
   getGameSubjectLatexTemplate,
 } from './gameLatexTemplates';
 import {
+  ParsedLatexGameItem,
+  parseGameLatexQuestions,
+} from './gameLatexParser';
+import {
   AlertTriangle,
   Check,
   CheckCircle2,
@@ -51,7 +55,7 @@ interface GameQuestionManagerPanelProps {
   onClearAllQuestions: () => Promise<{ success: boolean; deletedCount: number; error?: string }>;
 }
 
-type UploadSubTab = 'manual' | 'bulk' | 'templates';
+type UploadSubTab = 'manual' | 'latex' | 'bulk' | 'templates';
 const PAGE_SIZE = 30;
 
 const DIFF_LABELS: Record<QuestionDifficulty, string> = {
@@ -235,6 +239,164 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
   const [templateSubject, setTemplateSubject] = useState<GameSubject>('Toán Học');
   const [templateTypeFilter, setTemplateTypeFilter] = useState<'all' | GameQuestionType>('all');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  // Nhập & tạo câu hỏi từ mã LaTeX / file .tex (đủ 7 dạng + gắn MP3 từng câu)
+  const [latexInput, setLatexInput] = useState<string>('');
+  const [latexFileName, setLatexFileName] = useState<string>('');
+  const [latexGrade, setLatexGrade] = useState<10 | 11 | 12>(12);
+  const [latexSubject, setLatexSubject] = useState<GameSubject>('Toán Học');
+  const [latexDifficulty, setLatexDifficulty] = useState<QuestionDifficulty>('th');
+  const [latexTopic, setLatexTopic] = useState<string>('Tổng hợp');
+  const [latexParsedItems, setLatexParsedItems] = useState<ParsedLatexGameItem[]>([]);
+  const [latexWarnings, setLatexWarnings] = useState<Array<{ index: number; message: string }>>([]);
+  const [latexUploadingId, setLatexUploadingId] = useState<string | null>(null);
+  const [latexHasParsed, setLatexHasParsed] = useState<boolean>(false);
+
+  const handleParseLatex = (overrideText?: string) => {
+    const source = overrideText !== undefined ? overrideText : latexInput;
+    if (!source.trim()) {
+      setNotice({ type: 'error', text: 'Hãy dán mã LaTeX hoặc tải file .tex trước khi phân tích.' });
+      return;
+    }
+    const result = parseGameLatexQuestions(source, {
+      grade: latexGrade,
+      subject: latexSubject,
+      topic: latexTopic,
+      difficulty: latexDifficulty,
+      user: currentUser,
+    });
+    setLatexParsedItems(result.items);
+    setLatexWarnings(result.warnings);
+    setLatexHasParsed(true);
+    if (result.items.length === 0 && result.warnings.length === 0) {
+      setNotice({
+        type: 'error',
+        text: 'Không tìm thấy khối \\begin{gamequestion}...\\end{gamequestion} nào trong nội dung.',
+      });
+    } else {
+      setNotice({
+        type: result.items.length > 0 ? 'success' : 'error',
+        text: `Đã nhận diện ${result.items.length} câu hợp lệ${result.warnings.length > 0 ? ` (${result.warnings.length} cảnh báo)` : ''}.`,
+      });
+    }
+  };
+
+  const handleLatexFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      setLatexFileName(file.name);
+      setLatexInput(text);
+      handleParseLatex(text);
+    } catch {
+      setNotice({ type: 'error', text: 'Không thể đọc file LaTeX đã chọn.' });
+    }
+  };
+
+  const handleLatexItemAudioUpload = async (
+    questionId: string,
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setNotice(null);
+    setLatexUploadingId(questionId);
+    try {
+      const res = await dbUploadAudioFile(file);
+      if (res.success && res.fileUrl) {
+        setLatexParsedItems((prev) =>
+          prev.map((it) =>
+            it.question.id === questionId
+              ? {
+                  ...it,
+                  needsAudioUpload: false,
+                  question: {
+                    ...it.question,
+                    audioUrl: res.fileUrl,
+                    audioName: res.fileName || file.name,
+                  },
+                }
+              : it
+          )
+        );
+        setNotice({
+          type: 'success',
+          text: `Đã gắn file nghe "${res.fileName || file.name}".`,
+        });
+      } else {
+        setNotice({ type: 'error', text: res.error || 'Tải file nghe thất bại.' });
+      }
+    } finally {
+      setLatexUploadingId(null);
+    }
+  };
+
+  const handleRemoveLatexItemAudio = (questionId: string) => {
+    setLatexParsedItems((prev) =>
+      prev.map((it) =>
+        it.question.id === questionId
+          ? {
+              ...it,
+              needsAudioUpload: it.question.type === 'listening',
+              question: {
+                ...it.question,
+                audioUrl: undefined,
+                audioName: undefined,
+              },
+            }
+          : it
+      )
+    );
+  };
+
+  const handleRemoveLatexPreviewItem = (questionId: string) => {
+    setLatexParsedItems((prev) => prev.filter((it) => it.question.id !== questionId));
+  };
+
+  const missingListeningAudioCount = useMemo(
+    () =>
+      latexParsedItems.filter(
+        (it) => it.question.type === 'listening' && !it.question.audioUrl
+      ).length,
+    [latexParsedItems]
+  );
+
+  const handleSaveLatexQuestions = async () => {
+    if (latexParsedItems.length === 0) return;
+    if (missingListeningAudioCount > 0) {
+      setNotice({
+        type: 'error',
+        text: `Còn ${missingListeningAudioCount} câu Bài nghe chưa gắn file MP3. Vui lòng gắn file nghe trước khi đăng.`,
+      });
+      return;
+    }
+    setIsSaving(true);
+    setNotice(null);
+    try {
+      const ok = await onSaveQuestions(latexParsedItems.map((it) => it.question));
+      if (ok) {
+        setNotice({
+          type: 'success',
+          text: `Đã đăng thành công ${latexParsedItems.length} câu hỏi từ LaTeX.`,
+        });
+        setLatexParsedItems([]);
+        setLatexWarnings([]);
+        setLatexInput('');
+        setLatexFileName('');
+        setLatexHasParsed(false);
+      } else {
+        setNotice({
+          type: 'error',
+          text: 'Không thể lưu câu hỏi. Kiểm tra quyền Admin hoặc đăng nhập lại.',
+        });
+      }
+    } finally {
+      setIsSaving(false);
+    }
+  };
 
   const activeSubjectTemplate = useMemo(
     () => getGameSubjectLatexTemplate(templateSubject),
@@ -636,8 +798,9 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
           {(
             [
               { id: 'manual' as const, label: 'Thêm từng câu', icon: Plus },
-              { id: 'bulk' as const, label: 'Nhập nhanh nhiều câu', icon: FileText },
-              { id: 'templates' as const, label: 'Mẫu LaTeX', icon: Code2 },
+              { id: 'latex' as const, label: 'Tạo từ LaTeX', icon: Code2 },
+              { id: 'bulk' as const, label: 'Nhập nhanh MCQ', icon: FileText },
+              { id: 'templates' as const, label: 'Mẫu LaTeX', icon: Download },
             ] as const
           ).map((t) => {
             const Icon = t.icon;
@@ -1278,6 +1441,367 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
             </button>
           </div>
         </form>
+      )}
+
+      {/* 1B. TẠO CÂU HỎI TỪ MÃ LATEX / FILE .TEX (ĐỦ 7 DẠNG + GẮN MP3 TỪNG CÂU) */}
+      {subTab === 'latex' && (
+        <div className="p-5 rounded-2xl bg-white border border-slate-200 space-y-5 text-xs">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="space-y-1">
+              <h4 className="font-bold text-sm text-slate-900">
+                Tạo câu hỏi trò chơi từ mã LaTeX hoặc file .tex
+              </h4>
+              <p className="text-slate-500">
+                Hỗ trợ đủ 7 dạng: Trắc nghiệm, Đúng/Sai, Trả lời ngắn, Nối câu, Điền từ, Thẻ ghi nhớ và Bài nghe MP3 (riêng Tiếng Anh &amp; Tiếng Trung).
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const sample = buildFullSubjectLatexTemplate(latexSubject);
+                  setLatexInput(sample);
+                  setLatexFileName('');
+                  handleParseLatex(sample);
+                }}
+                className="px-3 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-semibold cursor-pointer"
+              >
+                Nạp mẫu {latexSubject}
+              </button>
+              <label className="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-semibold flex items-center gap-1.5 cursor-pointer">
+                <Upload size={14} />
+                <span>Tải file .tex</span>
+                <input
+                  type="file"
+                  accept=".tex,.txt,text/plain"
+                  onChange={handleLatexFileUpload}
+                  className="hidden"
+                />
+              </label>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div className="space-y-1">
+              <label className="font-semibold text-slate-700 block">Khối mặc định</label>
+              <select
+                value={latexGrade}
+                onChange={(e) => setLatexGrade(Number(e.target.value) as 10 | 11 | 12)}
+                className="w-full h-9 px-2.5 rounded-xl border border-slate-300 bg-white"
+              >
+                <option value={10}>Khối 10</option>
+                <option value={11}>Khối 11</option>
+                <option value={12}>Khối 12</option>
+              </select>
+            </div>
+            <div className="space-y-1">
+              <label className="font-semibold text-slate-700 block">Môn mặc định</label>
+              <select
+                value={latexSubject}
+                onChange={(e) => setLatexSubject(normalizeGameSubject(e.target.value))}
+                className="w-full h-9 px-2.5 rounded-xl border border-slate-300 bg-white"
+              >
+                {GAME_SUBJECTS.map((s) => (
+                  <option key={s} value={s}>
+                    {s}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="space-y-1">
+              <label className="font-semibold text-slate-700 block">Mức độ mặc định</label>
+              <select
+                value={latexDifficulty}
+                onChange={(e) => setLatexDifficulty(e.target.value as QuestionDifficulty)}
+                className="w-full h-9 px-2.5 rounded-xl border border-slate-300 bg-white"
+              >
+                <option value="nb">Nhận biết</option>
+                <option value="th">Thông hiểu</option>
+                <option value="vd">Vận dụng</option>
+                <option value="vdc">Vận dụng cao</option>
+              </select>
+            </div>
+            <div className="space-y-1">
+              <label className="font-semibold text-slate-700 block">Chủ đề mặc định</label>
+              <input
+                type="text"
+                value={latexTopic}
+                onChange={(e) => setLatexTopic(e.target.value)}
+                placeholder="VD: Tổng hợp"
+                className="w-full h-9 px-3 rounded-xl border border-slate-300 bg-white"
+              />
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            {latexFileName && (
+              <div className="flex items-center justify-between px-3 py-1.5 rounded-lg bg-blue-50 border border-blue-200 text-blue-800 font-semibold">
+                <span>Đã tải file: {latexFileName}</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLatexFileName('');
+                    setLatexInput('');
+                    setLatexParsedItems([]);
+                    setLatexWarnings([]);
+                    setLatexHasParsed(false);
+                  }}
+                  className="text-blue-600 hover:text-blue-900 cursor-pointer"
+                >
+                  <X size={14} />
+                </button>
+              </div>
+            )}
+            <textarea
+              rows={10}
+              value={latexInput}
+              onChange={(e) => setLatexInput(e.target.value)}
+              placeholder={`Dán mã LaTeX theo định dạng \\begin{gamequestion}[type=..., grade=12, diff=th, topic=...] ... \\end{gamequestion} tại đây, hoặc bấm "Tải file .tex" / "Nạp mẫu ${latexSubject}"...`}
+              className="w-full p-3 rounded-xl border border-slate-300 bg-slate-50/50 font-mono text-[11px] leading-relaxed focus:outline-none focus:border-blue-600"
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <button
+              type="button"
+              onClick={() => handleParseLatex()}
+              className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold flex items-center gap-1.5 cursor-pointer"
+            >
+              <Code2 size={14} />
+              <span>Phân tích mã LaTeX</span>
+            </button>
+            {latexHasParsed && (
+              <span className="text-slate-600 tabular-nums">
+                Hợp lệ:{' '}
+                <strong className="text-blue-700">{latexParsedItems.length} câu</strong>
+                {latexWarnings.length > 0 && (
+                  <>
+                    {' · '}
+                    <strong className="text-amber-700">{latexWarnings.length} cảnh báo</strong>
+                  </>
+                )}
+                {missingListeningAudioCount > 0 && (
+                  <>
+                    {' · '}
+                    <strong className="text-rose-700">
+                      {missingListeningAudioCount} câu nghe thiếu MP3
+                    </strong>
+                  </>
+                )}
+              </span>
+            )}
+          </div>
+
+          {/* Cảnh báo lỗi cú pháp */}
+          {latexWarnings.length > 0 && (
+            <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 space-y-1.5 text-amber-900">
+              <div className="font-bold flex items-center gap-1.5">
+                <AlertTriangle size={14} className="shrink-0" />
+                <span>Một số khối chưa hợp lệ (đã bỏ qua):</span>
+              </div>
+              <ul className="list-disc list-inside space-y-0.5 text-[11px]">
+                {latexWarnings.map((w, i) => (
+                  <li key={`${w.index}_${i}`}>{w.message}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {/* Xem trước từng câu & gắn MP3 trực tiếp */}
+          {latexParsedItems.length > 0 && (
+            <div className="space-y-3 pt-2 border-t border-slate-200">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h5 className="font-bold text-slate-900">
+                  Xem trước câu hỏi ({latexParsedItems.length})
+                </h5>
+                <button
+                  type="button"
+                  disabled={isSaving || missingListeningAudioCount > 0 || Boolean(latexUploadingId)}
+                  onClick={handleSaveLatexQuestions}
+                  className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-bold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Upload size={14} />
+                  <span>
+                    {isSaving
+                      ? 'Đang đăng...'
+                      : `Đăng ${latexParsedItems.length} câu hỏi`}
+                  </span>
+                </button>
+              </div>
+
+              <div className="space-y-3 max-h-[520px] overflow-y-auto pr-1">
+                {latexParsedItems.map((entry, idx) => {
+                  const q = entry.question;
+                  const canAttachAudio = q.type === 'listening' || q.type === 'flashcard';
+                  const isMissingRequiredAudio = q.type === 'listening' && !q.audioUrl;
+                  return (
+                    <div
+                      key={q.id}
+                      className={`p-4 rounded-xl border space-y-2.5 ${
+                        isMissingRequiredAudio
+                          ? 'bg-rose-50/40 border-rose-300'
+                          : 'bg-slate-50/70 border-slate-200'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-bold text-slate-900">Câu {idx + 1}</span>
+                          <span className="px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 font-semibold text-[11px]">
+                            {getGameQuestionTypeLabel(q.type)}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-md bg-white border border-slate-200 text-slate-700 text-[11px]">
+                            {q.subject} · Khối {q.grade}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-md bg-white border border-slate-200 text-slate-600 text-[11px]">
+                            {DIFF_LABELS[q.difficulty]}
+                          </span>
+                          {q.topic && (
+                            <span className="text-[11px] text-slate-500">{q.topic}</span>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveLatexPreviewItem(q.id)}
+                          className="p-1 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-white cursor-pointer"
+                          title="Bỏ câu này khỏi danh sách đăng"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+
+                      <div className="text-slate-900 font-medium">
+                        <MathView math={q.prompt} />
+                        {q.phonetic && (
+                          <span className="ml-2 text-slate-500 font-mono text-[11px]">
+                            [{q.phonetic}]
+                          </span>
+                        )}
+                      </div>
+
+                      {q.options && q.options.length > 0 && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px]">
+                          {q.options.map((opt) => (
+                            <div
+                              key={opt.key}
+                              className={`px-2.5 py-1.5 rounded-lg border ${
+                                q.correctAnswer === opt.key
+                                  ? 'bg-emerald-50 border-emerald-300 text-emerald-900 font-semibold'
+                                  : 'bg-white border-slate-200 text-slate-700'
+                              }`}
+                            >
+                              <strong>{opt.key}.</strong> <MathView math={opt.text} />
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {q.type === 'true_false' && q.tfItems && (
+                        <div className="space-y-1 text-[11px]">
+                          {q.tfItems.map((tf) => (
+                            <div
+                              key={tf.subKey}
+                              className="flex items-start justify-between gap-2 px-2.5 py-1 rounded-lg bg-white border border-slate-200"
+                            >
+                              <span>
+                                <strong>{tf.subKey})</strong> <MathView math={tf.text} />
+                              </span>
+                              <span
+                                className={`font-bold shrink-0 ${
+                                  tf.isCorrect ? 'text-emerald-700' : 'text-rose-700'
+                                }`}
+                              >
+                                {tf.isCorrect ? 'Đúng' : 'Sai'}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {q.type === 'matching' && q.matchingPairs && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px]">
+                          {q.matchingPairs.map((pair, pIdx) => (
+                            <div
+                              key={pair.id || pIdx}
+                              className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 flex items-center justify-between gap-2"
+                            >
+                              <span className="truncate">
+                                <MathView math={pair.left} />
+                              </span>
+                              <span className="text-slate-400 shrink-0">↔</span>
+                              <span className="truncate text-emerald-800 font-medium">
+                                <MathView math={pair.right} />
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {q.type === 'fill_blank' && q.blankAnswers && (
+                        <div className="text-[11px] text-emerald-800 font-semibold">
+                          Đáp án ô trống: {q.blankAnswers.map((a, i) => `(${i + 1}) ${a}`).join(' · ')}
+                        </div>
+                      )}
+
+                      {(q.type === 'short_answer' || q.type === 'flashcard' || (q.type === 'listening' && !q.options)) && (
+                        <div className="text-[11px] text-emerald-800 font-semibold">
+                          {q.type === 'flashcard' ? 'Mặt sau: ' : 'Đáp án: '}
+                          <MathView math={q.correctAnswer} />
+                        </div>
+                      )}
+
+                      {canAttachAudio && (
+                        <div className="pt-2 border-t border-slate-200/80 flex flex-wrap items-center justify-between gap-2">
+                          <div className="space-y-1 flex-1 min-w-[200px]">
+                            {q.audioUrl ? (
+                              <div className="flex flex-wrap items-center gap-2">
+                                <GameAudioPlayer audioUrl={q.audioUrl} audioName={q.audioName || 'File nghe'} compact />
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveLatexItemAudio(q.id)}
+                                  className="text-[11px] font-semibold text-rose-600 hover:underline cursor-pointer"
+                                >
+                                  Gỡ file nghe
+                                </button>
+                              </div>
+                            ) : (
+                              <span
+                                className={`text-[11px] font-semibold flex items-center gap-1 ${
+                                  q.type === 'listening' ? 'text-rose-700' : 'text-slate-500'
+                                }`}
+                              >
+                                <Volume2 size={13} />
+                                {q.type === 'listening'
+                                  ? `Bắt buộc gắn file MP3${entry.audioHint ? ` (gợi ý: ${entry.audioHint})` : ''}`
+                                  : `MP3 tùy chọn${entry.audioHint ? ` (gợi ý: ${entry.audioHint})` : ''}`}
+                              </span>
+                            )}
+                          </div>
+                          <label className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 font-semibold flex items-center gap-1.5 cursor-pointer shrink-0">
+                            <Upload size={13} />
+                            <span>
+                              {latexUploadingId === q.id
+                                ? 'Đang tải...'
+                                : q.audioUrl
+                                  ? 'Đổi MP3'
+                                  : 'Gắn file MP3'}
+                            </span>
+                            <input
+                              type="file"
+                              accept=".mp3,.m4a,.wav,.ogg,audio/mpeg,audio/mp3,audio/wav,audio/mp4,audio/ogg"
+                              disabled={latexUploadingId === q.id}
+                              onChange={(e) => handleLatexItemAudioUpload(q.id, e)}
+                              className="hidden"
+                            />
+                          </label>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
       )}
 
       {/* 2. NHẬP NHANH NHIỀU CÂU */}

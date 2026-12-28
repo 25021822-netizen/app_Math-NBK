@@ -1,48 +1,133 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+    function optStrMax(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function optListMax(data, field, maxLen) {
+      return !(field in data) || (data[field] is list && data[field].size() <= maxLen);
+    }
+
+    function isSafeAudioUrl(url) {
+      return url is string
+        && url.size() <= 2000
+        && (url == '' || url.matches('^(https://|/api/files/).*'));
+    }
+
+    function isSafeMediaUrl(url) {
+      return url is string
+        && url.size() <= 2000
+        && (url == '' || url.matches('^(https://|http://|/api/files/|/assets/).*'));
+    }
+
     match /users/{userId} {
-      allow read, write: if true;
+      allow read, delete: if true;
+      allow create, update: if request.resource.data.keys().size() <= 50
+        && optStrMax(request.resource.data, 'id', 128)
+        && optStrMax(request.resource.data, 'name', 160)
+        && optStrMax(request.resource.data, 'email', 200)
+        && optStrMax(request.resource.data, 'username', 128)
+        && optStrMax(request.resource.data, 'rejectionReason', 500)
+        && (!('role' in request.resource.data) || request.resource.data.role in ['student', 'teacher', 'admin'])
+        && (!('status' in request.resource.data) || request.resource.data.status in ['active', 'pending_approval', 'rejected', 'pending']);
     }
+
     match /classrooms/{classId} {
-      allow read, write: if true;
+      allow read, delete: if true;
+      allow create, update: if request.resource.data.keys().size() <= 50
+        && optStrMax(request.resource.data, 'id', 128)
+        && optStrMax(request.resource.data, 'name', 200)
+        && optStrMax(request.resource.data, 'description', 2000)
+        && optListMax(request.resource.data, 'studentIds', 2000)
+        && optListMax(request.resource.data, 'assignedExamIds', 500);
     }
+
     match /submissions/{subId} {
-      allow read, write: if true;
+      allow read, delete: if true;
+      allow create, update: if request.resource.data.keys().size() <= 50
+        && optStrMax(request.resource.data, 'id', 128)
+        && optStrMax(request.resource.data, 'examId', 128)
+        && optStrMax(request.resource.data, 'studentId', 128)
+        && optStrMax(request.resource.data, 'studentName', 160)
+        && (!('score' in request.resource.data) || (request.resource.data.score is number && request.resource.data.score >= 0 && request.resource.data.score <= 1000));
     }
+
     match /cheatLogs/{logId} {
-      allow read, write: if true;
+      allow read, delete: if true;
+      allow create, update: if request.resource.data.keys().size() <= 30
+        && optStrMax(request.resource.data, 'id', 128)
+        && optStrMax(request.resource.data, 'detail', 2000)
+        && optStrMax(request.resource.data, 'reason', 500);
     }
+
     match /lessons/{lessonId} {
-      allow read, write: if true;
+      allow read, delete: if true;
+      allow create, update: if request.resource.data.keys().size() <= 40
+        && optStrMax(request.resource.data, 'id', 128)
+        && optStrMax(request.resource.data, 'title', 300)
+        && optStrMax(request.resource.data, 'classId', 128);
     }
+
     match /exams/{examId} {
-      allow read, write: if true;
+      allow read, delete: if true;
+      allow create, update: if request.resource.data.keys().size() <= 60
+        && optStrMax(request.resource.data, 'id', 128)
+        && optStrMax(request.resource.data, 'title', 300)
+        && optListMax(request.resource.data, 'questions', 300);
     }
+
     match /published_exams/{examId} {
-      allow read, write: if true;
+      allow read, delete: if true;
+      allow create, update: if request.resource.data.keys().size() <= 60
+        && optStrMax(request.resource.data, 'id', 128)
+        && optStrMax(request.resource.data, 'title', 300);
     }
+
     match /messages/{msgId} {
-      allow read, write: if true;
+      allow read, delete: if true;
+      allow create, update: if request.resource.data.keys().size() <= 30
+        && optStrMax(request.resource.data, 'content', 5000)
+        && optStrMax(request.resource.data, 'text', 5000);
     }
+
     match /meta/{metaId} {
-      allow read, write: if true;
+      allow read: if true;
+      allow create, update: if request.resource.data.keys().size() <= 40
+        && optListMax(request.resource.data, 'ids', 2000);
+      allow delete: if !metaId.matches('^deleted_.*');
     }
+
     match /exam_images/{imageId} {
-      allow read, write: if true;
+      allow read, delete: if true;
+      allow create, update: if request.resource.data.keys().size() <= 20;
     }
+
     match /admin_broadcasts/{broadcastId} {
-      allow read, write: if true;
+      allow read, delete: if true;
+      allow create, update: if request.resource.data.keys().size() <= 30
+        && optStrMax(request.resource.data, 'title', 300)
+        && optStrMax(request.resource.data, 'message', 3000);
     }
+
     match /question_bank/{itemId} {
-      allow read, write: if true;
+      allow read, delete: if true;
+      allow create, update: if request.resource.data.keys().size() <= 40
+        && optStrMax(request.resource.data, 'id', 128)
+        && optStrMax(request.resource.data, 'prompt', 8000);
     }
+
     match /live_quizzes/{quizId} {
-      allow read, write: if true;
+      allow read, delete: if true;
+      allow create, update: if request.resource.data.keys().size() <= 50;
     }
+
     match /system_settings/{settingId} {
-      allow read, write: if true;
+      allow read: if true;
+      allow create, update: if request.resource.data.keys().size() <= 30;
+      allow delete: if false;
     }
+
     match /user_notifications/{notificationId} {
       allow read, delete: if true;
       allow create, update: if request.resource.data.userId is string
@@ -57,12 +142,14 @@ service cloud.firestore {
         && request.resource.data.message.size() <= 1500
         && request.resource.data.isRead is bool;
     }
+
     match /game_questions/{questionId} {
       allow read, delete: if true;
       allow create, update: if request.resource.data.id is string
         && request.resource.data.id.size() > 0
         && request.resource.data.id.size() <= 128
         && request.resource.data.grade in [10, 11, 12]
+        && optStrMax(request.resource.data, 'subject', 64)
         && request.resource.data.topic is string
         && request.resource.data.topic.size() <= 160
         && request.resource.data.difficulty in ['nb', 'th', 'vd', 'vdc']
@@ -73,13 +160,20 @@ service cloud.firestore {
         && request.resource.data.correctAnswer is string
         && request.resource.data.correctAnswer.size() > 0
         && request.resource.data.correctAnswer.size() <= 1000
-        && (!('matchingPairs' in request.resource.data) || (request.resource.data.matchingPairs is list && request.resource.data.matchingPairs.size() <= 8))
-        && (!('blankAnswers' in request.resource.data) || (request.resource.data.blankAnswers is list && request.resource.data.blankAnswers.size() <= 12))
+        && optStrMax(request.resource.data, 'explanation', 4000)
+        && optStrMax(request.resource.data, 'phonetic', 200)
+        && optStrMax(request.resource.data, 'audioName', 240)
+        && (!('audioUrl' in request.resource.data) || isSafeAudioUrl(request.resource.data.audioUrl))
+        && (!('imageUrl' in request.resource.data) || isSafeMediaUrl(request.resource.data.imageUrl))
+        && optListMax(request.resource.data, 'matchingPairs', 8)
+        && optListMax(request.resource.data, 'blankAnswers', 12)
         && request.resource.data.createdById is string
         && request.resource.data.createdById.size() <= 128;
     }
+
     match /game_leaderboard/{playerKey} {
       allow read: if true;
+      allow delete: if false;
       allow create, update: if request.resource.data.studentId is string
         && request.resource.data.studentId.size() > 0
         && request.resource.data.studentId.size() <= 128
@@ -90,6 +184,7 @@ service cloud.firestore {
         && request.resource.data.totalAnswered >= 0
         && request.resource.data.totalCorrect is number
         && request.resource.data.totalCorrect >= 0
+        && request.resource.data.totalCorrect <= request.resource.data.totalAnswered
         && request.resource.data.totalScore is number
         && request.resource.data.totalScore >= 0
         && request.resource.data.bestStreak is number
@@ -97,6 +192,7 @@ service cloud.firestore {
         && request.resource.data.gamesPlayed is number
         && request.resource.data.gamesPlayed >= 0;
     }
+
     match /test/{docId} {
       allow read: if true;
     }
