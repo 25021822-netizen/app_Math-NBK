@@ -15,6 +15,8 @@ import {
   getDoc,
   getDocs,
   setDoc,
+  deleteDoc,
+  writeBatch,
   query,
   where,
   deleteField,
@@ -4172,14 +4174,172 @@ function loadDatabase(): ServerDatabase {
   }
 }
 
+const GAME_QUESTIONS_FILE = path.join(DB_DIR, 'game_questions.json');
+const GAME_LEADERBOARD_FILE = path.join(DB_DIR, 'game_leaderboard.json');
+const GAME_META_FILE = path.join(DB_DIR, 'game_meta.json');
+
+interface ServerGameMeta {
+  gameVersion: number;
+  leaderboardVersion: number;
+  lastGameHydrateAt: number;
+  lastGameSyncUpdatedAt: string;
+  lastGameManifestUpdatedAt: string;
+  lastWrittenChunkCount: number;
+}
+
+let serverGameQuestions: any[] = [];
+let serverGameLeaderboard: Record<string, any> = {};
+let serverGameMeta: ServerGameMeta = {
+  gameVersion: 1,
+  leaderboardVersion: 1,
+  lastGameHydrateAt: 0,
+  lastGameSyncUpdatedAt: '',
+  lastGameManifestUpdatedAt: '',
+  lastWrittenChunkCount: 0,
+};
+let isGameHydrating = false;
+let gameQuestionsFlushTimer: ReturnType<typeof setTimeout> | null = null;
+let gameLeaderboardFlushTimer: ReturnType<typeof setTimeout> | null = null;
+let gameChunkSyncTimer: ReturnType<typeof setTimeout> | null = null;
+let isGameChunkSyncing = false;
+let pendingGameChunkResync = false;
+
+function atomicWriteJson(filePath: string, data: unknown) {
+  try {
+    if (!fs.existsSync(DB_DIR)) {
+      fs.mkdirSync(DB_DIR, { recursive: true });
+    }
+    const tmpFile = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmpFile, JSON.stringify(data), 'utf-8');
+    fs.renameSync(tmpFile, filePath);
+  } catch (err) {
+    console.error(`Lỗi ghi ${path.basename(filePath)}:`, err);
+  }
+}
+
+function saveGameMetaNow() {
+  atomicWriteJson(GAME_META_FILE, serverGameMeta);
+}
+
+function saveGameQuestionsNow() {
+  if (gameQuestionsFlushTimer) {
+    clearTimeout(gameQuestionsFlushTimer);
+    gameQuestionsFlushTimer = null;
+  }
+  atomicWriteJson(GAME_QUESTIONS_FILE, serverGameQuestions);
+  saveGameMetaNow();
+}
+
+function scheduleGameQuestionsFlush(delayMs = 30_000) {
+  if (gameQuestionsFlushTimer) return;
+  gameQuestionsFlushTimer = setTimeout(() => {
+    gameQuestionsFlushTimer = null;
+    atomicWriteJson(GAME_QUESTIONS_FILE, serverGameQuestions);
+  }, delayMs);
+}
+
+function saveGameLeaderboardNow() {
+  if (gameLeaderboardFlushTimer) {
+    clearTimeout(gameLeaderboardFlushTimer);
+    gameLeaderboardFlushTimer = null;
+  }
+  atomicWriteJson(GAME_LEADERBOARD_FILE, serverGameLeaderboard);
+  saveGameMetaNow();
+}
+
+function scheduleGameLeaderboardFlush(delayMs = 1_500) {
+  if (gameLeaderboardFlushTimer) return;
+  gameLeaderboardFlushTimer = setTimeout(() => {
+    gameLeaderboardFlushTimer = null;
+    atomicWriteJson(GAME_LEADERBOARD_FILE, serverGameLeaderboard);
+    saveGameMetaNow();
+  }, delayMs);
+}
+
+function loadGameStorage(legacyDb: ServerDatabase) {
+  const deletedSet = new Set<string>(legacyDb.deletedGameQuestionIds || []);
+  let migratedFromLegacy = false;
+
+  try {
+    if (fs.existsSync(GAME_META_FILE)) {
+      const m = JSON.parse(fs.readFileSync(GAME_META_FILE, 'utf-8'));
+      if (m && typeof m === 'object') {
+        serverGameMeta = {
+          gameVersion: Number(m.gameVersion) || 1,
+          leaderboardVersion: Number(m.leaderboardVersion) || 1,
+          lastGameHydrateAt: Number(m.lastGameHydrateAt) || 0,
+          lastGameSyncUpdatedAt: typeof m.lastGameSyncUpdatedAt === 'string' ? m.lastGameSyncUpdatedAt : '',
+          lastGameManifestUpdatedAt:
+            typeof m.lastGameManifestUpdatedAt === 'string' ? m.lastGameManifestUpdatedAt : '',
+          lastWrittenChunkCount: Math.max(0, Number(m.lastWrittenChunkCount) || 0),
+        };
+      }
+    }
+  } catch {}
+
+  try {
+    if (fs.existsSync(GAME_QUESTIONS_FILE)) {
+      const arr = JSON.parse(fs.readFileSync(GAME_QUESTIONS_FILE, 'utf-8'));
+      serverGameQuestions = (Array.isArray(arr) ? arr : []).filter(
+        (it: any) => it && it.id && !deletedSet.has(it.id)
+      );
+    } else if (Array.isArray(legacyDb.gameQuestions) && legacyDb.gameQuestions.length > 0) {
+      serverGameQuestions = legacyDb.gameQuestions.filter(
+        (it: any) => it && it.id && !deletedSet.has(it.id)
+      );
+      migratedFromLegacy = true;
+    }
+  } catch {
+    serverGameQuestions = [];
+  }
+
+  try {
+    if (fs.existsSync(GAME_LEADERBOARD_FILE)) {
+      const obj = JSON.parse(fs.readFileSync(GAME_LEADERBOARD_FILE, 'utf-8'));
+      serverGameLeaderboard = obj && typeof obj === 'object' && !Array.isArray(obj) ? obj : {};
+    } else if (
+      legacyDb.gameLeaderboard &&
+      typeof legacyDb.gameLeaderboard === 'object' &&
+      !Array.isArray(legacyDb.gameLeaderboard)
+    ) {
+      serverGameLeaderboard = { ...legacyDb.gameLeaderboard };
+      migratedFromLegacy = true;
+    }
+  } catch {
+    serverGameLeaderboard = {};
+  }
+
+  if (serverGameQuestions.length > 0 && !serverGameMeta.lastGameSyncUpdatedAt) {
+    let maxUpdated = '';
+    serverGameQuestions.forEach((q: any) => {
+      const ts = String(q?.updatedAt || q?.createdAt || '');
+      if (ts && ts > maxUpdated) maxUpdated = ts;
+    });
+    if (maxUpdated) {
+      serverGameMeta.lastGameSyncUpdatedAt = maxUpdated;
+      saveGameMetaNow();
+    }
+  }
+
+  if (migratedFromLegacy) {
+    saveGameQuestionsNow();
+    saveGameLeaderboardNow();
+    console.log(
+      `[Game Storage] Đã tách ${serverGameQuestions.length} câu hỏi sang game_questions.json và ${Object.keys(serverGameLeaderboard).length} hồ sơ BXH sang game_leaderboard.json.`
+    );
+  }
+}
+
 function saveDatabase(db: ServerDatabase) {
   try {
     if (!fs.existsSync(DB_DIR)) {
       fs.mkdirSync(DB_DIR, { recursive: true });
     }
     db.lastUpdated = new Date().toISOString();
+    // Không ghi trùng gameQuestions & gameLeaderboard vào database.json để tránh ghi lại hàng chục MB mỗi lần học sinh trả lời câu hỏi
+    const { gameQuestions: _omitGq, gameLeaderboard: _omitGlb, ...coreDb } = db;
     const tmpFile = `${DB_FILE}.${process.pid}.${Date.now()}.tmp`;
-    fs.writeFileSync(tmpFile, JSON.stringify(db), 'utf-8');
+    fs.writeFileSync(tmpFile, JSON.stringify(coreDb), 'utf-8');
     fs.renameSync(tmpFile, DB_FILE);
   } catch (err) {
     console.error('Lỗi ghi database.json:', err);
@@ -4465,7 +4625,6 @@ async function hydrateDatabaseFromFirestoreOnBoot() {
       broadcastsRes,
       questionBankRes,
       liveQuizzesRes,
-      gameQuestionsRes,
       gameLeaderboardRes,
     ] = await Promise.allSettled([
       getDoc(doc(fsDb, 'meta', 'deleted_exams')),
@@ -4484,7 +4643,6 @@ async function hydrateDatabaseFromFirestoreOnBoot() {
       getDocs(collection(fsDb, 'admin_broadcasts')),
       getDocs(collection(fsDb, 'question_bank')),
       getDocs(collection(fsDb, 'live_quizzes')),
-      getDocs(collection(fsDb, 'game_questions')),
       getDocs(collection(fsDb, 'game_leaderboard')),
     ]);
 
@@ -4911,28 +5069,10 @@ async function hydrateDatabaseFromFirestoreOnBoot() {
       serverDb.liveQuizzes = Array.from(lqMap.values()).slice(0, 40);
     }
 
-    // 10b. Hydrate Game Questions & Global Leaderboard
-    if (gameQuestionsRes.status === 'fulfilled') {
-      const gqMap = new Map<string, any>();
-      (serverDb.gameQuestions || []).forEach((it: any) => {
-        if (it && it.id && !deletedGameQuestionSet.has(it.id)) gqMap.set(it.id, it);
-      });
-      gameQuestionsRes.value.forEach((d) => {
-        const raw = d.data();
-        const gid = String(raw?.id || d.id || '').trim();
-        if (!raw || !gid || deletedGameQuestionSet.has(gid)) return;
-        const existing = gqMap.get(gid);
-        const normalized = { ...raw, id: gid };
-        if (!existing || JSON.stringify(normalized) !== JSON.stringify(existing)) {
-          gqMap.set(gid, normalized);
-          changed = true;
-        }
-      });
-      serverDb.gameQuestions = Array.from(gqMap.values());
-    }
-
+    // 10b. Hydrate Global Leaderboard (game_questions được hydrate độc lập theo cơ chế tăng dần ở hydrateGameQuestionsFromFirestore)
     if (gameLeaderboardRes.status === 'fulfilled') {
-      const lbMap: Record<string, any> = { ...(serverDb.gameLeaderboard || {}) };
+      const lbMap: Record<string, any> = { ...serverGameLeaderboard };
+      let lbChanged = false;
       gameLeaderboardRes.value.forEach((d) => {
         const raw = d.data();
         const sid = String(raw?.studentId || d.id || '').trim();
@@ -4966,10 +5106,14 @@ async function hydrateDatabaseFromFirestoreOnBoot() {
             gamesPlayed: Math.max(Number(prev?.gamesPlayed) || 0, Number(raw.gamesPlayed) || 0),
             answeredCorrectQuestionIds: unionSolved,
           };
-          changed = true;
+          lbChanged = true;
         }
       });
-      serverDb.gameLeaderboard = lbMap;
+      if (lbChanged) {
+        serverGameLeaderboard = lbMap;
+        serverGameMeta.leaderboardVersion += 1;
+        saveGameLeaderboardNow();
+      }
     }
 
     // 11. Hydrate Password Reset Requests (từ system_settings/password_reset_requests)
@@ -5022,7 +5166,6 @@ async function hydrateDatabaseFromFirestoreOnBoot() {
       broadcastsRes,
       questionBankRes,
       liveQuizzesRes,
-      gameQuestionsRes,
       gameLeaderboardRes,
     ].some((r) => r.status === 'rejected' && isServerFirestoreQuotaError(r.reason));
 
@@ -5051,7 +5194,297 @@ async function hydrateDatabaseFromFirestoreOnBoot() {
   }
 }
 
+const GAME_HYDRATE_COOLDOWN_MS = 15 * 60 * 1000;
+const GAME_CHUNK_MAX_BYTES = 700_000;
+const GAME_CHUNK_MAX_ITEMS = 250;
+
+function formatGameChunkId(index: number): string {
+  return `chunk_${String(index).padStart(3, '0')}`;
+}
+
+function buildGameQuestionChunks(items: any[], updatedAt: string): Array<{
+  id: string;
+  index: number;
+  count: number;
+  totalChunks: number;
+  totalQuestions: number;
+  updatedAt: string;
+  payloadJson: string;
+}> {
+  const cleanItems = (Array.isArray(items) ? items : []).filter((it) => it && it.id);
+  if (cleanItems.length === 0) return [];
+
+  const buckets: any[][] = [];
+  let current: any[] = [];
+  let currentBytes = 2; // "[]"
+
+  for (const item of cleanItems) {
+    const itemStr = JSON.stringify(item);
+    const itemBytes = Buffer.byteLength(itemStr, 'utf8') + (current.length > 0 ? 1 : 0);
+    if (
+      current.length > 0 &&
+      (current.length >= GAME_CHUNK_MAX_ITEMS || currentBytes + itemBytes > GAME_CHUNK_MAX_BYTES)
+    ) {
+      buckets.push(current);
+      current = [item];
+      currentBytes = 2 + Buffer.byteLength(itemStr, 'utf8');
+    } else {
+      current.push(item);
+      currentBytes += itemBytes;
+    }
+  }
+  if (current.length > 0) buckets.push(current);
+
+  const totalChunks = buckets.length;
+  const totalQuestions = cleanItems.length;
+  return buckets.map((bucket, idx) => ({
+    id: formatGameChunkId(idx),
+    index: idx,
+    count: bucket.length,
+    totalChunks,
+    totalQuestions,
+    updatedAt,
+    payloadJson: JSON.stringify(bucket),
+  }));
+}
+
+async function syncGameQuestionChunksToFirestore(items: any[]): Promise<void> {
+  const fsDb = getServerFirestore();
+  if (!fsDb) return;
+  if (isGameChunkSyncing) {
+    pendingGameChunkResync = true;
+    return;
+  }
+  isGameChunkSyncing = true;
+  try {
+    const updatedAt = new Date().toISOString();
+    const chunks = buildGameQuestionChunks(items, updatedAt);
+    const prevManifestSnap = await getDoc(doc(fsDb, 'meta', 'game_questions_manifest')).catch(() => null);
+    const prevChunkCount = Math.max(
+      serverGameMeta.lastWrittenChunkCount || 0,
+      prevManifestSnap && prevManifestSnap.exists()
+        ? Math.max(0, Number(prevManifestSnap.data()?.totalChunks) || 0)
+        : 0
+    );
+
+    const WRITE_BATCH_SIZE = 5;
+    for (let i = 0; i < chunks.length; i += WRITE_BATCH_SIZE) {
+      const slice = chunks.slice(i, i + WRITE_BATCH_SIZE);
+      const batch = writeBatch(fsDb);
+      slice.forEach((chunk) => {
+        batch.set(doc(fsDb, 'game_question_chunks', chunk.id), chunk);
+      });
+      await batch.commit();
+    }
+
+    if (prevChunkCount > chunks.length) {
+      const staleIds: string[] = [];
+      for (let i = chunks.length; i < prevChunkCount; i += 1) {
+        staleIds.push(formatGameChunkId(i));
+      }
+      for (let i = 0; i < staleIds.length; i += 100) {
+        const batch = writeBatch(fsDb);
+        staleIds.slice(i, i + 100).forEach((cid) => {
+          batch.delete(doc(fsDb, 'game_question_chunks', cid));
+        });
+        await batch.commit();
+      }
+    }
+
+    await setDoc(doc(fsDb, 'meta', 'game_questions_manifest'), {
+      totalChunks: chunks.length,
+      totalQuestions: items.length,
+      updatedAt,
+      version: serverGameMeta.gameVersion,
+    });
+
+    serverGameMeta.lastGameManifestUpdatedAt = updatedAt;
+    serverGameMeta.lastWrittenChunkCount = chunks.length;
+    saveGameMetaNow();
+    console.log(
+      `[Game Chunks] Đã đóng gói ${items.length} câu hỏi thành ${chunks.length} chunk trên Firestore.`
+    );
+  } catch (err) {
+    if (isServerFirestoreQuotaError(err)) {
+      console.warn('[Game Chunks] Firestore tạm hết lượt ghi trong ngày; sẽ thử lại sau.');
+    } else {
+      console.warn('[Game Chunks] Cảnh báo đồng bộ snapshot:', err);
+    }
+  } finally {
+    isGameChunkSyncing = false;
+    if (pendingGameChunkResync) {
+      pendingGameChunkResync = false;
+      scheduleGameChunkSync(1500);
+    }
+  }
+}
+
+function scheduleGameChunkSync(delayMs = 2000) {
+  if (gameChunkSyncTimer) clearTimeout(gameChunkSyncTimer);
+  gameChunkSyncTimer = setTimeout(() => {
+    gameChunkSyncTimer = null;
+    void syncGameQuestionChunksToFirestore(serverGameQuestions);
+  }, delayMs);
+}
+
+async function hydrateGameQuestionsFromFirestore(force = false): Promise<void> {
+  const fsDb = getServerFirestore();
+  if (!fsDb) return;
+  const now = Date.now();
+  const hasLocalQuestions = serverGameQuestions.length > 0;
+  if (
+    !force &&
+    hasLocalQuestions &&
+    Boolean(serverGameMeta.lastGameManifestUpdatedAt) &&
+    serverGameMeta.lastGameHydrateAt > 0 &&
+    now - serverGameMeta.lastGameHydrateAt < GAME_HYDRATE_COOLDOWN_MS
+  ) {
+    return;
+  }
+  isGameHydrating = true;
+  try {
+    // 1. Chỉ đọc 1 document manifest trước để biết có cần tải snapshot hay không!
+    const [manifestRes, deletedMetaRes] = await Promise.all([
+      getDoc(doc(fsDb, 'meta', 'game_questions_manifest')).catch(() => null),
+      getDoc(doc(fsDb, 'meta', 'deleted_game_questions')).catch(() => null),
+    ]);
+    const deletedSet = new Set<string>(serverDb.deletedGameQuestionIds || []);
+    if (deletedMetaRes && deletedMetaRes.exists()) {
+      const ids = deletedMetaRes.data()?.ids;
+      if (Array.isArray(ids)) {
+        ids.forEach((id: unknown) => {
+          if (typeof id === 'string' && id) deletedSet.add(id);
+        });
+      }
+    }
+    serverDb.deletedGameQuestionIds = Array.from(deletedSet).slice(-2000);
+
+    const manifest = manifestRes && manifestRes.exists() ? manifestRes.data() : null;
+    const manifestUpdatedAt = typeof manifest?.updatedAt === 'string' ? manifest.updatedAt : '';
+    const manifestTotalChunks = Math.max(0, Number(manifest?.totalChunks) || 0);
+    const manifestTotalQuestions = Math.max(0, Number(manifest?.totalQuestions) || 0);
+
+    // Trường hợp A: Đã có cache cục bộ và manifest trùng khớp -> chỉ tốn đúng 2 lượt đọc!
+    if (
+      hasLocalQuestions &&
+      manifest &&
+      manifestUpdatedAt &&
+      manifestUpdatedAt === serverGameMeta.lastGameManifestUpdatedAt &&
+      manifestTotalQuestions === serverGameQuestions.length
+    ) {
+      serverGameMeta.lastGameHydrateAt = Date.now();
+      serverGameMeta.lastWrittenChunkCount = manifestTotalChunks;
+      saveGameMetaNow();
+      return;
+    }
+
+    // Trường hợp B: Chưa từng có manifest trên Firestore
+    if (!manifest) {
+      if (hasLocalQuestions) {
+        serverGameMeta.lastGameHydrateAt = Date.now();
+        saveGameMetaNow();
+        // Đóng gói sẵn cache cục bộ lên Firestore chunk để các lần khởi động sau chỉ đọc vài doc!
+        scheduleGameChunkSync(800);
+        return;
+      }
+      // Lần đầu tiên trên máy chủ trắng: đọc fallback game_questions 1 lần duy nhất rồi đóng gói chunk
+      const fallbackSnap = await getDocs(collection(fsDb, 'game_questions'));
+      const gqMap = new Map<string, any>();
+      let maxUpdated = '';
+      fallbackSnap.forEach((d) => {
+        const raw = d.data();
+        const gid = String(raw?.id || d.id || '').trim();
+        if (!raw || !gid || deletedSet.has(gid)) return;
+        const normalized: Record<string, any> = { ...raw, id: gid };
+        const ts = String(raw?.updatedAt || raw?.createdAt || '');
+        if (ts && ts > maxUpdated) maxUpdated = ts;
+        gqMap.set(gid, normalized);
+      });
+      serverGameQuestions = Array.from(gqMap.values()).sort(
+        (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+      );
+      serverGameMeta.lastGameHydrateAt = Date.now();
+      if (maxUpdated) serverGameMeta.lastGameSyncUpdatedAt = maxUpdated;
+      serverGameMeta.gameVersion += 1;
+      saveGameQuestionsNow();
+      console.log(
+        `[Game Sync] Khởi tạo lần đầu từ game_questions (${fallbackSnap.size} docs -> tổng ${serverGameQuestions.length} câu), đang đóng gói chunk.`
+      );
+      if (serverGameQuestions.length > 0) {
+        scheduleGameChunkSync(500);
+      }
+      return;
+    }
+
+    // Trường hợp C: Manifest báo kho rỗng
+    if (manifestTotalChunks === 0 && manifestTotalQuestions === 0) {
+      serverGameQuestions = [];
+      serverGameMeta.lastGameHydrateAt = Date.now();
+      serverGameMeta.lastGameManifestUpdatedAt = manifestUpdatedAt;
+      serverGameMeta.lastWrittenChunkCount = 0;
+      serverGameMeta.gameVersion += 1;
+      saveGameQuestionsNow();
+      return;
+    }
+
+    // Trường hợp D: Tải toàn bộ câu hỏi từ các chunk nén (~5-8 lượt đọc cho 1.100 câu!)
+    const chunkSnap = await getDocs(collection(fsDb, 'game_question_chunks'));
+    const parsedChunks: Array<{ index: number; items: any[] }> = [];
+    chunkSnap.forEach((d) => {
+      const raw = d.data();
+      if (!raw || typeof raw.payloadJson !== 'string') return;
+      try {
+        const arr = JSON.parse(raw.payloadJson);
+        if (Array.isArray(arr)) {
+          parsedChunks.push({ index: Number(raw.index) || 0, items: arr });
+        }
+      } catch {
+        // Bỏ qua chunk lỗi JSON để tránh sập server
+      }
+    });
+    parsedChunks.sort((a, b) => a.index - b.index);
+
+    const gqMap = new Map<string, any>();
+    let maxUpdated = serverGameMeta.lastGameSyncUpdatedAt || '';
+    parsedChunks.forEach((chunk) => {
+      chunk.items.forEach((raw: any) => {
+        const gid = String(raw?.id || '').trim();
+        if (!raw || !gid || deletedSet.has(gid)) return;
+        const normalized: Record<string, any> = { ...raw, id: gid };
+        const ts = String(raw?.updatedAt || raw?.createdAt || '');
+        if (ts && ts > maxUpdated) maxUpdated = ts;
+        gqMap.set(gid, normalized);
+      });
+    });
+
+    serverGameQuestions = Array.from(gqMap.values()).sort(
+      (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+    );
+    serverGameMeta.lastGameHydrateAt = Date.now();
+    serverGameMeta.lastGameManifestUpdatedAt = manifestUpdatedAt;
+    serverGameMeta.lastWrittenChunkCount = chunkSnap.size;
+    if (maxUpdated) serverGameMeta.lastGameSyncUpdatedAt = maxUpdated;
+    serverGameMeta.gameVersion += 1;
+    saveGameQuestionsNow();
+    console.log(
+      `[Game Sync] Đã nạp ${serverGameQuestions.length} câu hỏi từ ${chunkSnap.size} chunk Firestore (thay vì đọc từng câu).`
+    );
+  } catch (err) {
+    if (isServerFirestoreQuotaError(err)) {
+      serverGameMeta.lastGameHydrateAt = Date.now();
+      saveGameMetaNow();
+      console.warn('[Game Sync] Firestore đã hết lượt đọc miễn phí trong ngày; phục vụ từ game_questions.json cục bộ.');
+    } else {
+      console.warn('[Game Sync] Cảnh báo hydrate game_questions:', err);
+    }
+  } finally {
+    isGameHydrating = false;
+  }
+}
+
+loadGameStorage(serverDb);
 const bootHydrationPromise: Promise<void> = hydrateDatabaseFromFirestoreOnBoot().catch(() => {});
+let bootGameHydrationPromise: Promise<void> = hydrateGameQuestionsFromFirestore(false).catch(() => {});
 
 // 0. Kiểm tra phiên bản nhẹ (giảm tải băng thông polling)
 app.get('/api/db/version', async (_req, res) => {
@@ -5138,12 +5571,20 @@ app.post('/api/db/cleanup', requireAdminAuth, (req, res) => {
 // 1. Lấy toàn bộ trạng thái cơ sở dữ liệu đồng bộ (ẩn hoàn toàn mật khẩu/hash và yêu cầu OTP)
 app.get('/api/db/state', async (_req, res) => {
   await withTimeout(bootHydrationPromise, 2500, undefined);
-  const { passwordResetRequests: _omitResetReqs, ...safeServerDb } = serverDb;
+  const {
+    passwordResetRequests: _omitResetReqs,
+    gameQuestions: _omitGameQuestions,
+    gameLeaderboard: _omitGameLeaderboard,
+    ...safeServerDb
+  } = serverDb;
   res.json({
     success: true,
     version: serverDb.version,
+    gameVersion: serverGameMeta.gameVersion,
+    leaderboardVersion: serverGameMeta.leaderboardVersion,
     data: {
       ...safeServerDb,
+      gameLeaderboard: serverGameLeaderboard,
       users: (serverDb.users || []).map(sanitizeUserForClient),
     },
   });
@@ -6519,17 +6960,24 @@ app.post('/api/db/user/update', async (req, res) => {
   }
 
   // Đồng bộ tên & khối học mới sang bảng xếp hạng trò chơi trong bộ nhớ (không tốn lượt đọc/ghi Firestore)
-  if (serverDb.gameLeaderboard && typeof serverDb.gameLeaderboard === 'object' && savedRecord?.id) {
-    Object.values(serverDb.gameLeaderboard).forEach((entry: any) => {
+  if (serverGameLeaderboard && typeof serverGameLeaderboard === 'object' && savedRecord?.id) {
+    let lbProfileChanged = false;
+    Object.values(serverGameLeaderboard).forEach((entry: any) => {
       if (entry && entry.studentId === savedRecord.id) {
-        if (typeof savedRecord.name === 'string' && savedRecord.name.trim()) {
+        if (typeof savedRecord.name === 'string' && savedRecord.name.trim() && entry.studentName !== savedRecord.name.trim()) {
           entry.studentName = savedRecord.name.trim();
+          lbProfileChanged = true;
         }
-        if (savedRecord.grade === 10 || savedRecord.grade === 11 || savedRecord.grade === 12) {
+        if ((savedRecord.grade === 10 || savedRecord.grade === 11 || savedRecord.grade === 12) && entry.grade !== savedRecord.grade) {
           entry.grade = savedRecord.grade;
+          lbProfileChanged = true;
         }
       }
     });
+    if (lbProfileChanged) {
+      serverGameMeta.leaderboardVersion += 1;
+      scheduleGameLeaderboardFlush(1500);
+    }
   }
 
   serverDb.version = (serverDb.version || 1) + 1;
@@ -7478,13 +7926,56 @@ const normalizeServerGameGrade = (val: unknown): 10 | 11 | 12 => {
   return 12;
 };
 
-app.get('/api/db/game/state', async (_req, res) => {
-  await withTimeout(bootHydrationPromise, 2500, undefined);
+app.get('/api/db/game/version', (_req, res) => {
   res.json({
     success: true,
+    gameVersion: serverGameMeta.gameVersion,
+    leaderboardVersion: serverGameMeta.leaderboardVersion,
+    questionCount: serverGameQuestions.length,
+    hydrating: isGameHydrating,
+  });
+});
+
+app.get('/api/db/game/state', async (req, res) => {
+  // Nếu kho cục bộ chưa có câu hỏi (cold-start / container mới), chờ hydrate game_questions tối đa 12s để học sinh luôn tải được ngay
+  if (serverGameQuestions.length === 0) {
+    if (!isGameHydrating && Date.now() - serverGameMeta.lastGameHydrateAt > 30_000) {
+      bootGameHydrationPromise = hydrateGameQuestionsFromFirestore(false).catch(() => {});
+    }
+    await withTimeout(bootGameHydrationPromise, 12000, undefined);
+  }
+  const sinceVersionRaw = req.query.sinceVersion;
+  const sinceVersion = sinceVersionRaw !== undefined ? Number(sinceVersionRaw) : NaN;
+  const sinceLbVersionRaw = req.query.sinceLbVersion;
+  const sinceLbVersion = sinceLbVersionRaw !== undefined ? Number(sinceLbVersionRaw) : NaN;
+
+  const questionsUnchanged =
+    Number.isFinite(sinceVersion) &&
+    sinceVersion === serverGameMeta.gameVersion &&
+    serverGameQuestions.length > 0;
+  const lbUnchanged =
+    Number.isFinite(sinceLbVersion) && sinceLbVersion === serverGameMeta.leaderboardVersion;
+
+  if (questionsUnchanged && lbUnchanged) {
+    return res.json({
+      success: true,
+      unchanged: true,
+      hydrating: isGameHydrating,
+      gameVersion: serverGameMeta.gameVersion,
+      leaderboardVersion: serverGameMeta.leaderboardVersion,
+      questionCount: serverGameQuestions.length,
+    });
+  }
+
+  res.json({
+    success: true,
+    hydrating: isGameHydrating,
+    gameVersion: serverGameMeta.gameVersion,
+    leaderboardVersion: serverGameMeta.leaderboardVersion,
+    questionCount: serverGameQuestions.length,
     data: {
-      gameQuestions: serverDb.gameQuestions || [],
-      gameLeaderboard: serverDb.gameLeaderboard || {},
+      ...(questionsUnchanged ? {} : { gameQuestions: serverGameQuestions }),
+      ...(lbUnchanged ? {} : { gameLeaderboard: serverGameLeaderboard }),
     },
   });
 });
@@ -7496,11 +7987,12 @@ app.post('/api/db/game/questions/save', requireAdminAuth, (req, res) => {
     return res.status(400).json({ success: false, error: 'Danh sách câu hỏi trò chơi không hợp lệ!' });
   }
   const map = new Map<string, any>();
-  (serverDb.gameQuestions || []).forEach((it: any) => {
+  serverGameQuestions.forEach((it: any) => {
     if (it && it.id) map.set(it.id, it);
   });
   let savedCount = 0;
   const replacedAudioUrls: string[] = [];
+  const replacedImageUrls: string[] = [];
   const nowIso = new Date().toISOString();
   const allowedTypes = [
     'mcq',
@@ -7677,21 +8169,43 @@ app.post('/api/db/game/questions/save', requireAdminAuth, (req, res) => {
     if (replacedOldAudio) {
       replacedAudioUrls.push(replacedOldAudio);
     }
+    const nextImgUrl =
+      typeof raw.imageUrl === 'string' && /^(\/api\/files\/|\/assets\/|https?:\/\/)/i.test(raw.imageUrl.trim())
+        ? raw.imageUrl.trim().slice(0, 2000)
+        : '';
+    if (prev?.imageUrl && prev.imageUrl !== nextImgUrl) {
+      replacedImageUrls.push(String(prev.imageUrl));
+    }
     savedCount += 1;
   });
-  serverDb.gameQuestions = Array.from(map.values()).sort(
+  serverGameQuestions = Array.from(map.values()).sort(
     (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
   );
   if (Array.isArray(serverDb.deletedGameQuestionIds) && serverDb.deletedGameQuestionIds.length > 0) {
+    const prevDeletedLen = serverDb.deletedGameQuestionIds.length;
     const savedIds = new Set(items.map((raw: any) => String(raw?.id || '').trim()).filter(Boolean));
     serverDb.deletedGameQuestionIds = serverDb.deletedGameQuestionIds.filter((id) => !savedIds.has(id));
+    if (serverDb.deletedGameQuestionIds.length !== prevDeletedLen) {
+      saveDatabase(serverDb);
+    }
   }
   if (replacedAudioUrls.length > 0) {
     cleanupOrphanedGameAudioFiles(replacedAudioUrls);
   }
-  serverDb.version = (serverDb.version || 1) + 1;
-  saveDatabase(serverDb);
-  res.json({ success: true, savedCount, count: serverDb.gameQuestions.length, version: serverDb.version });
+  if (replacedImageUrls.length > 0) {
+    cleanupOrphanedGameImageFiles(replacedImageUrls);
+  }
+  serverGameMeta.gameVersion += 1;
+  serverGameMeta.lastGameSyncUpdatedAt = nowIso;
+  saveGameQuestionsNow();
+  scheduleGameChunkSync(2000);
+  res.json({
+    success: true,
+    savedCount,
+    count: serverGameQuestions.length,
+    gameVersion: serverGameMeta.gameVersion,
+    version: serverDb.version,
+  });
 });
 
 app.post('/api/db/game/questions/delete', requireAdminAuth, (req, res) => {
@@ -7701,9 +8215,11 @@ app.post('/api/db/game/questions/delete', requireAdminAuth, (req, res) => {
   }
   const targetId = String(questionId);
   const removedAudioUrls: string[] = [];
-  serverDb.gameQuestions = (serverDb.gameQuestions || []).filter((it: any) => {
+  const removedImageUrls: string[] = [];
+  serverGameQuestions = serverGameQuestions.filter((it: any) => {
     if (it && it.id === targetId) {
       if (typeof it.audioUrl === 'string' && it.audioUrl) removedAudioUrls.push(it.audioUrl);
+      if (typeof it.imageUrl === 'string' && it.imageUrl) removedImageUrls.push(it.imageUrl);
       return false;
     }
     return true;
@@ -7714,31 +8230,44 @@ app.post('/api/db/game/questions/delete', requireAdminAuth, (req, res) => {
   if (removedAudioUrls.length > 0) {
     cleanupOrphanedGameAudioFiles(removedAudioUrls);
   }
-  serverDb.version = (serverDb.version || 1) + 1;
+  if (removedImageUrls.length > 0) {
+    cleanupOrphanedGameImageFiles(removedImageUrls);
+  }
+  serverGameMeta.gameVersion += 1;
+  saveGameQuestionsNow();
   saveDatabase(serverDb);
-  res.json({ success: true, version: serverDb.version });
+  scheduleGameChunkSync(2000);
+  res.json({ success: true, gameVersion: serverGameMeta.gameVersion, version: serverDb.version });
 });
 
 app.post('/api/db/game/questions/clear', requireAdminAuth, (_req, res) => {
-  const existing = Array.isArray(serverDb.gameQuestions) ? serverDb.gameQuestions : [];
+  const existing = serverGameQuestions;
   const deletedIds = existing.map((it: any) => String(it?.id || '')).filter(Boolean);
   const removedAudioUrls = existing
     .map((it: any) => (typeof it?.audioUrl === 'string' ? it.audioUrl : ''))
     .filter(Boolean);
-  serverDb.gameQuestions = [];
+  const removedImageUrls = existing
+    .map((it: any) => (typeof it?.imageUrl === 'string' ? it.imageUrl : ''))
+    .filter(Boolean);
+  serverGameQuestions = [];
   if (deletedIds.length > 0) {
     serverDb.deletedGameQuestionIds = Array.from(
       new Set([...(serverDb.deletedGameQuestionIds || []), ...deletedIds])
     ).slice(-2000);
   }
   const removedAudioFiles = cleanupOrphanedGameAudioFiles(removedAudioUrls);
-  serverDb.version = (serverDb.version || 1) + 1;
+  const removedImageFiles = cleanupOrphanedGameImageFiles(removedImageUrls);
+  serverGameMeta.gameVersion += 1;
+  saveGameQuestionsNow();
   saveDatabase(serverDb);
+  scheduleGameChunkSync(500);
   res.json({
     success: true,
     deletedCount: deletedIds.length,
     deletedIds,
     removedAudioFiles,
+    removedImageFiles,
+    gameVersion: serverGameMeta.gameVersion,
     version: serverDb.version,
   });
 });
@@ -7766,10 +8295,10 @@ app.post('/api/db/game/stats/record', (req, res) => {
   }
   const key = safeServerGamePlayerKey(sid);
   const nowIso = new Date().toISOString();
-  if (!serverDb.gameLeaderboard || typeof serverDb.gameLeaderboard !== 'object') {
-    serverDb.gameLeaderboard = {};
+  if (!serverGameLeaderboard || typeof serverGameLeaderboard !== 'object') {
+    serverGameLeaderboard = {};
   }
-  const prev = serverDb.gameLeaderboard[key] || {
+  const prev = serverGameLeaderboard[key] || {
     studentId: sid,
     studentName: String(studentName || 'Học sinh').trim().slice(0, 160),
     grade: normalizeServerGameGrade(grade),
@@ -7828,25 +8357,30 @@ app.post('/api/db/game/stats/record', (req, res) => {
     answeredCorrectQuestionIds: solvedIds,
   };
 
-  serverDb.gameLeaderboard[key] = nextRecord;
+  serverGameLeaderboard[key] = nextRecord;
+  serverGameMeta.leaderboardVersion += 1;
+  scheduleGameLeaderboardFlush(1500);
 
-  // Cập nhật thống kê câu hỏi tương ứng nếu có
+  // Cập nhật bộ đếm thống kê câu hỏi trong RAM và ghi đĩa theo chu kỳ (không viết lại cả kho hay tăng serverDb.version mỗi câu trả lời)
   if (typeof questionId === 'string' && questionId.trim() && aDelta > 0) {
     const qid = questionId.trim();
-    const list = serverDb.gameQuestions || [];
-    const qIdx = list.findIndex((it: any) => it && it.id === qid);
+    const qIdx = serverGameQuestions.findIndex((it: any) => it && it.id === qid);
     if (qIdx >= 0) {
-      list[qIdx] = {
-        ...list[qIdx],
-        totalAttempts: (Number(list[qIdx].totalAttempts) || 0) + aDelta,
-        totalCorrect: (Number(list[qIdx].totalCorrect) || 0) + cDelta,
+      serverGameQuestions[qIdx] = {
+        ...serverGameQuestions[qIdx],
+        totalAttempts: (Number(serverGameQuestions[qIdx].totalAttempts) || 0) + aDelta,
+        totalCorrect: (Number(serverGameQuestions[qIdx].totalCorrect) || 0) + cDelta,
       };
+      scheduleGameQuestionsFlush(30_000);
     }
   }
 
-  serverDb.version = (serverDb.version || 1) + 1;
-  saveDatabase(serverDb);
-  res.json({ success: true, stats: nextRecord, version: serverDb.version });
+  res.json({
+    success: true,
+    stats: nextRecord,
+    leaderboardVersion: serverGameMeta.leaderboardVersion,
+    version: serverDb.version,
+  });
 });
 
 // 11f. Đấu trường Live Quiz trong nhóm lớp
@@ -8067,7 +8601,7 @@ const INLINE_SAFE_MIME_MAP: Record<string, string> = {
 function cleanupOrphanedGameAudioFiles(candidateUrls: string[]): number {
   if (!Array.isArray(candidateUrls) || candidateUrls.length === 0) return 0;
   const stillReferenced = new Set<string>();
-  (serverDb.gameQuestions || []).forEach((q: any) => {
+  serverGameQuestions.forEach((q: any) => {
     if (typeof q?.audioUrl === 'string' && q.audioUrl.startsWith('/api/files/')) {
       stillReferenced.add(q.audioUrl);
     }
@@ -8086,6 +8620,42 @@ function cleanupOrphanedGameAudioFiles(candidateUrls: string[]): number {
     const safeName = path.basename(decoded);
     const ext = path.extname(safeName).toLowerCase();
     if (!ALLOWED_AUDIO_EXTENSIONS.has(ext)) return;
+    const filePath = path.resolve(UPLOADS_DIR, safeName);
+    if (!filePath.startsWith(resolvedUploadsDir + path.sep)) return;
+    try {
+      if (fs.existsSync(filePath)) {
+        fs.unlinkSync(filePath);
+        removed += 1;
+      }
+    } catch {
+      // ignore disk unlink error
+    }
+  });
+  return removed;
+}
+
+function cleanupOrphanedGameImageFiles(candidateUrls: string[]): number {
+  if (!Array.isArray(candidateUrls) || candidateUrls.length === 0) return 0;
+  const stillReferenced = new Set<string>();
+  serverGameQuestions.forEach((q: any) => {
+    if (typeof q?.imageUrl === 'string' && q.imageUrl.startsWith('/api/files/')) {
+      stillReferenced.add(q.imageUrl);
+    }
+  });
+  const resolvedUploadsDir = path.resolve(UPLOADS_DIR);
+  let removed = 0;
+  new Set(candidateUrls).forEach((url) => {
+    if (!url || !url.startsWith('/api/files/') || stillReferenced.has(url)) return;
+    const rawName = url.slice('/api/files/'.length).split('?')[0];
+    let decoded = rawName;
+    try {
+      decoded = decodeURIComponent(rawName);
+    } catch {
+      decoded = rawName;
+    }
+    const safeName = path.basename(decoded);
+    const ext = path.extname(safeName).toLowerCase();
+    if (!ALLOWED_IMAGE_EXTENSIONS.has(ext)) return;
     const filePath = path.resolve(UPLOADS_DIR, safeName);
     if (!filePath.startsWith(resolvedUploadsDir + path.sep)) return;
     try {

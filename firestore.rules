@@ -193,6 +193,31 @@ service cloud.firestore {
         && request.resource.data.gamesPlayed >= 0;
     }
 
+    match /game_question_chunks/{chunkId} {
+      allow read: if true;
+      allow delete: if chunkId.matches('^chunk_[0-9]{3,5}$');
+      allow create, update: if chunkId.matches('^chunk_[0-9]{3,5}$')
+        && request.resource.data.keys().hasAll(['id', 'index', 'count', 'totalChunks', 'totalQuestions', 'updatedAt', 'payloadJson'])
+        && request.resource.data.keys().hasOnly(['id', 'index', 'count', 'totalChunks', 'totalQuestions', 'updatedAt', 'payloadJson'])
+        && request.resource.data.id == chunkId
+        && request.resource.data.index is number
+        && request.resource.data.index >= 0
+        && request.resource.data.index < 500
+        && request.resource.data.count is number
+        && request.resource.data.count >= 0
+        && request.resource.data.count <= 500
+        && request.resource.data.totalChunks is number
+        && request.resource.data.totalChunks >= 0
+        && request.resource.data.totalChunks <= 500
+        && request.resource.data.totalQuestions is number
+        && request.resource.data.totalQuestions >= 0
+        && request.resource.data.totalQuestions <= 200000
+        && request.resource.data.updatedAt is string
+        && request.resource.data.updatedAt.size() <= 64
+        && request.resource.data.payloadJson is string
+        && request.resource.data.payloadJson.size() <= 850000;
+    }
+
     match /test/{docId} {
       allow read: if true;
     }

@@ -23,7 +23,7 @@ import {
   GameTimerSettings,
 } from './GameSettingsPanel';
 import { buildSharedGamePool } from './gamePool';
-import { ArrowLeft } from 'lucide-react';
+import { ArrowLeft, Loader2, RefreshCw } from 'lucide-react';
 
 interface GameArenaViewProps {
   currentUser: UserProfile;
@@ -100,8 +100,67 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     }
   });
 
+  const [isLoadingGame, setIsLoadingGame] = useState<boolean>(() => gameQuestions.length === 0);
+  const [gameLoadError, setGameLoadError] = useState<string>('');
+  const [isHydratingGame, setIsHydratingGame] = useState<boolean>(false);
+
+  const loadGameData = async (force = false) => {
+    setIsLoadingGame(true);
+    setGameLoadError('');
+    try {
+      const res = await dbFetchGameState(force);
+      setIsHydratingGame(Boolean(res.hydrating));
+      if (res.error && res.gameQuestions.length === 0) {
+        setGameLoadError(res.error);
+      }
+      return res;
+    } catch {
+      setGameLoadError('Không thể kết nối máy chủ để tải câu hỏi.');
+      return null;
+    } finally {
+      setIsLoadingGame(false);
+    }
+  };
+
   useEffect(() => {
-    void dbFetchGameState(false);
+    let cancelled = false;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let attempts = 0;
+    const MAX_RETRIES = 6;
+
+    const runFetch = async (force: boolean) => {
+      if (cancelled) return;
+      if (attempts === 0 && gameQuestions.length === 0) {
+        setIsLoadingGame(true);
+      }
+      const res = await dbFetchGameState(force);
+      if (cancelled) return;
+      setIsHydratingGame(Boolean(res.hydrating));
+      if (res.gameQuestions.length > 0) {
+        setGameLoadError('');
+        setIsLoadingGame(false);
+        return;
+      }
+      if (res.hydrating && attempts < MAX_RETRIES) {
+        attempts += 1;
+        setIsLoadingGame(true);
+        retryTimer = setTimeout(() => {
+          void runFetch(true);
+        }, 1500);
+        return;
+      }
+      if (res.error) {
+        setGameLoadError(res.error);
+      }
+      setIsLoadingGame(false);
+    };
+
+    void runFetch(false);
+
+    return () => {
+      cancelled = true;
+      if (retryTimer) clearTimeout(retryTimer);
+    };
   }, []);
 
   const handleToggleSound = () => {
@@ -205,7 +264,47 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       )}
 
       {/* Nội dung từng mục */}
-      {activeTab === 'play' && (
+      {activeTab === 'play' && sharedPool.length === 0 && (isLoadingGame || isHydratingGame) ? (
+        <div className="bg-white rounded-3xl border border-slate-200/80 shadow-xs p-8 sm:p-12 text-center space-y-3">
+          <div className="w-12 h-12 mx-auto rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center">
+            <Loader2 size={22} className="animate-spin" />
+          </div>
+          <h2 className="text-base sm:text-lg font-bold text-slate-900">
+            Đang tải kho câu hỏi luyện tập...
+          </h2>
+          <p className="text-xs sm:text-sm text-slate-500 max-w-md mx-auto">
+            {isHydratingGame
+              ? 'Hệ thống đang đồng bộ bộ câu hỏi mới nhất. Vui lòng đợi trong giây lát.'
+              : 'Dữ liệu đang được tải từ máy chủ, học sinh không cần tài khoản quản trị để chơi.'}
+          </p>
+        </div>
+      ) : activeTab === 'play' && sharedPool.length === 0 && gameLoadError ? (
+        <div className="bg-white rounded-3xl border border-rose-200/80 shadow-xs p-8 sm:p-12 text-center space-y-4">
+          <h2 className="text-base sm:text-lg font-bold text-slate-900">
+            Chưa tải được kho câu hỏi
+          </h2>
+          <p className="text-xs sm:text-sm text-slate-600 max-w-md mx-auto">{gameLoadError}</p>
+          <div className="flex items-center justify-center gap-2">
+            <button
+              type="button"
+              onClick={() => void loadGameData(true)}
+              className="h-10 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold inline-flex items-center gap-2 cursor-pointer transition-colors"
+            >
+              <RefreshCw size={15} />
+              <span>Thử tải lại</span>
+            </button>
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('manage')}
+                className="h-10 px-4 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-sm font-semibold cursor-pointer transition-colors"
+              >
+                Mở quản lý câu hỏi
+              </button>
+            )}
+          </div>
+        </div>
+      ) : activeTab === 'play' ? (
         <GamePlayPanel
           currentUser={currentUser}
           sharedPool={sharedPool}
@@ -223,7 +322,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
             if (isAdmin) setActiveTab('manage');
           }}
         />
-      )}
+      ) : null}
 
       {activeTab === 'leaderboard' && (
         <GameLeaderboardPanel

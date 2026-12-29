@@ -4502,6 +4502,64 @@ export async function dbUploadAudioFile(file: File): Promise<{
 }
 
 let lastGameSaveError = '';
+let lastGameFetchAtMs = 0;
+let lastGameVersion = -1;
+let lastGameLeaderboardVersion = -1;
+const GAME_FETCH_CACHE_MS = 60_000;
+const GAME_LB_FIRESTORE_FLUSH_MS = 5_000;
+
+const pendingGameLbFlush = new Map<string, GamePlayerStats>();
+let gameLbFlushTimer: ReturnType<typeof setTimeout> | null = null;
+let gameLbUnloadBound = false;
+
+function flushPendingGameLeaderboardToFirestore(): void {
+  if (gameLbFlushTimer) {
+    clearTimeout(gameLbFlushTimer);
+    gameLbFlushTimer = null;
+  }
+  if (pendingGameLbFlush.size === 0 || isFirestoreQuotaCoolingDown()) {
+    if (isFirestoreQuotaCoolingDown()) pendingGameLbFlush.clear();
+    return;
+  }
+  const entries = Array.from(pendingGameLbFlush.entries());
+  pendingGameLbFlush.clear();
+  const CHUNK_SIZE = 400;
+  for (let i = 0; i < entries.length; i += CHUNK_SIZE) {
+    const chunk = entries.slice(i, i + CHUNK_SIZE);
+    const batch = writeBatch(db);
+    chunk.forEach(([key, rec]) => {
+      batch.set(doc(db, 'game_leaderboard', key), cleanForFirestore(rec), { merge: true });
+    });
+    void batch.commit().catch((err) => {
+      if (isFirestoreQuotaError(err)) {
+        markFirestoreQuotaExhausted('game_leaderboard_batch_save');
+      } else {
+        console.warn('Firestore game_leaderboard batch warning:', err?.message || err);
+      }
+    });
+  }
+}
+
+function scheduleGameLeaderboardFirestoreWrite(key: string, record: GamePlayerStats, immediate = false): void {
+  if (isFirestoreQuotaCoolingDown()) return;
+  pendingGameLbFlush.set(key, record);
+  if (!gameLbUnloadBound && typeof window !== 'undefined') {
+    gameLbUnloadBound = true;
+    window.addEventListener('pagehide', () => flushPendingGameLeaderboardToFirestore());
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') flushPendingGameLeaderboardToFirestore();
+    });
+  }
+  if (immediate) {
+    flushPendingGameLeaderboardToFirestore();
+    return;
+  }
+  if (!gameLbFlushTimer) {
+    gameLbFlushTimer = setTimeout(() => {
+      flushPendingGameLeaderboardToFirestore();
+    }, GAME_LB_FIRESTORE_FLUSH_MS);
+  }
+}
 
 export function getLastGameSaveError(): string {
   return lastGameSaveError;
@@ -4668,6 +4726,11 @@ export async function dbSaveGameQuestions(
     return false;
   }
 
+  const saveJson = await serverRes.json().catch(() => null);
+  if (saveJson && typeof saveJson.gameVersion === 'number') {
+    lastGameVersion = saveJson.gameVersion;
+  }
+
   if (activeAccumulatorRef) {
     const map = new Map<string, GameQuestion>();
     (activeAccumulatorRef.gameQuestions || []).forEach((it) => {
@@ -4681,18 +4744,23 @@ export async function dbSaveGameQuestions(
   }
 
   if (!isFirestoreQuotaCoolingDown()) {
-    await Promise.allSettled(
-      valid.map((it) =>
-        setDoc(doc(db, 'game_questions', it.id), it, { merge: true }).catch((err) => {
-          if (isFirestoreQuotaError(err)) {
-            markFirestoreQuotaExhausted('game_questions_save');
-          } else {
-            console.warn('Firestore game_questions save warning:', err?.message || err);
-          }
-          return null;
-        })
-      )
-    );
+    const CHUNK_SIZE = 450;
+    for (let i = 0; i < valid.length; i += CHUNK_SIZE) {
+      const chunk = valid.slice(i, i + CHUNK_SIZE);
+      try {
+        const batch = writeBatch(db);
+        chunk.forEach((it) => {
+          batch.set(doc(db, 'game_questions', it.id), it, { merge: true });
+        });
+        await batch.commit();
+      } catch (err) {
+        if (isFirestoreQuotaError(err)) {
+          markFirestoreQuotaExhausted('game_questions_save');
+          break;
+        }
+        console.warn('Firestore game_questions batch save warning:', err);
+      }
+    }
   }
   return true;
 }
@@ -4711,6 +4779,10 @@ export async function dbDeleteGameQuestion(
   }).catch(() => null);
   if (!serverRes || !serverRes.ok) {
     return false;
+  }
+  const delJson = await serverRes.json().catch(() => null);
+  if (delJson && typeof delJson.gameVersion === 'number') {
+    lastGameVersion = delJson.gameVersion;
   }
   DELETED_GAME_QUESTION_IDS.add(questionId);
   if (activeAccumulatorRef) {
@@ -4788,6 +4860,9 @@ export async function dbClearAllGameQuestions(
       }
     }
 
+    if (typeof json.gameVersion === 'number') {
+      lastGameVersion = json.gameVersion;
+    }
     lastGameFetchAtMs = Date.now();
     return {
       success: true,
@@ -4880,6 +4955,9 @@ export async function dbRecordGameStats(
     .then(async (res) => {
       if (!res.ok) return null;
       const json = await res.json();
+      if (typeof json?.leaderboardVersion === 'number') {
+        lastGameLeaderboardVersion = json.leaderboardVersion;
+      }
       if (json?.success && json?.stats) {
         serverStats = json.stats as GamePlayerStats;
       }
@@ -4887,105 +4965,125 @@ export async function dbRecordGameStats(
     })
     .catch(() => null);
 
-  const firestorePromise = (async () => {
-    try {
-      const ref = doc(db, 'game_leaderboard', key);
-      await runTransaction(db, async (tx) => {
-        const snap = await tx.get(ref);
-        const prev = snap.exists() ? (snap.data() as GamePlayerStats) : undefined;
-        const solvedIds = Array.isArray(prev?.answeredCorrectQuestionIds)
-          ? prev.answeredCorrectQuestionIds.filter((x): x is string => typeof x === 'string')
-          : [];
-        if (payload.isCorrect && payload.questionId && !solvedIds.includes(payload.questionId)) {
-          solvedIds.push(payload.questionId);
-        }
-        const merged = cleanForFirestore({
-          studentId: sid,
-          studentName: String(payload.studentName || prev?.studentName || 'Học sinh').trim().slice(0, 160),
-          grade: normalizeGameGrade(payload.grade ?? prev?.grade),
-          avatar: payload.avatar || prev?.avatar,
-          schoolName: payload.schoolName || prev?.schoolName,
-          totalAnswered: (Number(prev?.totalAnswered) || 0) + Math.max(0, Math.floor(payload.answeredDelta || 0)),
-          totalCorrect: (Number(prev?.totalCorrect) || 0) + Math.max(0, Math.floor(payload.correctDelta || 0)),
-          totalScore: (Number(prev?.totalScore) || 0) + Math.max(0, Math.floor(payload.scoreDelta || 0)),
-          currentStreak: Math.max(0, Math.floor(payload.currentStreak || 0)),
-          bestStreak: Math.max(Number(prev?.bestStreak) || 0, Math.floor(payload.bestStreak || 0)),
-          gamesPlayed: (Number(prev?.gamesPlayed) || 0) + Math.max(0, Math.floor(payload.gamesPlayedDelta || 0)),
-          lastPlayedAt: nowIso,
-          updatedAt: nowIso,
-          answeredCorrectQuestionIds: solvedIds.slice(-5000),
-        }) as GamePlayerStats;
-        tx.set(ref, merged);
-      });
-    } catch {
-      if (optimisticRecord) {
-        await setDoc(doc(db, 'game_leaderboard', key), cleanForFirestore(optimisticRecord), {
-          merge: true,
-        }).catch(() => null);
-      }
-    }
-  })();
+  await serverPromise;
 
-  await Promise.allSettled([serverPromise, firestorePromise]);
+  const finalRecord = serverStats || optimisticRecord;
   if (serverStats && activeAccumulatorRef) {
     activeAccumulatorRef.gameLeaderboard = {
       ...(activeAccumulatorRef.gameLeaderboard || {}),
       [key]: serverStats,
     };
     activeDispatchRef?.();
-    return serverStats;
   }
-  return optimisticRecord;
-}
 
-let lastGameFetchAtMs = 0;
-const GAME_FETCH_CACHE_MS = 60_000;
+  // Ghi bảng xếp hạng sang Firestore dạng gộp (0 lượt đọc) theo chu kỳ 5s, hoặc ghi ngay khi kết thúc ván
+  if (finalRecord) {
+    const flushNow = Boolean(payload.gamesPlayedDelta && payload.gamesPlayedDelta > 0);
+    scheduleGameLeaderboardFirestoreWrite(key, finalRecord, flushNow);
+  }
+  return finalRecord;
+}
 
 export async function dbFetchGameState(force = false): Promise<{
   gameQuestions: GameQuestion[];
   gameLeaderboard: Record<string, GamePlayerStats>;
+  hydrating?: boolean;
+  error?: string;
 }> {
   const now = Date.now();
+  const cachedQuestions = activeAccumulatorRef?.gameQuestions || [];
+  const hasCachedQuestions = Array.isArray(cachedQuestions) && cachedQuestions.length > 0;
   if (
     !force &&
     lastGameFetchAtMs > 0 &&
     now - lastGameFetchAtMs < GAME_FETCH_CACHE_MS &&
-    activeAccumulatorRef &&
-    Array.isArray(activeAccumulatorRef.gameQuestions)
+    hasCachedQuestions
   ) {
     return {
-      gameQuestions: activeAccumulatorRef.gameQuestions,
-      gameLeaderboard: activeAccumulatorRef.gameLeaderboard || {},
+      gameQuestions: cachedQuestions,
+      gameLeaderboard: activeAccumulatorRef?.gameLeaderboard || {},
+      hydrating: false,
     };
   }
   try {
-    const res = await fetch('/api/db/game/state', { cache: 'no-store' });
+    const params = new URLSearchParams();
+    if (!force && hasCachedQuestions && lastGameVersion >= 0) {
+      params.set('sinceVersion', String(lastGameVersion));
+    }
+    if (!force && lastGameLeaderboardVersion >= 0) {
+      params.set('sinceLbVersion', String(lastGameLeaderboardVersion));
+    }
+    const qs = params.toString();
+    const res = await fetch(qs ? `/api/db/game/state?${qs}` : '/api/db/game/state', {
+      cache: 'no-store',
+    });
     if (res.ok) {
       const json = await res.json();
+      const hydrating = Boolean(json?.hydrating);
+      if (typeof json?.gameVersion === 'number') {
+        lastGameVersion = json.gameVersion;
+      }
+      if (typeof json?.leaderboardVersion === 'number') {
+        lastGameLeaderboardVersion = json.leaderboardVersion;
+      }
+      if (json?.success && json?.unchanged) {
+        if (hasCachedQuestions && !hydrating) {
+          lastGameFetchAtMs = Date.now();
+        }
+        return {
+          gameQuestions: activeAccumulatorRef?.gameQuestions || [],
+          gameLeaderboard: activeAccumulatorRef?.gameLeaderboard || {},
+          hydrating,
+        };
+      }
       if (json?.success && json?.data) {
-        const questions = Array.isArray(json.data.gameQuestions)
+        const hasIncomingQuestions = Array.isArray(json.data.gameQuestions);
+        const questions = hasIncomingQuestions
           ? (json.data.gameQuestions as GameQuestion[]).filter(
               (q) => q && q.id && !DELETED_GAME_QUESTION_IDS.has(q.id)
             )
-          : [];
-        const leaderboard =
-          json.data.gameLeaderboard && typeof json.data.gameLeaderboard === 'object'
-            ? (json.data.gameLeaderboard as Record<string, GamePlayerStats>)
-            : {};
-        lastGameFetchAtMs = Date.now();
-        if (activeAccumulatorRef) {
-          activeAccumulatorRef.gameQuestions = questions;
-          activeAccumulatorRef.gameLeaderboard = leaderboard;
-          activeDispatchRef?.();
+          : activeAccumulatorRef?.gameQuestions || [];
+        const hasIncomingLb =
+          json.data.gameLeaderboard && typeof json.data.gameLeaderboard === 'object';
+        const leaderboard = hasIncomingLb
+          ? (json.data.gameLeaderboard as Record<string, GamePlayerStats>)
+          : activeAccumulatorRef?.gameLeaderboard || {};
+
+        // Không khóa cache 60s khi kho câu hỏi rỗng hoặc máy chủ đang nạp từ Firestore
+        if (questions.length > 0 && !hydrating) {
+          lastGameFetchAtMs = Date.now();
+        } else {
+          lastGameFetchAtMs = 0;
         }
-        return { gameQuestions: questions, gameLeaderboard: leaderboard };
+
+        if (activeAccumulatorRef) {
+          if (hasIncomingQuestions) {
+            activeAccumulatorRef.gameQuestions = questions;
+          }
+          if (hasIncomingLb) {
+            activeAccumulatorRef.gameLeaderboard = leaderboard;
+          }
+          if (hasIncomingQuestions || hasIncomingLb) {
+            activeDispatchRef?.();
+          }
+        }
+        return { gameQuestions: questions, gameLeaderboard: leaderboard, hydrating };
       }
     }
-  } catch {}
-  return {
-    gameQuestions: activeAccumulatorRef?.gameQuestions || [],
-    gameLeaderboard: activeAccumulatorRef?.gameLeaderboard || {},
-  };
+    return {
+      gameQuestions: activeAccumulatorRef?.gameQuestions || [],
+      gameLeaderboard: activeAccumulatorRef?.gameLeaderboard || {},
+      hydrating: false,
+      error: `Máy chủ phản hồi mã lỗi ${res.status}. Vui lòng thử tải lại.`,
+    };
+  } catch {
+    return {
+      gameQuestions: activeAccumulatorRef?.gameQuestions || [],
+      gameLeaderboard: activeAccumulatorRef?.gameLeaderboard || {},
+      hydrating: false,
+      error: 'Không kết nối được tới máy chủ. Vui lòng kiểm tra mạng và thử lại.',
+    };
+  }
 }
 
 /**

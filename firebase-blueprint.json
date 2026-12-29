@@ -318,6 +318,21 @@
         "updatedAt": { "type": "string" }
       },
       "required": ["studentId", "studentName", "grade", "totalAnswered", "totalCorrect", "totalScore", "bestStreak", "gamesPlayed", "updatedAt"]
+    },
+    "GameQuestionChunk": {
+      "title": "GameQuestionChunk",
+      "description": "Compact JSON snapshot chunk packing multiple game questions (<= 700 KB UTF-8) to cut Firestore cold-start reads by ~99%",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 32 },
+        "index": { "type": "number" },
+        "count": { "type": "number" },
+        "totalChunks": { "type": "number" },
+        "totalQuestions": { "type": "number" },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "payloadJson": { "type": "string", "maxLength": 850000 }
+      },
+      "required": ["id", "index", "count", "totalChunks", "totalQuestions", "updatedAt", "payloadJson"]
     }
   },
   "firestore": {
@@ -384,6 +399,10 @@
     "/game_leaderboard/{playerKey}": {
       "schema": { "$ref": "#/entities/GamePlayerStats" },
       "description": "Server-wide student game stats and total questions solved by grade"
+    },
+    "/game_question_chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/GameQuestionChunk" },
+      "description": "Compact chunked snapshots of the game question bank for low-read cold starts"
     }
   }
 }
