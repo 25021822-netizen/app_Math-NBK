@@ -67,6 +67,7 @@ interface GamePlayPanelProps {
   }) => Promise<unknown> | void;
   onOpenLeaderboard: () => void;
   onOpenManageQuestions: () => void;
+  onRetryLoad?: () => void;
 }
 
 export const GamePlayPanel: React.FC<GamePlayPanelProps> = ({
@@ -83,6 +84,7 @@ export const GamePlayPanel: React.FC<GamePlayPanelProps> = ({
   onRecordAnswer,
   onOpenLeaderboard,
   onOpenManageQuestions,
+  onRetryLoad,
 }) => {
   // Giữ thêm set cục bộ trong phiên để câu vừa làm đúng lập tức không lặp lại trước khi sync xong
   const [sessionSolvedIds, setSessionSolvedIds] = useState<Set<string>>(() => new Set());
@@ -533,26 +535,43 @@ export const GamePlayPanel: React.FC<GamePlayPanelProps> = ({
   // Trạng thái 1: Sảnh luyện tập (2 cột cân đối, không lộ số lượng câu hỏi mỗi môn)
   if (phase === 'READY') {
     if (gradeEligiblePool.length === 0) {
+      const hasBankQuestions = sharedPool.length > 0;
       return (
         <div className="max-w-3xl mx-auto p-8 sm:p-10 rounded-3xl border border-dashed border-slate-300 bg-white text-center space-y-4">
           <h3 className="text-lg font-extrabold text-slate-900">
-            Kho câu hỏi trò chơi đang được chuẩn bị
+            {hasBankQuestions
+              ? `Chưa có câu hỏi phù hợp cho Khối ${studentGrade}`
+              : 'Chưa tải được câu hỏi luyện tập'}
           </h3>
           <p className="text-sm text-slate-600 max-w-md mx-auto leading-relaxed">
-            {isAdmin
-              ? 'Hãy đăng câu hỏi mới vào kho trò chơi để học sinh bắt đầu luyện tập.'
-              : 'Quản trị viên chưa mở câu hỏi luyện tập. Vui lòng quay lại sau.'}
+            {hasBankQuestions
+              ? 'Bạn có thể thử tải lại hoặc chuyển sang luyện các môn chung (Tiếng Anh / Tiếng Trung).'
+              : isAdmin
+                ? 'Hãy bấm Tải lại để đồng bộ, hoặc đăng câu hỏi mới vào kho trò chơi.'
+                : 'Học sinh không cần tài khoản quản trị để chơi. Hãy bấm Tải lại để đồng bộ câu hỏi từ hệ thống.'}
           </p>
-          {isAdmin && (
-            <button
-              type="button"
-              onClick={onOpenManageQuestions}
-              className="h-10 px-5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold inline-flex items-center gap-2 cursor-pointer"
-            >
-              <Upload size={14} />
-              <span>Tải câu hỏi lên ngay</span>
-            </button>
-          )}
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            {onRetryLoad && (
+              <button
+                type="button"
+                onClick={onRetryLoad}
+                className="h-10 px-5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold inline-flex items-center gap-2 cursor-pointer transition-colors"
+              >
+                <RotateCcw size={14} />
+                <span>Thử tải lại</span>
+              </button>
+            )}
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={onOpenManageQuestions}
+                className="h-10 px-5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold inline-flex items-center gap-2 cursor-pointer"
+              >
+                <Upload size={14} />
+                <span>Tải câu hỏi lên ngay</span>
+              </button>
+            )}
+          </div>
         </div>
       );
     }

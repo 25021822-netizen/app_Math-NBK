@@ -12,6 +12,7 @@ import {
   dbFetchGameState,
   dbRecordGameStats,
   dbSaveGameQuestions,
+  getCachedGameQuestions,
   safeGamePlayerKey,
 } from '../../services/dbSyncService';
 import { GamePlayPanel } from './GamePlayPanel';
@@ -100,9 +101,27 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     }
   });
 
-  const [isLoadingGame, setIsLoadingGame] = useState<boolean>(() => gameQuestions.length === 0);
+  const [localGameQuestions, setLocalGameQuestions] = useState<GameQuestion[]>(() =>
+    gameQuestions.length > 0 ? gameQuestions : getCachedGameQuestions()
+  );
+  const effectiveGameQuestions = useMemo(
+    () => (gameQuestions.length > 0 ? gameQuestions : localGameQuestions),
+    [gameQuestions, localGameQuestions]
+  );
+
+  const [isLoadingGame, setIsLoadingGame] = useState<boolean>(
+    () => effectiveGameQuestions.length === 0
+  );
   const [gameLoadError, setGameLoadError] = useState<string>('');
   const [isHydratingGame, setIsHydratingGame] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (gameQuestions.length > 0) {
+      setLocalGameQuestions(gameQuestions);
+      setGameLoadError('');
+      setIsLoadingGame(false);
+    }
+  }, [gameQuestions]);
 
   const loadGameData = async (force = false) => {
     setIsLoadingGame(true);
@@ -110,7 +129,10 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     try {
       const res = await dbFetchGameState(force);
       setIsHydratingGame(Boolean(res.hydrating));
-      if (res.error && res.gameQuestions.length === 0) {
+      if (res.gameQuestions.length > 0) {
+        setLocalGameQuestions(res.gameQuestions);
+        setGameLoadError('');
+      } else if (res.error) {
         setGameLoadError(res.error);
       }
       return res;
@@ -130,13 +152,14 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
 
     const runFetch = async (force: boolean) => {
       if (cancelled) return;
-      if (attempts === 0 && gameQuestions.length === 0) {
+      if (attempts === 0 && effectiveGameQuestions.length === 0) {
         setIsLoadingGame(true);
       }
       const res = await dbFetchGameState(force);
       if (cancelled) return;
       setIsHydratingGame(Boolean(res.hydrating));
       if (res.gameQuestions.length > 0) {
+        setLocalGameQuestions(res.gameQuestions);
         setGameLoadError('');
         setIsLoadingGame(false);
         return;
@@ -210,8 +233,8 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
   const myStats = gameLeaderboard[myKey] || null;
 
   const sharedPool = useMemo(
-    () => buildSharedGamePool(gameQuestions),
-    [gameQuestions]
+    () => buildSharedGamePool(effectiveGameQuestions),
+    [effectiveGameQuestions]
   );
 
   const handleRecordAnswer = async (payload: {
@@ -237,15 +260,27 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
   };
 
   const handleSaveQuestions = async (items: GameQuestion[]) => {
-    return dbSaveGameQuestions(items, currentUser.id);
+    const ok = await dbSaveGameQuestions(items, currentUser.id);
+    if (ok) {
+      setLocalGameQuestions(getCachedGameQuestions());
+    }
+    return ok;
   };
 
   const handleDeleteQuestion = async (questionId: string) => {
-    return dbDeleteGameQuestion(questionId, currentUser.id);
+    const ok = await dbDeleteGameQuestion(questionId, currentUser.id);
+    if (ok) {
+      setLocalGameQuestions((prev) => prev.filter((q) => q.id !== questionId));
+    }
+    return ok;
   };
 
   const handleClearAllQuestions = async () => {
-    return dbClearAllGameQuestions(currentUser.id);
+    const res = await dbClearAllGameQuestions(currentUser.id);
+    if (res.success) {
+      setLocalGameQuestions([]);
+    }
+    return res;
   };
 
   return (
@@ -321,6 +356,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
           onOpenManageQuestions={() => {
             if (isAdmin) setActiveTab('manage');
           }}
+          onRetryLoad={() => void loadGameData(true)}
         />
       ) : null}
 
@@ -335,7 +371,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       {activeTab === 'manage' && isAdmin && (
         <GameQuestionManagerPanel
           currentUser={currentUser}
-          gameQuestions={gameQuestions}
+          gameQuestions={effectiveGameQuestions}
           onSaveQuestions={handleSaveQuestions}
           onDeleteQuestion={handleDeleteQuestion}
           onClearAllQuestions={handleClearAllQuestions}
