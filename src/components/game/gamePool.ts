@@ -4,7 +4,7 @@ import {
   GameQuestion,
   GameQuestionType,
   GameTrueFalseItem,
-  isLanguageGameSubject,
+  isGradeScopedGameSubject,
   normalizeGameSubject,
 } from '../../types/math';
 import { isAnswerEquivalent } from '../../lib/scoringEngine';
@@ -260,13 +260,13 @@ export function pickNextRandomQuestion(
 }
 
 /**
- * Tiếng Anh và Tiếng Trung dùng chung cho mọi khối lớp (10, 11, 12).
- * Các môn còn lại lọc đúng theo khối học của học sinh.
+ * Chỉ Toán Học, Vật Lý và Hóa Học lọc theo khối học của học sinh.
+ * Tất cả các môn còn lại dùng chung cho mọi khối (10, 11, 12).
  */
 export function isQuestionEligibleForGrade(
   q: Pick<GameQuestion, 'subject' | 'grade'>,
   studentGrade: 10 | 11 | 12
 ): boolean {
-  if (isLanguageGameSubject(normalizeGameSubject(q.subject))) return true;
+  if (!isGradeScopedGameSubject(normalizeGameSubject(q.subject))) return true;
   return q.grade === studentGrade;
 }

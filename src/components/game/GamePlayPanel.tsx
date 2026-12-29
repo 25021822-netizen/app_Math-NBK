@@ -6,6 +6,7 @@ import {
   GameQuestion,
   GameSubject,
   UserProfile,
+  isGradeScopedGameSubject,
   normalizeGameSubject,
 } from '../../types/math';
 import { isAnswerEquivalent } from '../../lib/scoringEngine';
@@ -545,7 +546,7 @@ export const GamePlayPanel: React.FC<GamePlayPanelProps> = ({
           </h3>
           <p className="text-sm text-slate-600 max-w-md mx-auto leading-relaxed">
             {hasBankQuestions
-              ? 'Bạn có thể thử tải lại hoặc chuyển sang luyện các môn chung (Tiếng Anh / Tiếng Trung).'
+              ? 'Bạn có thể thử tải lại hoặc chuyển sang luyện các môn không phân theo khối.'
               : isAdmin
                 ? 'Hãy bấm Tải lại để đồng bộ, hoặc đăng câu hỏi mới vào kho trò chơi.'
                 : 'Học sinh không cần tài khoản quản trị để chơi. Hãy bấm Tải lại để đồng bộ câu hỏi từ hệ thống.'}
@@ -634,7 +635,7 @@ export const GamePlayPanel: React.FC<GamePlayPanelProps> = ({
                   </div>
                   {currentUser.role === 'student' && (
                     <div className="text-[11px] text-slate-400">
-                      Câu hỏi đúng theo Khối {studentGrade} · Tiếng Anh & Tiếng Trung dùng chung mọi khối
+                      Toán, Lý, Hóa lọc theo Khối {studentGrade} · các môn còn lại dùng chung mọi khối
                     </div>
                   )}
                 </div>
@@ -1006,8 +1007,12 @@ export const GamePlayPanel: React.FC<GamePlayPanelProps> = ({
               <span className="font-semibold text-slate-900">
                 {getGameQuestionTypeLabel(currentQuestion.type)}
               </span>
-              <span aria-hidden="true">·</span>
-              <span>Khối {currentQuestion.grade}</span>
+              {isGradeScopedGameSubject(currentQuestion.subject) && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>Khối {currentQuestion.grade}</span>
+                </>
+              )}
               <span aria-hidden="true">·</span>
               <span>{currentQuestion.topic}</span>
               {currentQuestion.sourceLabel && (

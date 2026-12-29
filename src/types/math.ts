@@ -47,6 +47,17 @@ export function isLanguageGameSubject(subject?: GameSubject | string): boolean {
   return s === 'Tiếng Anh' || s === 'Tiếng Trung';
 }
 
+export const GRADE_SCOPED_GAME_SUBJECTS: GameSubject[] = [
+  'Toán Học',
+  'Vật Lý',
+  'Hóa Học',
+];
+
+export function isGradeScopedGameSubject(subject?: GameSubject | string): boolean {
+  const s = normalizeGameSubject(subject);
+  return s === 'Toán Học' || s === 'Vật Lý' || s === 'Hóa Học';
+}
+
 export function normalizeGameSubject(raw?: unknown): GameSubject {
   const s = String(raw ?? '').trim();
   if ((GAME_SUBJECTS as string[]).includes(s)) return s as GameSubject;

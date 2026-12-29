@@ -8,6 +8,7 @@ import {
   GameSubject,
   QuestionDifficulty,
   UserProfile,
+  isGradeScopedGameSubject,
   isLanguageGameSubject,
   normalizeGameSubject,
 } from '../../types/math';
@@ -843,7 +844,12 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
   const filteredList = useMemo(() => {
     const kw = listSearch.trim().toLowerCase();
     return gameQuestions.filter((q) => {
-      if (listGradeFilter !== 'all' && q.grade !== listGradeFilter) return false;
+      if (
+        listGradeFilter !== 'all' &&
+        (!isGradeScopedGameSubject(q.subject) || q.grade !== listGradeFilter)
+      ) {
+        return false;
+      }
       if (listSubjectFilter !== 'all' && normalizeGameSubject(q.subject) !== listSubjectFilter) {
         return false;
       }
@@ -936,19 +942,25 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
             )}
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-            <div className="space-y-1">
-              <label className="font-semibold text-slate-700 block">Khối lớp</label>
-              <select
-                value={grade}
-                onChange={(e) => setGrade(Number(e.target.value) as 10 | 11 | 12)}
-                className="w-full h-9 px-2.5 rounded-xl border border-slate-300 bg-white focus:outline-none focus:border-blue-600"
-              >
-                <option value={10}>Khối 10</option>
-                <option value={11}>Khối 11</option>
-                <option value={12}>Khối 12</option>
-              </select>
-            </div>
+          <div
+            className={`grid grid-cols-2 ${
+              isGradeScopedGameSubject(subject) ? 'sm:grid-cols-5' : 'sm:grid-cols-4'
+            } gap-3`}
+          >
+            {isGradeScopedGameSubject(subject) && (
+              <div className="space-y-1">
+                <label className="font-semibold text-slate-700 block">Khối lớp</label>
+                <select
+                  value={grade}
+                  onChange={(e) => setGrade(Number(e.target.value) as 10 | 11 | 12)}
+                  className="w-full h-9 px-2.5 rounded-xl border border-slate-300 bg-white focus:outline-none focus:border-blue-600"
+                >
+                  <option value={10}>Khối 10</option>
+                  <option value={11}>Khối 11</option>
+                  <option value={12}>Khối 12</option>
+                </select>
+              </div>
+            )}
             <div className="space-y-1">
               <label className="font-semibold text-slate-700 block">Môn học</label>
               <select
@@ -1554,19 +1566,25 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
             </div>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            <div className="space-y-1">
-              <label className="font-semibold text-slate-700 block">Khối mặc định</label>
-              <select
-                value={latexGrade}
-                onChange={(e) => setLatexGrade(Number(e.target.value) as 10 | 11 | 12)}
-                className="w-full h-9 px-2.5 rounded-xl border border-slate-300 bg-white"
-              >
-                <option value={10}>Khối 10</option>
-                <option value={11}>Khối 11</option>
-                <option value={12}>Khối 12</option>
-              </select>
-            </div>
+          <div
+            className={`grid grid-cols-2 ${
+              isGradeScopedGameSubject(latexSubject) ? 'sm:grid-cols-4' : 'sm:grid-cols-3'
+            } gap-3`}
+          >
+            {isGradeScopedGameSubject(latexSubject) && (
+              <div className="space-y-1">
+                <label className="font-semibold text-slate-700 block">Khối mặc định</label>
+                <select
+                  value={latexGrade}
+                  onChange={(e) => setLatexGrade(Number(e.target.value) as 10 | 11 | 12)}
+                  className="w-full h-9 px-2.5 rounded-xl border border-slate-300 bg-white"
+                >
+                  <option value={10}>Khối 10</option>
+                  <option value={11}>Khối 11</option>
+                  <option value={12}>Khối 12</option>
+                </select>
+              </div>
+            )}
             <div className="space-y-1">
               <label className="font-semibold text-slate-700 block">Môn mặc định</label>
               <select
@@ -1728,7 +1746,9 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
                             {getGameQuestionTypeLabel(q.type)}
                           </span>
                           <span className="px-2 py-0.5 rounded-md bg-white border border-slate-200 text-slate-700 text-[11px]">
-                            {q.subject} · Khối {q.grade}
+                            {isGradeScopedGameSubject(q.subject)
+                              ? `${q.subject} · Khối ${q.grade}`
+                              : q.subject}
                           </span>
                           <span className="px-2 py-0.5 rounded-md bg-white border border-slate-200 text-slate-600 text-[11px]">
                             {DIFF_LABELS[q.difficulty]}
@@ -1946,16 +1966,22 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
             </button>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            <select
-              value={bulkGrade}
-              onChange={(e) => setBulkGrade(Number(e.target.value) as 10 | 11 | 12)}
-              className="h-9 px-2.5 rounded-xl border border-slate-300 bg-white"
-            >
-              <option value={10}>Khối 10</option>
-              <option value={11}>Khối 11</option>
-              <option value={12}>Khối 12</option>
-            </select>
+          <div
+            className={`grid grid-cols-2 ${
+              isGradeScopedGameSubject(bulkSubject) ? 'sm:grid-cols-4' : 'sm:grid-cols-3'
+            } gap-3`}
+          >
+            {isGradeScopedGameSubject(bulkSubject) && (
+              <select
+                value={bulkGrade}
+                onChange={(e) => setBulkGrade(Number(e.target.value) as 10 | 11 | 12)}
+                className="h-9 px-2.5 rounded-xl border border-slate-300 bg-white"
+              >
+                <option value={10}>Khối 10</option>
+                <option value={11}>Khối 11</option>
+                <option value={12}>Khối 12</option>
+              </select>
+            )}
             <select
               value={bulkSubject}
               onChange={(e) => setBulkSubject(normalizeGameSubject(e.target.value))}
@@ -2188,9 +2214,11 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
             <select
               value={listSubjectFilter}
               onChange={(e) => {
-                setListSubjectFilter(
-                  e.target.value === 'all' ? 'all' : normalizeGameSubject(e.target.value)
-                );
+                const next = e.target.value === 'all' ? 'all' : normalizeGameSubject(e.target.value);
+                setListSubjectFilter(next);
+                if (next !== 'all' && !isGradeScopedGameSubject(next)) {
+                  setListGradeFilter('all');
+                }
                 setVisibleLimit(PAGE_SIZE);
               }}
               className="h-9 px-2.5 rounded-xl border border-slate-300 bg-white text-xs"
@@ -2202,21 +2230,23 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
                 </option>
               ))}
             </select>
-            <select
-              value={listGradeFilter}
-              onChange={(e) => {
-                setListGradeFilter(
-                  e.target.value === 'all' ? 'all' : (Number(e.target.value) as 10 | 11 | 12)
-                );
-                setVisibleLimit(PAGE_SIZE);
-              }}
-              className="h-9 px-2.5 rounded-xl border border-slate-300 bg-white text-xs"
-            >
-              <option value="all">Tất cả khối</option>
-              <option value={10}>Khối 10</option>
-              <option value={11}>Khối 11</option>
-              <option value={12}>Khối 12</option>
-            </select>
+            {(listSubjectFilter === 'all' || isGradeScopedGameSubject(listSubjectFilter)) && (
+              <select
+                value={listGradeFilter}
+                onChange={(e) => {
+                  setListGradeFilter(
+                    e.target.value === 'all' ? 'all' : (Number(e.target.value) as 10 | 11 | 12)
+                  );
+                  setVisibleLimit(PAGE_SIZE);
+                }}
+                className="h-9 px-2.5 rounded-xl border border-slate-300 bg-white text-xs"
+              >
+                <option value="all">Tất cả khối</option>
+                <option value={10}>Khối 10</option>
+                <option value={11}>Khối 11</option>
+                <option value={12}>Khối 12</option>
+              </select>
+            )}
             <select
               value={listTypeFilter}
               onChange={(e) => {
@@ -2318,8 +2348,12 @@ export const GameQuestionManagerPanel: React.FC<GameQuestionManagerPanelProps> =
                   >
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex items-center gap-2 flex-wrap text-[11px] text-slate-500 tabular-nums">
-                        <span className="font-semibold text-slate-800">Khối {q.grade}</span>
-                        <span aria-hidden="true">·</span>
+                        {isGradeScopedGameSubject(q.subject) && (
+                          <>
+                            <span className="font-semibold text-slate-800">Khối {q.grade}</span>
+                            <span aria-hidden="true">·</span>
+                          </>
+                        )}
                         <span>{normalizeGameSubject(q.subject)}</span>
                         <span aria-hidden="true">·</span>
                         <span>{q.topic}</span>
