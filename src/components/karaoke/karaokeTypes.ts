@@ -71,6 +71,8 @@ export interface KaraokeChatMessage {
 export interface KaraokeReactionEvent {
   id: string;
   userId: string;
+  userName?: string;
+  color?: string;
   type: KaraokeReactionType;
   x: number;
   y: number;
@@ -85,6 +87,7 @@ export interface KaraokeRoomSnapshot {
   currentSinger: KaraokeStageSinger | null;
   backdropVideo?: KaraokeBackdropVideo | null;
   chat: KaraokeChatMessage[];
+  recentReactions?: KaraokeReactionEvent[];
   serverTime: number;
 }
 

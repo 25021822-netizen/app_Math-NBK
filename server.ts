@@ -8990,6 +8990,19 @@ const karaokePlayers = new Map<string, ServerKaraokePlayer>();
 const karaokeSockets = new Map<string, WebSocket>();
 const karaokeVerifiedUsers = new Set<string>();
 const karaokeDisconnectTimers = new Map<string, NodeJS.Timeout>();
+const karaokeRecentLeaves = new Map<string, number>();
+interface ServerKaraokeReaction {
+  id: string;
+  userId: string;
+  userName: string;
+  color: string;
+  type: string;
+  x: number;
+  y: number;
+  z: number;
+  createdAt: number;
+}
+const karaokeRecentReactions: ServerKaraokeReaction[] = [];
 const karaokeQueue: ServerKaraokeQueueItem[] = [];
 const karaokeChat: ServerKaraokeChat[] = [];
 let karaokeCurrentSinger: ServerKaraokeStageSinger | null = null;
@@ -9038,7 +9051,18 @@ function sanitizeKaraokeColor(c: unknown): string {
   return /^#[0-9a-fA-F]{6}$/.test(s) ? s : '#38bdf8';
 }
 
+function pruneRecentReactions(now = Date.now()) {
+  while (karaokeRecentReactions.length > 0 && now - karaokeRecentReactions[0].createdAt > 8000) {
+    karaokeRecentReactions.shift();
+  }
+  if (karaokeRecentReactions.length > 20) {
+    karaokeRecentReactions.splice(0, karaokeRecentReactions.length - 20);
+  }
+}
+
 function buildKaraokeSnapshot() {
+  const now = Date.now();
+  pruneRecentReactions(now);
   return {
     roomVersion: karaokeRoomVersion,
     players: Array.from(karaokePlayers.values()),
@@ -9046,7 +9070,8 @@ function buildKaraokeSnapshot() {
     currentSinger: karaokeCurrentSinger,
     backdropVideo: karaokeBackdropVideo,
     chat: karaokeChat.slice(-40),
-    serverTime: Date.now(),
+    recentReactions: karaokeRecentReactions.slice(-15),
+    serverTime: now,
   };
 }
 
@@ -9146,6 +9171,7 @@ function applyKaraokeAction(
 
   if (type === 'join') {
     cancelKaraokeDisconnect(uid);
+    karaokeRecentLeaves.delete(uid);
     const existing = karaokePlayers.get(uid);
     const spawnIdx = karaokePlayers.size % 8;
     const rawX = Number(msg.x);
@@ -9193,6 +9219,7 @@ function applyKaraokeAction(
   let player = karaokePlayers.get(uid);
   if (type === 'leave') {
     cancelKaraokeDisconnect(uid);
+    karaokeRecentLeaves.set(uid, now);
     karaokePlayers.delete(uid);
     const qIdx = karaokeQueue.findIndex((q) => q.userId === uid);
     if (qIdx >= 0) karaokeQueue.splice(qIdx, 1);
@@ -9205,7 +9232,10 @@ function applyKaraokeAction(
   }
 
   // Tự động khôi phục nhân vật ngay tại vị trí đang đi nếu server vừa khởi động lại hoặc kết nối chập chờn
+  // Bỏ qua nếu người dùng vừa chủ động rời phòng (tránh gói move đến trễ hồi sinh người đã thoát)
   if (!player && type === 'move') {
+    const leftAt = karaokeRecentLeaves.get(uid);
+    if (leftAt && now - leftAt < 5000) return {};
     cancelKaraokeDisconnect(uid);
     const rx = clampNum(msg.x, -11.4, 11.4, 0);
     const rz = clampNum(msg.z, -9.2, 10.2, 2.2);
@@ -9322,6 +9352,11 @@ function applyKaraokeAction(
     const isStaff = isVerified && (effectiveRole === 'admin' || effectiveRole === 'teacher');
     const isOwner = karaokeBackdropVideo?.setByUserId === uid;
     const isActiveSinger = karaokeCurrentSinger?.userId === uid;
+    if (karaokeCurrentSinger && !isActiveSinger && !isStaff) {
+      return {
+        error: `Hiện đang có ${karaokeCurrentSinger.userName} hát. Hãy bấm Xếp hàng hát để gắn link YouTube cho lượt của bạn!`,
+      };
+    }
     if (karaokeBackdropVideo && !isOwner && !isActiveSinger && !isStaff) {
       return {
         error: `Chỉ ${karaokeBackdropVideo.setByName}, ca sĩ đang hát, giáo viên hoặc Admin mới được thay đổi/gỡ video nền.`,
@@ -9395,18 +9430,21 @@ function applyKaraokeAction(
     if (rType === 'heart' && karaokeCurrentSinger) {
       karaokeCurrentSinger.likes += 1;
     }
-    karaokeRoomVersion += 1;
-    return {
-      reaction: {
-        id: `kr_${now}_${Math.random().toString(36).slice(2, 6)}`,
-        userId: uid,
-        type: rType,
-        x: player.x,
-        y: player.y,
-        z: player.z,
-        createdAt: now,
-      },
+    const reaction: ServerKaraokeReaction = {
+      id: `kr_${now}_${Math.random().toString(36).slice(2, 6)}`,
+      userId: uid,
+      userName: player.userName,
+      color: player.color,
+      type: rType,
+      x: player.x,
+      y: player.y,
+      z: player.z,
+      createdAt: now,
     };
+    karaokeRecentReactions.push(reaction);
+    pruneRecentReactions(now);
+    karaokeRoomVersion += 1;
+    return { reaction };
   }
 
   if (type === 'chat') {
@@ -9431,17 +9469,43 @@ function applyKaraokeAction(
   return {};
 }
 
-// Dọn người chơi mất kết nối HTTP fallback & tự chuyển lượt hát khi hết giờ bài
+// Dọn người chơi mất kết nối, tab đóng không gửi leave hoặc socket treo sau proxy
 setInterval(() => {
   const now = Date.now();
   let changed = false;
+
+  // Dọn bộ nhớ cache người vừa thoát phòng
+  for (const [uid, leftAt] of karaokeRecentLeaves.entries()) {
+    if (now - leftAt > 15_000) karaokeRecentLeaves.delete(uid);
+  }
+
+  // Dọn socket chết/đã đóng còn sót lại trong karaokeSockets
+  for (const [uid, ws] of karaokeSockets.entries()) {
+    if (ws.readyState !== WebSocket.OPEN) {
+      karaokeSockets.delete(uid);
+      karaokeVerifiedUsers.delete(uid);
+    }
+  }
+
   for (const [uid, p] of karaokePlayers.entries()) {
-    const hasLiveWs = karaokeSockets.has(uid);
-    const hasGraceTimer = karaokeDisconnectTimers.has(uid);
+    const liveWs = karaokeSockets.get(uid);
+    const hasOpenWs = Boolean(liveWs && liveWs.readyState === WebSocket.OPEN);
     const isActiveSinger = karaokeCurrentSinger?.userId === uid;
-    // Bảo vệ người đang hát lâu hơn (120s) để mất mạng thoáng qua không làm dừng bài đột ngột
-    const idleLimitMs = isActiveSinger ? 120_000 : 45_000;
-    if (!hasLiveWs && !hasGraceTimer && now - p.lastActiveAt > idleLimitMs) {
+    // Buộc kiểm tra thời gian gửi tín hiệu thật (heartbeat/move/voice) kể cả khi socket TCP vẫn mở qua proxy
+    const idleLimitMs = isActiveSinger ? 65_000 : 32_000;
+    const isZombie = now - p.lastActiveAt > idleLimitMs;
+    const hasGraceTimer = karaokeDisconnectTimers.has(uid);
+    if (isZombie || (!hasOpenWs && !hasGraceTimer && now - p.lastActiveAt > 18_000)) {
+      if (liveWs) {
+        karaokeSockets.delete(uid);
+        karaokeVerifiedUsers.delete(uid);
+        try {
+          liveWs.terminate();
+        } catch {
+          // ignore
+        }
+      }
+      cancelKaraokeDisconnect(uid);
       karaokePlayers.delete(uid);
       const qIdx = karaokeQueue.findIndex((q) => q.userId === uid);
       if (qIdx >= 0) karaokeQueue.splice(qIdx, 1);
@@ -9571,7 +9635,7 @@ function attachKaraokeWebSocket(httpServer: http.Server) {
         }
       }
     }
-  }, 25_000);
+  }, 15_000);
   wss.on('close', () => clearInterval(pingInterval));
 
   wss.on('connection', (ws, req) => {
@@ -9659,11 +9723,21 @@ function attachKaraokeWebSocket(httpServer: http.Server) {
       }
 
       if (msg.type === 'join' || msg.type === 'move' || msg.type === 'heartbeat') {
-        karaokeSockets.set(uid, ws);
-        if (verifiedClaims) {
-          karaokeVerifiedUsers.add(uid);
+        const prevWs = karaokeSockets.get(uid);
+        if (prevWs && prevWs !== ws) {
+          try {
+            prevWs.close(1000, 'replaced');
+          } catch {
+            // ignore
+          }
         }
-        cancelKaraokeDisconnect(uid);
+        if (msg.type !== 'move' || !karaokeRecentLeaves.has(uid)) {
+          karaokeSockets.set(uid, ws);
+          if (verifiedClaims) {
+            karaokeVerifiedUsers.add(uid);
+          }
+          cancelKaraokeDisconnect(uid);
+        }
       }
 
       const { reaction, error, moveDelta, forcePos } = applyKaraokeAction(
@@ -9702,6 +9776,12 @@ function attachKaraokeWebSocket(httpServer: http.Server) {
         }
         return;
       }
+      if (msg.type === 'leave') {
+        if (karaokeSockets.get(uid) === ws) {
+          karaokeSockets.delete(uid);
+          karaokeVerifiedUsers.delete(uid);
+        }
+      }
       broadcastKaraoke({
         type: 'state',
         snapshot: buildKaraokeSnapshot(),
@@ -9710,19 +9790,27 @@ function attachKaraokeWebSocket(httpServer: http.Server) {
       });
     });
 
-    ws.on('close', () => {
+    ws.on('close', (code, reason) => {
       if (boundUserId && karaokeSockets.get(boundUserId) === ws) {
         const uid = boundUserId;
         karaokeSockets.delete(uid);
         karaokeVerifiedUsers.delete(uid);
-        // Giữ lượt lâu hơn nếu đang hát (60s) để rớt mạng ngắn không bị dừng đột ngột
-        const graceMs = karaokeCurrentSinger?.userId === uid ? 60_000 : 12_000;
+        const reasonStr = Buffer.isBuffer(reason) ? reason.toString('utf8') : String(reason || '');
+        const isCleanExit = code === 1000 && reasonStr === 'page_exit';
+        if (isCleanExit) {
+          cancelKaraokeDisconnect(uid);
+          applyKaraokeAction({ type: 'leave', userId: uid }, { uid, role: 'student', verified: true });
+          broadcastKaraoke({ type: 'state', snapshot: buildKaraokeSnapshot() });
+          return;
+        }
+        // Giữ lượt ngắn khi rớt mạng thoáng qua (8s khán giả, 45s ca sĩ) rồi xóa hẳn nếu không kết nối lại
+        const graceMs = karaokeCurrentSinger?.userId === uid ? 45_000 : 8_000;
         cancelKaraokeDisconnect(uid);
         const timer = setTimeout(() => {
           karaokeDisconnectTimers.delete(uid);
           if (karaokeSockets.has(uid)) return;
           const p = karaokePlayers.get(uid);
-          if (p && Date.now() - p.lastActiveAt < Math.max(10_000, graceMs - 2_000)) return;
+          if (p && Date.now() - p.lastActiveAt < Math.max(6_000, graceMs - 2_000)) return;
           applyKaraokeAction({ type: 'leave', userId: uid }, { uid, role: 'student', verified: true });
           broadcastKaraoke({ type: 'state', snapshot: buildKaraokeSnapshot() });
         }, graceMs);

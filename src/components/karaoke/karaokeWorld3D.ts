@@ -290,8 +290,10 @@ export class KaraokeWorld3D {
     this.screenIframeWrap.style.backgroundColor = '#000000';
     this.screenIframeWrap.style.overflow = 'hidden';
     this.screenIframeWrap.style.backfaceVisibility = 'hidden';
+    this.screenIframeWrap.style.transformOrigin = 'center center';
+    this.screenIframeWrap.style.willChange = 'transform';
     this.screenCssObject = new CSS3DObject(this.screenIframeWrap);
-    this.screenCssObject.position.set(0, 3.65, -9.69);
+    this.screenCssObject.position.set(0, 3.65, -9.695);
     this.screenCssObject.scale.set(0.01, 0.01, 0.01);
     this.screenCssObject.visible = false;
     this.cssScene.add(this.screenCssObject);
@@ -571,7 +573,7 @@ export class KaraokeWorld3D {
       new THREE.PlaneGeometry(8.35, 3.95),
       this.screenCanvasMat
     );
-    this.screenMesh.position.set(0, 3.65, -9.69);
+    this.screenMesh.position.set(0, 3.65, -9.695);
     this.scene.add(this.screenMesh);
 
     // Overhead Lighting Truss
@@ -998,7 +1000,15 @@ export class KaraokeWorld3D {
   }
 
   private updateAvatarNameSprite(rig: AvatarRig, player: KaraokePlayer, isSinging: boolean) {
-    const key = `${player.userName}|${player.role}|${isSinging ? 1 : 0}|${player.micOn ? 1 : 0}`;
+    const emoteTag =
+      !isSinging && player.emote === 'dance'
+        ? 'NHẢY'
+        : !isSinging && player.emote === 'clap'
+          ? 'VỖ TAY'
+          : !isSinging && player.emote === 'cheer'
+            ? 'HÒ REO'
+            : '';
+    const key = `${player.userName}|${player.role}|${isSinging ? 1 : 0}|${player.micOn ? 1 : 0}|${emoteTag}`;
     if (rig.lastNameKey === key) return;
     rig.lastNameKey = key;
 
@@ -1008,38 +1018,57 @@ export class KaraokeWorld3D {
     const label = player.userName.slice(0, 22);
     const badge = isSinging
       ? 'ĐANG HÁT'
-      : player.role === 'admin'
-        ? 'ADMIN'
-        : player.role === 'teacher'
-          ? 'GV'
-          : '';
+      : emoteTag
+        ? emoteTag
+        : player.role === 'admin'
+          ? 'ADMIN'
+          : player.role === 'teacher'
+            ? 'GV'
+            : '';
 
     ctx.font = 'bold 34px system-ui, -apple-system, sans-serif';
-    const textW = Math.min(390, ctx.measureText(label).width);
-    const totalW = Math.min(490, textW + (badge ? 124 : 56));
+    const badgeW = badge ? (badge.length > 5 ? 116 : 92) : 0;
+    const textW = Math.min(360, ctx.measureText(label).width);
+    const totalW = Math.min(496, textW + (badge ? badgeW + 46 : 56));
     const startX = (512 - totalW) / 2;
 
     drawRoundedRect(ctx, startX, 24, totalW, 62, 31);
-    ctx.fillStyle = isSinging ? 'rgba(245,158,11,0.92)' : 'rgba(15,23,42,0.82)';
+    ctx.fillStyle = isSinging
+      ? 'rgba(245,158,11,0.92)'
+      : emoteTag
+        ? 'rgba(14,165,233,0.9)'
+        : 'rgba(15,23,42,0.82)';
     ctx.fill();
     ctx.lineWidth = 3;
-    ctx.strokeStyle = isSinging ? '#fef3c7' : player.userId === this.localUserId ? '#38bdf8' : 'rgba(255,255,255,0.28)';
+    ctx.strokeStyle = isSinging
+      ? '#fef3c7'
+      : emoteTag
+        ? '#e0f2fe'
+        : player.userId === this.localUserId
+          ? '#38bdf8'
+          : 'rgba(255,255,255,0.28)';
     ctx.stroke();
 
     ctx.textBaseline = 'middle';
     ctx.textAlign = 'left';
     ctx.fillStyle = isSinging ? '#0f172a' : '#f8fafc';
-    ctx.fillText(label, startX + 26, 56, 360);
+    ctx.fillText(label, startX + 26, 56, badge ? totalW - badgeW - 44 : 360);
 
     if (badge) {
       ctx.font = 'bold 20px system-ui, -apple-system, sans-serif';
-      const bx = startX + totalW - 102;
-      drawRoundedRect(ctx, bx, 39, 86, 32, 16);
-      ctx.fillStyle = isSinging ? '#0f172a' : player.role === 'admin' ? '#e11d48' : '#0284c7';
+      const bx = startX + totalW - badgeW - 14;
+      drawRoundedRect(ctx, bx, 39, badgeW, 32, 16);
+      ctx.fillStyle = isSinging
+        ? '#0f172a'
+        : emoteTag
+          ? '#0f172a'
+          : player.role === 'admin'
+            ? '#e11d48'
+            : '#0284c7';
       ctx.fill();
       ctx.textAlign = 'center';
       ctx.fillStyle = '#ffffff';
-      ctx.fillText(badge, bx + 43, 56);
+      ctx.fillText(badge, bx + badgeW / 2, 56);
     }
 
     rig.nameTex.needsUpdate = true;
@@ -1208,10 +1237,35 @@ export class KaraokeWorld3D {
     const safeZ = Number.isFinite(move.z) ? move.z : rig.targetPos.z;
     rig.targetPos.set(safeX, getKaraokeGroundHeight(safeX, safeZ), safeZ);
     rig.targetRotY = Number.isFinite(move.rotY) ? move.rotY : rig.targetRotY;
+    const prevEmote = rig.emote;
     rig.emote = move.emote;
     rig.onStage = Boolean(move.onStage);
     if (typeof move.micLevel === 'number' && Number.isFinite(move.micLevel)) {
       rig.micLevel = Math.max(0, Math.min(1, move.micLevel));
+    }
+    if (prevEmote !== move.emote && !rig.isSinging) {
+      const cachedParts = rig.lastNameKey.split('|');
+      const roleVal = (cachedParts[1] as KaraokePlayer['role']) || 'student';
+      this.updateAvatarNameSprite(
+        rig,
+        {
+          userId: move.userId,
+          userName: cachedParts[0] || 'Thành viên',
+          role: roleVal,
+          color: rig.currentColor,
+          hairStyle: 0,
+          x: safeX,
+          y: rig.targetPos.y,
+          z: safeZ,
+          rotY: rig.targetRotY,
+          emote: move.emote,
+          micOn: cachedParts[3] === '1',
+          micLevel: rig.micLevel,
+          onStage: rig.onStage,
+          lastActiveAt: Date.now(),
+        },
+        false
+      );
     }
   }
 
@@ -1277,10 +1331,10 @@ export class KaraokeWorld3D {
     }
   }
 
-  public spawnReactionBurst(type: KaraokeReactionType, x: number, y: number, z: number, count = 4) {
+  public spawnReactionBurst(type: KaraokeReactionType, x: number, y: number, z: number, count = 6) {
     const tex = this.reactionTextures[type];
     for (let i = 0; i < count; i += 1) {
-      if (this.particles.length > 60) {
+      if (this.particles.length > 80) {
         const old = this.particles.shift();
         if (old) {
           this.scene.remove(old.sprite);
@@ -1290,17 +1344,18 @@ export class KaraokeWorld3D {
       const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
       const sp = new THREE.Sprite(mat);
       sp.position.set(
-        x + (Math.random() - 0.5) * 1.4,
-        y + 1.8 + Math.random() * 0.6,
-        z + (Math.random() - 0.5) * 1.1
+        x + (Math.random() - 0.5) * 1.8,
+        y + 2.0 + Math.random() * 0.7,
+        z + (Math.random() - 0.5) * 1.2
       );
-      sp.scale.set(0.46, 0.46, 1);
+      const size = 0.58 + Math.random() * 0.14;
+      sp.scale.set(size, size, 1);
       this.scene.add(sp);
       this.particles.push({
         sprite: sp,
-        vel: new THREE.Vector3((Math.random() - 0.5) * 0.6, 1.3 + Math.random() * 0.9, (Math.random() - 0.5) * 0.6),
+        vel: new THREE.Vector3((Math.random() - 0.5) * 0.75, 1.45 + Math.random() * 1.0, (Math.random() - 0.5) * 0.75),
         life: 0,
-        maxLife: 1.8 + Math.random() * 0.7,
+        maxLife: 2.3 + Math.random() * 0.8,
       });
     }
   }
@@ -1642,25 +1697,34 @@ export class KaraokeWorld3D {
     if (rig.isSinging || rig.emote === 'sing') {
       rig.bodyGroup.position.y += Math.abs(Math.sin(t * 4.2)) * (0.04 + rig.micLevel * 0.05);
       rig.bodyGroup.rotation.z = Math.sin(t * 2.1) * 0.06;
+      rig.bodyGroup.rotation.y *= 0.85;
       rig.rightArm.rotation.x = -1.15 + Math.sin(t * 5) * 0.12;
       rig.leftArm.rotation.x = -0.35 + Math.sin(t * 3.1) * 0.28;
       rig.crownGroup.rotation.y = t * 1.4;
     } else if (rig.emote === 'dance') {
-      rig.bodyGroup.position.y += Math.abs(Math.sin(t * 7.2)) * 0.12;
-      rig.bodyGroup.rotation.z = Math.sin(t * 3.6) * 0.12;
-      rig.leftArm.rotation.x = -1.6 + Math.sin(t * 7.2) * 0.4;
-      rig.rightArm.rotation.x = -1.6 - Math.sin(t * 7.2) * 0.4;
+      rig.bodyGroup.position.y += Math.abs(Math.sin(t * 7.8)) * 0.18;
+      rig.bodyGroup.rotation.z = Math.sin(t * 3.9) * 0.18;
+      rig.bodyGroup.rotation.y = Math.sin(t * 3.9) * 0.35;
+      rig.leftArm.rotation.x = -1.85 + Math.sin(t * 7.8) * 0.55;
+      rig.rightArm.rotation.x = -1.85 - Math.sin(t * 7.8) * 0.55;
+      rig.leftArm.rotation.z = 0.25 + Math.cos(t * 3.9) * 0.2;
+      rig.rightArm.rotation.z = -0.25 - Math.cos(t * 3.9) * 0.2;
+      rig.leftLeg.rotation.x = Math.sin(t * 7.8) * 0.35;
+      rig.rightLeg.rotation.x = -Math.sin(t * 7.8) * 0.35;
     } else if (rig.emote === 'clap') {
-      rig.leftArm.rotation.x = -1.1;
-      rig.rightArm.rotation.x = -1.1;
-      rig.leftArm.rotation.z = 0.2 + Math.abs(Math.sin(t * 10)) * 0.22;
-      rig.rightArm.rotation.z = -0.2 - Math.abs(Math.sin(t * 10)) * 0.22;
+      rig.leftArm.rotation.x = -1.25;
+      rig.rightArm.rotation.x = -1.25;
+      rig.leftArm.rotation.z = 0.15 + Math.abs(Math.sin(t * 11)) * 0.28;
+      rig.rightArm.rotation.z = -0.15 - Math.abs(Math.sin(t * 11)) * 0.28;
+      rig.bodyGroup.position.y += Math.abs(Math.sin(t * 5.5)) * 0.05;
       rig.bodyGroup.rotation.z = 0;
+      rig.bodyGroup.rotation.y *= 0.85;
     } else if (rig.emote === 'cheer') {
-      rig.leftArm.rotation.x = -2.45 + Math.sin(t * 9) * 0.2;
-      rig.rightArm.rotation.x = -2.45 - Math.sin(t * 9) * 0.2;
-      rig.bodyGroup.position.y += Math.abs(Math.sin(t * 8)) * 0.09;
-      rig.bodyGroup.rotation.z = 0;
+      rig.leftArm.rotation.x = -2.55 + Math.sin(t * 10) * 0.28;
+      rig.rightArm.rotation.x = -2.55 - Math.sin(t * 10) * 0.28;
+      rig.bodyGroup.position.y += Math.abs(Math.sin(t * 8.5)) * 0.16;
+      rig.bodyGroup.rotation.z = Math.sin(t * 5) * 0.08;
+      rig.bodyGroup.rotation.y *= 0.85;
     } else {
       // Relaxed idle breathing
       rig.leftArm.rotation.x *= 0.85;
@@ -1668,6 +1732,7 @@ export class KaraokeWorld3D {
       rig.leftArm.rotation.z *= 0.85;
       rig.rightArm.rotation.z *= 0.85;
       rig.bodyGroup.rotation.z *= 0.85;
+      rig.bodyGroup.rotation.y *= 0.85;
       rig.bodyGroup.position.y += Math.sin(t * 2.2) * 0.015;
     }
   }
@@ -1881,7 +1946,8 @@ export class KaraokeWorld3D {
     }
 
     if (this.currentYoutubeVideoId) {
-      this.screenCssObject.visible = this.camera.position.z > -9.5 || this.youtubeInteractive;
+      this.camera.updateMatrixWorld();
+      this.screenCssObject.visible = this.camera.position.z > -9.6 || this.youtubeInteractive;
       this.cssRenderer.render(this.cssScene, this.camera);
     } else if (this.screenCssObject.visible) {
       this.screenCssObject.visible = false;
