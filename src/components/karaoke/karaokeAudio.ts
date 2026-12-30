@@ -158,17 +158,22 @@ function getSharedSfxContext(): AudioContext | null {
   return sharedSfxCtx;
 }
 
+let lastSfxAtMs = 0;
+
 /**
  * Âm thanh cổ vũ nhẹ khi bấm Thả tim / Vỗ tay / Hò reo (dùng chung 1 AudioContext để tránh giới hạn trình duyệt).
  */
 export function playKaraokeSfx(kind: 'heart' | 'clap' | 'cheer' | 'stage_up') {
   if (typeof window === 'undefined') return;
+  const nowMs = Date.now();
+  if (kind !== 'stage_up' && nowMs - lastSfxAtMs < 350) return;
+  lastSfxAtMs = nowMs;
   try {
     const ctx = getSharedSfxContext();
     if (!ctx) return;
     const now = ctx.currentTime;
     const gain = ctx.createGain();
-    gain.gain.value = 0.07;
+    gain.gain.value = kind === 'stage_up' ? 0.065 : 0.032;
     gain.connect(ctx.destination);
 
     const osc = ctx.createOscillator();

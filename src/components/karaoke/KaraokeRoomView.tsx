@@ -523,6 +523,28 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
             worldRef.current?.applyRemotePlayerMove(data.player);
             return;
           }
+          if (data?.type === 'reaction_event' && data.reaction) {
+            if (typeof data.roomVersion === 'number') {
+              lastRoomVersionRef.current = Math.max(lastRoomVersionRef.current, data.roomVersion);
+            }
+            if (typeof data.serverTime === 'number') {
+              lastServerTimeRef.current = Math.max(lastServerTimeRef.current, data.serverTime);
+            }
+            const singer = currentSingerRef.current;
+            const singerPos = singer ? { x: 0, y: 0.85, z: -5.1 } : null;
+            handleIncomingReaction(data.reaction, singerPos);
+            if (typeof data.likes === 'number') {
+              setSnapshot((prev) =>
+                prev.currentSinger && prev.currentSinger.likes !== data.likes
+                  ? {
+                      ...prev,
+                      currentSinger: { ...prev.currentSinger, likes: data.likes },
+                    }
+                  : prev
+              );
+            }
+            return;
+          }
           if (data?.type === 'force_pos' && data.userId === currentUser.id) {
             worldRef.current?.setLocalAvatarPosition(data.x, data.z, data.rotY, data.onStage);
             return;
@@ -680,7 +702,7 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
       world.dispose();
       worldRef.current = null;
     };
-  }, [applySnapshot, currentUser.id, hairStyle, sendAction, showToast]);
+  }, [applySnapshot, currentUser.id, hairStyle, handleIncomingReaction, sendAction, showToast]);
 
   // Luôn giữ ref ca sĩ hiện tại mới nhất cho các callback sự kiện video/audio
   currentSingerRef.current = snapshot.currentSinger;
@@ -843,34 +865,7 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
     currentUser.id,
   ]);
 
-  // Tự động kết thúc lượt hát cho bài có sẵn ĐÚNG lúc hết nhạc (không bao giờ cắt ngang giữa bài)
-  useEffect(() => {
-    if (!currentSingerQueueId || currentSingerUserId !== currentUser.id) return undefined;
-    if (currentSingerDurationSec <= 0 || currentSingerHasYoutube) return undefined;
-    const usingLocalMp3 = Boolean(customAudioUrlRef.current && customAudioRef.current);
-    if (usingLocalMp3) return undefined;
-
-    const elapsedMs = Date.now() + serverTimeOffsetRef.current - currentSingerStartedAt;
-    const remainMs = Math.max(500, currentSingerDurationSec * 1000 - elapsedMs + 800);
-    const id = window.setTimeout(() => {
-      if (
-        currentSingerRef.current?.queueItemId === currentSingerQueueId &&
-        !finishedQueueIdsRef.current.has(currentSingerQueueId)
-      ) {
-        finishedQueueIdsRef.current.add(currentSingerQueueId);
-        void sendAction({ type: 'stage_finish', queueItemId: currentSingerQueueId });
-      }
-    }, remainMs);
-    return () => window.clearTimeout(id);
-  }, [
-    currentSingerQueueId,
-    currentSingerUserId,
-    currentSingerDurationSec,
-    currentSingerHasYoutube,
-    currentSingerStartedAt,
-    currentUser.id,
-    sendAction,
-  ]);
+  // Người hát trên sân khấu không bị giới hạn thời gian — chỉ dừng khi ấn "Dừng hát", rời phòng, hoặc khi video/file nhạc riêng chạy hết.
 
   // Keep synced lyric line fresh (~3x/sec)
   useEffect(() => {
@@ -993,17 +988,23 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
   const handleEmote = (emote: KaraokeEmote, reactionType?: KaraokeReactionType) => {
     worldRef.current?.triggerLocalEmote(emote);
     if (reactionType) {
-      if (reactionType === 'heart') playKaraokeSfx('heart');
-      else if (reactionType === 'clap') playKaraokeSfx('clap');
-      else playKaraokeSfx('cheer');
+      const isMeSinging = currentSingerRef.current?.userId === currentUser.id;
+      if (!isMeSinging) {
+        if (reactionType === 'heart') playKaraokeSfx('heart');
+        else if (reactionType === 'clap') playKaraokeSfx('clap');
+        else playKaraokeSfx('cheer');
+      }
       void sendAction({ type: 'reaction', reactionType });
     }
   };
 
   const handleReactionOnly = (reactionType: KaraokeReactionType) => {
-    if (reactionType === 'heart') playKaraokeSfx('heart');
-    else if (reactionType === 'clap') playKaraokeSfx('clap');
-    else playKaraokeSfx('cheer');
+    const isMeSinging = currentSingerRef.current?.userId === currentUser.id;
+    if (!isMeSinging) {
+      if (reactionType === 'heart') playKaraokeSfx('heart');
+      else if (reactionType === 'clap') playKaraokeSfx('clap');
+      else playKaraokeSfx('cheer');
+    }
     void sendAction({ type: 'reaction', reactionType });
   };
 

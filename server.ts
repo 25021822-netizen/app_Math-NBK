@@ -9103,15 +9103,8 @@ function promoteNextKaraokeSinger() {
     customLyrics: next.customLyrics,
     youtubeVideoId: next.youtubeVideoId,
     startedAt: Date.now(),
-    durationSec: next.youtubeVideoId
-      ? 0
-      : next.songId === 'dem_nhac_hoc_duong'
-        ? 72
-        : next.songId === 'gio_chieu_ben_cua_so'
-          ? 76
-          : next.songId === 'neon_thanh_pho_khuya'
-            ? 70
-            : 0,
+    // Không giới hạn thời gian hát trên sân khấu (chỉ dừng khi người hát ấn Dừng, hết video/file MP3 hoặc rời phòng)
+    durationSec: 0,
     likes: 0,
     isPlayingTrack: true,
   };
@@ -9491,10 +9484,9 @@ setInterval(() => {
     const liveWs = karaokeSockets.get(uid);
     const hasOpenWs = Boolean(liveWs && liveWs.readyState === WebSocket.OPEN);
     const isActiveSinger = karaokeCurrentSinger?.userId === uid;
-    // Buộc kiểm tra thời gian gửi tín hiệu thật cho khán giả (35s) để dọn zombie sau proxy;
-    // giữ ngưỡng rộng hơn cho ca sĩ đang hát (150s) để tránh bị cắt ngang video khi trình duyệt giảm tốc timer / xem toàn màn hình
-    const idleLimitMs = isActiveSinger ? 150_000 : 35_000;
-    const isZombie = now - p.lastActiveAt > idleLimitMs;
+    // Khán giả: kiểm tra thời gian gửi tín hiệu thật (35s) để dọn zombie sau proxy.
+    // Ca sĩ đang hát trên sân khấu: KHÔNG giới hạn thời gian và KHÔNG đá khi kết nối WS vẫn đang mở.
+    const isZombie = !isActiveSinger && now - p.lastActiveAt > 35_000;
     const hasGraceTimer = karaokeDisconnectTimers.has(uid);
     const offlineLimitMs = isActiveSinger ? 90_000 : 18_000;
     if (isZombie || (!hasOpenWs && !hasGraceTimer && now - p.lastActiveAt > offlineLimitMs)) {
@@ -9517,39 +9509,6 @@ setInterval(() => {
       }
       changed = true;
     }
-  }
-  // Không tự động cắt ngang bài hát khi đang hát (chỉ giữ giới hạn an toàn 30 phút phòng trường hợp trình duyệt treo hoàn toàn)
-  if (
-    karaokeCurrentSinger &&
-    now - karaokeCurrentSinger.startedAt > 30 * 60 * 1000
-  ) {
-    const prevId = karaokeCurrentSinger.userId;
-    karaokeCurrentSinger = null;
-    const prevP = karaokePlayers.get(prevId);
-    let forcePos: KaraokeActionResult['forcePos'];
-    if (prevP) {
-      prevP.x = 0;
-      prevP.z = -1.2;
-      prevP.y = karaokeGroundY(prevP.x, prevP.z);
-      prevP.rotY = Math.PI;
-      prevP.onStage = false;
-      prevP.emote = 'idle';
-      prevP.micOn = false;
-      prevP.micLevel = 0;
-      forcePos = {
-        userId: prevId,
-        x: prevP.x,
-        y: prevP.y,
-        z: prevP.z,
-        rotY: prevP.rotY,
-        onStage: false,
-      };
-    }
-    promoteNextKaraokeSinger();
-    if (forcePos) {
-      broadcastKaraoke({ type: 'force_pos', ...forcePos });
-    }
-    changed = true;
   }
   if (changed) {
     karaokeRoomVersion += 1;
@@ -9776,6 +9735,16 @@ function attachKaraokeWebSocket(httpServer: http.Server) {
             }
           }
         }
+        return;
+      }
+      if (msg.type === 'reaction' && reaction) {
+        broadcastKaraoke({
+          type: 'reaction_event',
+          reaction,
+          likes: karaokeCurrentSinger ? karaokeCurrentSinger.likes : null,
+          roomVersion: karaokeRoomVersion,
+          serverTime: Date.now(),
+        });
         return;
       }
       if (msg.type === 'leave') {
