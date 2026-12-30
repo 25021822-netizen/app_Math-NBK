@@ -9491,11 +9491,13 @@ setInterval(() => {
     const liveWs = karaokeSockets.get(uid);
     const hasOpenWs = Boolean(liveWs && liveWs.readyState === WebSocket.OPEN);
     const isActiveSinger = karaokeCurrentSinger?.userId === uid;
-    // Buộc kiểm tra thời gian gửi tín hiệu thật (heartbeat/move/voice) kể cả khi socket TCP vẫn mở qua proxy
-    const idleLimitMs = isActiveSinger ? 65_000 : 32_000;
+    // Buộc kiểm tra thời gian gửi tín hiệu thật cho khán giả (35s) để dọn zombie sau proxy;
+    // giữ ngưỡng rộng hơn cho ca sĩ đang hát (150s) để tránh bị cắt ngang video khi trình duyệt giảm tốc timer / xem toàn màn hình
+    const idleLimitMs = isActiveSinger ? 150_000 : 35_000;
     const isZombie = now - p.lastActiveAt > idleLimitMs;
     const hasGraceTimer = karaokeDisconnectTimers.has(uid);
-    if (isZombie || (!hasOpenWs && !hasGraceTimer && now - p.lastActiveAt > 18_000)) {
+    const offlineLimitMs = isActiveSinger ? 90_000 : 18_000;
+    if (isZombie || (!hasOpenWs && !hasGraceTimer && now - p.lastActiveAt > offlineLimitMs)) {
       if (liveWs) {
         karaokeSockets.delete(uid);
         karaokeVerifiedUsers.delete(uid);
@@ -9803,8 +9805,8 @@ function attachKaraokeWebSocket(httpServer: http.Server) {
           broadcastKaraoke({ type: 'state', snapshot: buildKaraokeSnapshot() });
           return;
         }
-        // Giữ lượt ngắn khi rớt mạng thoáng qua (8s khán giả, 45s ca sĩ) rồi xóa hẳn nếu không kết nối lại
-        const graceMs = karaokeCurrentSinger?.userId === uid ? 45_000 : 8_000;
+        // Giữ lượt ngắn khi rớt mạng thoáng qua (8s khán giả, 90s ca sĩ đang hát) rồi xóa hẳn nếu không kết nối lại
+        const graceMs = karaokeCurrentSinger?.userId === uid ? 90_000 : 8_000;
         cancelKaraokeDisconnect(uid);
         const timer = setTimeout(() => {
           karaokeDisconnectTimers.delete(uid);

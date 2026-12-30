@@ -205,6 +205,11 @@ export class KaraokeWorld3D {
   private currentYoutubeVideoId: string | null = null;
   private currentYoutubePlayKey = '';
   private currentYoutubeStartSec = 0;
+  private youtubeHasPlayed = false;
+  private youtubeLastTime = 0;
+  private youtubeDuration = 0;
+  private youtubeLoadedAtMs = 0;
+  private youtubeEndFired = false;
   private youtubeMuted = true;
   private youtubeInteractive = false;
   private scene: THREE.Scene;
@@ -1474,7 +1479,9 @@ export class KaraokeWorld3D {
   }
 
   private handleWindowMessage = (e: MessageEvent) => {
-    if (!this.currentYoutubeVideoId) return;
+    if (!this.currentYoutubeVideoId || !this.screenIframe) return;
+    // Chỉ nhận sự kiện từ chính iframe đang hiển thị trên sân khấu (bỏ qua iframe cũ/khác)
+    if (e.source !== this.screenIframe.contentWindow) return;
     try {
       if (typeof e.origin !== 'string' || !e.origin || e.origin === 'null') return;
       const host = new URL(e.origin).hostname;
@@ -1483,14 +1490,40 @@ export class KaraokeWorld3D {
       }
       const data = typeof e.data === 'string' ? JSON.parse(e.data) : e.data;
       if (!data || typeof data !== 'object') return;
-      // YouTube IFrame API: info === 0 hoặc info.playerState === 0 nghĩa là video đã chạy hết
+
+      if (data.event === 'infoDelivery' && data.info && typeof data.info === 'object') {
+        if (typeof data.info.duration === 'number' && data.info.duration > 0) {
+          this.youtubeDuration = data.info.duration;
+        }
+        if (typeof data.info.currentTime === 'number' && data.info.currentTime >= 0) {
+          this.youtubeLastTime = data.info.currentTime;
+        }
+      }
+
+      // YouTube IFrame API: info === 0 hoặc info.playerState === 0 nghĩa là kết thúc
       const state =
         data.event === 'onStateChange'
           ? Number(data.info)
           : data.event === 'infoDelivery' && data.info && typeof data.info.playerState === 'number'
             ? Number(data.info.playerState)
             : NaN;
-      if (state === 0) {
+
+      if (state === 1) {
+        this.youtubeHasPlayed = true;
+        return;
+      }
+
+      if (state === 0 && !this.youtubeEndFired) {
+        // Bỏ qua các tín hiệu kết thúc giả (chưa từng phát, vừa mở iframe, quảng cáo kết thúc, hoặc chưa gần cuối video)
+        if (!this.youtubeHasPlayed) return;
+        if (Date.now() - this.youtubeLoadedAtMs < 8000) return;
+        if (
+          this.youtubeDuration > 0 &&
+          this.youtubeLastTime < Math.max(0, this.youtubeDuration - 5)
+        ) {
+          return;
+        }
+        this.youtubeEndFired = true;
         this.callbacks.onScreenVideoEnded?.(this.currentYoutubeVideoId);
       }
     } catch {
@@ -1547,6 +1580,10 @@ export class KaraokeWorld3D {
     if (cleanId && cleanId === this.currentYoutubeVideoId && this.screenIframe?.contentWindow) {
       this.currentYoutubePlayKey = nextKey;
       this.currentYoutubeStartSec = safeStart;
+      this.youtubeHasPlayed = false;
+      this.youtubeLastTime = safeStart;
+      this.youtubeLoadedAtMs = Date.now();
+      this.youtubeEndFired = false;
       try {
         this.screenIframe.contentWindow.postMessage(
           JSON.stringify({ event: 'command', func: 'seekTo', args: [safeStart, true] }),
@@ -1566,6 +1603,11 @@ export class KaraokeWorld3D {
     this.currentYoutubeVideoId = cleanId;
     this.currentYoutubePlayKey = nextKey;
     this.currentYoutubeStartSec = safeStart;
+    this.youtubeHasPlayed = false;
+    this.youtubeLastTime = safeStart;
+    this.youtubeDuration = 0;
+    this.youtubeLoadedAtMs = Date.now();
+    this.youtubeEndFired = false;
 
     if (!cleanId) {
       if (this.screenIframe) {
@@ -1590,6 +1632,9 @@ export class KaraokeWorld3D {
       controls: '1',
       start: String(this.currentYoutubeStartSec),
     });
+    if (typeof window !== 'undefined' && window.location?.origin) {
+      params.set('origin', window.location.origin);
+    }
     const iframe = document.createElement('iframe');
     iframe.src = `https://www.youtube-nocookie.com/embed/${cleanId}?${params.toString()}`;
     iframe.style.width = '100%';
@@ -1947,7 +1992,7 @@ export class KaraokeWorld3D {
 
     if (this.currentYoutubeVideoId) {
       this.camera.updateMatrixWorld();
-      this.screenCssObject.visible = this.camera.position.z > -9.6 || this.youtubeInteractive;
+      this.screenCssObject.visible = this.camera.position.z > -9.68 || this.youtubeInteractive;
       this.cssRenderer.render(this.cssScene, this.camera);
     } else if (this.screenCssObject.visible) {
       this.screenCssObject.visible = false;

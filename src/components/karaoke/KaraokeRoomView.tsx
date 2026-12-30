@@ -730,16 +730,19 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
       setYoutubeInteractive(false);
       return;
     }
-    const elapsedSec = Math.max(
-      0,
-      Math.floor((Date.now() + serverTimeOffsetRef.current - activeVideoStartedAt) / 1000)
-    );
+    const elapsedSec =
+      activeVideoSource === 'singer'
+        ? Math.max(
+            0,
+            Math.floor((Date.now() + serverTimeOffsetRef.current - activeVideoStartedAt) / 1000)
+          )
+        : 0;
     worldRef.current?.setScreenVideo(activeVideoId, elapsedSec, String(activeVideoStartedAt));
     synthRef.current?.stop();
     if (customAudioRef.current && !customAudioRef.current.paused) {
       customAudioRef.current.pause();
     }
-  }, [activeVideoId, activeVideoStartedAt]);
+  }, [activeVideoId, activeVideoStartedAt, activeVideoSource]);
 
   useEffect(() => {
     worldRef.current?.setScreenVideoMuted(youtubeMuted);
