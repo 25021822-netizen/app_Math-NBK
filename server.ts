@@ -8978,10 +8978,19 @@ interface ServerKaraokeChat {
 
 const karaokePlayers = new Map<string, ServerKaraokePlayer>();
 const karaokeSockets = new Map<string, WebSocket>();
+const karaokeDisconnectTimers = new Map<string, NodeJS.Timeout>();
 const karaokeQueue: ServerKaraokeQueueItem[] = [];
 const karaokeChat: ServerKaraokeChat[] = [];
 let karaokeCurrentSinger: ServerKaraokeStageSinger | null = null;
 let karaokeRoomVersion = 1;
+
+function cancelKaraokeDisconnect(uid: string) {
+  const timer = karaokeDisconnectTimers.get(uid);
+  if (timer) {
+    clearTimeout(timer);
+    karaokeDisconnectTimers.delete(uid);
+  }
+}
 
 const KARAOKE_ALLOWED_EMOTES = new Set(['idle', 'walk', 'dance', 'clap', 'cheer', 'sing']);
 const KARAOKE_ALLOWED_REACTIONS = new Set(['heart', 'clap', 'star', 'note']);
@@ -9073,10 +9082,28 @@ function applyKaraokeAction(msg: any): { reaction?: any } {
   const now = Date.now();
 
   if (type === 'join') {
+    cancelKaraokeDisconnect(uid);
     const existing = karaokePlayers.get(uid);
     const spawnIdx = karaokePlayers.size % 8;
-    const defaultX = existing ? existing.x : -4.2 + spawnIdx * 1.2;
-    const defaultZ = existing ? existing.z : 2.2 + (spawnIdx % 2) * 1.6;
+    const rawX = Number(msg.x);
+    const rawZ = Number(msg.z);
+    const rawRot = Number(msg.rotY);
+    const defaultX = existing
+      ? existing.x
+      : Number.isFinite(rawX)
+        ? clampNum(rawX, -11.4, 11.4, 0)
+        : -4.2 + spawnIdx * 1.2;
+    const defaultZ = existing
+      ? existing.z
+      : Number.isFinite(rawZ)
+        ? clampNum(rawZ, -9.2, 10.2, 2.2)
+        : 2.2 + (spawnIdx % 2) * 1.6;
+    const defaultRotY = existing
+      ? existing.rotY
+      : Number.isFinite(rawRot)
+        ? clampNum(rawRot, -Math.PI * 2, Math.PI * 2, Math.PI)
+        : Math.PI;
+    const y = karaokeGroundY(defaultX, defaultZ);
     const p: ServerKaraokePlayer = {
       userId: uid,
       userName: String(msg.userName || existing?.userName || 'Thành viên').trim().slice(0, 48),
@@ -9084,13 +9111,13 @@ function applyKaraokeAction(msg: any): { reaction?: any } {
       color: sanitizeKaraokeColor(msg.color ?? existing?.color),
       hairStyle: Math.max(0, Math.min(2, Math.floor(Number(msg.hairStyle ?? existing?.hairStyle) || 0))),
       x: defaultX,
-      y: karaokeGroundY(defaultX, defaultZ),
+      y,
       z: defaultZ,
-      rotY: existing?.rotY ?? Math.PI,
+      rotY: defaultRotY,
       emote: existing?.emote ?? 'idle',
       micOn: Boolean(existing?.micOn),
       micLevel: existing?.micLevel ?? 0,
-      onStage: existing?.onStage ?? false,
+      onStage: y >= 0.8,
       lastActiveAt: now,
       chatText: existing?.chatText,
       chatAt: existing?.chatAt,
@@ -9100,8 +9127,9 @@ function applyKaraokeAction(msg: any): { reaction?: any } {
     return {};
   }
 
-  const player = karaokePlayers.get(uid);
+  let player = karaokePlayers.get(uid);
   if (type === 'leave') {
+    cancelKaraokeDisconnect(uid);
     karaokePlayers.delete(uid);
     const qIdx = karaokeQueue.findIndex((q) => q.userId === uid);
     if (qIdx >= 0) karaokeQueue.splice(qIdx, 1);
@@ -9113,12 +9141,45 @@ function applyKaraokeAction(msg: any): { reaction?: any } {
     return {};
   }
 
+  // Tự động khôi phục nhân vật ngay tại vị trí đang đi nếu server vừa khởi động lại hoặc kết nối chập chờn
+  if (!player && type === 'move') {
+    cancelKaraokeDisconnect(uid);
+    const rx = clampNum(msg.x, -11.4, 11.4, 0);
+    const rz = clampNum(msg.z, -9.2, 10.2, 2.2);
+    const ry = karaokeGroundY(rx, rz);
+    const em = String(msg.emote || 'idle');
+    player = {
+      userId: uid,
+      userName: String(msg.userName || 'Thành viên').trim().slice(0, 48),
+      role: sanitizeKaraokeRole(msg.role),
+      color: sanitizeKaraokeColor(msg.color),
+      hairStyle: Math.max(0, Math.min(2, Math.floor(Number(msg.hairStyle) || 0))),
+      x: rx,
+      y: ry,
+      z: rz,
+      rotY: clampNum(msg.rotY, -Math.PI * 2, Math.PI * 2, Math.PI),
+      emote: KARAOKE_ALLOWED_EMOTES.has(em) ? (em as ServerKaraokePlayer['emote']) : 'idle',
+      micOn: false,
+      micLevel: 0,
+      onStage: ry >= 0.8,
+      lastActiveAt: now,
+    };
+    karaokePlayers.set(uid, player);
+    karaokeRoomVersion += 1;
+    return {};
+  }
+
   if (!player) return {};
+  cancelKaraokeDisconnect(uid);
   player.lastActiveAt = now;
+
+  if (type === 'heartbeat') {
+    return {};
+  }
 
   if (type === 'move') {
     const nextX = clampNum(msg.x, -11.4, 11.4, player.x);
-    const nextZ = clampNum(msg.z, -9.8, 10.2, player.z);
+    const nextZ = clampNum(msg.z, -9.2, 10.2, player.z);
     player.x = nextX;
     player.z = nextZ;
     player.y = karaokeGroundY(nextX, nextZ);
@@ -9251,7 +9312,8 @@ setInterval(() => {
   let changed = false;
   for (const [uid, p] of karaokePlayers.entries()) {
     const hasLiveWs = karaokeSockets.has(uid);
-    if (!hasLiveWs && now - p.lastActiveAt > 20_000) {
+    const hasGraceTimer = karaokeDisconnectTimers.has(uid);
+    if (!hasLiveWs && !hasGraceTimer && now - p.lastActiveAt > 45_000) {
       karaokePlayers.delete(uid);
       const qIdx = karaokeQueue.findIndex((q) => q.userId === uid);
       if (qIdx >= 0) karaokeQueue.splice(qIdx, 1);
@@ -9290,9 +9352,12 @@ app.get('/api/karaoke/state', (_req, res) => {
 });
 
 app.post('/api/karaoke/action', (req, res) => {
-  const { reaction } = applyKaraokeAction(req.body || {});
+  const body = req.body || {};
+  const { reaction } = applyKaraokeAction(body);
   const snapshot = buildKaraokeSnapshot();
-  broadcastKaraoke({ type: 'state', snapshot, ...(reaction ? { reaction } : {}) });
+  if (body.type !== 'heartbeat') {
+    broadcastKaraoke({ type: 'state', snapshot, ...(reaction ? { reaction } : {}) });
+  }
   res.json({ success: true, snapshot, reaction });
 });
 
@@ -9317,6 +9382,19 @@ app.use((err: any, req: express.Request, res: express.Response, next: express.Ne
 
 function attachKaraokeWebSocket(httpServer: http.Server) {
   const wss = new WebSocketServer({ server: httpServer, path: '/ws/karaoke' });
+  const pingInterval = setInterval(() => {
+    for (const ws of wss.clients) {
+      if (ws.readyState === WebSocket.OPEN) {
+        try {
+          ws.ping();
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }, 25_000);
+  wss.on('close', () => clearInterval(pingInterval));
+
   wss.on('connection', (ws) => {
     let boundUserId = '';
     ws.send(JSON.stringify({ type: 'state', snapshot: buildKaraokeSnapshot() }));
@@ -9331,11 +9409,13 @@ function attachKaraokeWebSocket(httpServer: http.Server) {
       if (!msg || typeof msg !== 'object') return;
       const uid = String(msg.userId || boundUserId || '').trim().slice(0, 128);
       if (!uid) return;
-      if (msg.type === 'join') {
+      if (msg.type === 'join' || msg.type === 'move' || msg.type === 'heartbeat') {
         boundUserId = uid;
         karaokeSockets.set(uid, ws);
+        cancelKaraokeDisconnect(uid);
       }
       const { reaction } = applyKaraokeAction({ ...msg, userId: uid });
+      if (msg.type === 'heartbeat') return;
       broadcastKaraoke({
         type: 'state',
         snapshot: buildKaraokeSnapshot(),
@@ -9345,9 +9425,19 @@ function attachKaraokeWebSocket(httpServer: http.Server) {
 
     ws.on('close', () => {
       if (boundUserId && karaokeSockets.get(boundUserId) === ws) {
-        karaokeSockets.delete(boundUserId);
-        applyKaraokeAction({ type: 'leave', userId: boundUserId });
-        broadcastKaraoke({ type: 'state', snapshot: buildKaraokeSnapshot() });
+        const uid = boundUserId;
+        karaokeSockets.delete(uid);
+        // Chờ 12 giây trước khi xóa nhân vật để không bị mất người khi mạng chập chờn hoặc chuyển kết nối dự phòng
+        cancelKaraokeDisconnect(uid);
+        const timer = setTimeout(() => {
+          karaokeDisconnectTimers.delete(uid);
+          if (karaokeSockets.has(uid)) return;
+          const p = karaokePlayers.get(uid);
+          if (p && Date.now() - p.lastActiveAt < 10_000) return;
+          applyKaraokeAction({ type: 'leave', userId: uid });
+          broadcastKaraoke({ type: 'state', snapshot: buildKaraokeSnapshot() });
+        }, 12_000);
+        karaokeDisconnectTimers.set(uid, timer);
       }
     });
   });

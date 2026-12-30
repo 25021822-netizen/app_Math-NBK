@@ -69,8 +69,15 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
   const musicMutedRef = useRef<boolean>(false);
   const musicVolumeRef = useRef<number>(0.3);
   const serverTimeOffsetRef = useRef<number>(0);
+  const lastRoomVersionRef = useRef<number>(0);
+  const lastServerTimeRef = useRef<number>(0);
+  const lastAutoRejoinMsRef = useRef<number>(0);
   const mountedRef = useRef<boolean>(true);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
+  const userNameRef = useRef<string>(currentUser.name);
+  const userRoleRef = useRef<UserProfile['role']>(currentUser.role);
+  userNameRef.current = currentUser.name;
+  userRoleRef.current = currentUser.role;
 
   const savedColor = useMemo(() => {
     try {
@@ -137,7 +144,19 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
 
   const applySnapshot = useCallback(
     (next: KaraokeRoomSnapshot, reaction?: KaraokeReactionEvent) => {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || !next) return;
+      // Bỏ qua các gói HTTP/WS phản hồi trễ để không làm nhân vật bị nhảy lùi hoặc biến mất
+      const ver = Number(next.roomVersion || 0);
+      const sTime = Number(next.serverTime || 0);
+      if (
+        lastRoomVersionRef.current > 0 &&
+        ver < lastRoomVersionRef.current &&
+        sTime <= lastServerTimeRef.current
+      ) {
+        return;
+      }
+      lastRoomVersionRef.current = Math.max(lastRoomVersionRef.current, ver);
+      lastServerTimeRef.current = Math.max(lastServerTimeRef.current, sTime);
       if (typeof next.serverTime === 'number') {
         serverTimeOffsetRef.current = next.serverTime - Date.now();
       }
@@ -146,8 +165,37 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
       if (reaction && worldRef.current) {
         worldRef.current.spawnReactionBurst(reaction.type, reaction.x, reaction.y, reaction.z, 5);
       }
+      // Nếu server chưa có nhân vật của mình (do vừa restart RAM hoặc rớt mạng ngắn), tự động join lại đúng vị trí hiện tại
+      const hasMe = Array.isArray(next.players) && next.players.some((p) => p.userId === currentUser.id);
+      if (!hasMe && Date.now() - lastAutoRejoinMsRef.current > 1500) {
+        lastAutoRejoinMsRef.current = Date.now();
+        const localPos = worldRef.current?.getLocalAvatarState();
+        const ws = wsRef.current;
+        const rejoinPayload = {
+          type: 'join',
+          userId: currentUser.id,
+          userName: userNameRef.current,
+          role: userRoleRef.current,
+          color: avatarColorRef.current,
+          hairStyle,
+          ...(localPos ? { x: localPos.x, z: localPos.z, rotY: localPos.rotY } : {}),
+        };
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          try {
+            ws.send(JSON.stringify(rejoinPayload));
+          } catch {
+            // ignore
+          }
+        } else {
+          void fetch('/api/karaoke/action', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(rejoinPayload),
+          }).catch(() => {});
+        }
+      }
     },
-    []
+    [currentUser.id, hairStyle]
   );
 
   const sendAction = useCallback(
@@ -185,18 +233,22 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
   );
 
   const sendJoin = useCallback(() => {
+    const localPos = worldRef.current?.getLocalAvatarState();
     void sendAction({
       type: 'join',
-      userName: currentUser.name,
-      role: currentUser.role,
+      userName: userNameRef.current,
+      role: userRoleRef.current,
       color: avatarColorRef.current,
       hairStyle,
+      ...(localPos ? { x: localPos.x, z: localPos.z, rotY: localPos.rotY } : {}),
     });
-  }, [currentUser.name, currentUser.role, hairStyle, sendAction]);
+  }, [hairStyle, sendAction]);
 
   // Mount 3D World & Audio engines
   useEffect(() => {
     mountedRef.current = true;
+    lastRoomVersionRef.current = 0;
+    lastServerTimeRef.current = 0;
     const container = mountRef.current;
     if (!container) return undefined;
 
@@ -208,6 +260,10 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
       onLocalMove: (st) => {
         void sendAction({
           type: 'move',
+          userName: userNameRef.current,
+          role: userRoleRef.current,
+          color: avatarColorRef.current,
+          hairStyle,
           x: st.x,
           y: st.y,
           z: st.z,
@@ -219,6 +275,23 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
       onNearMicChange: (near) => {
         if (mountedRef.current) setNearMic(near);
       },
+    });
+    // Hiển thị nhân vật của mình ngay lập tức trong khi chờ server đồng bộ
+    world.ensureLocalAvatar({
+      userId: currentUser.id,
+      userName: userNameRef.current,
+      role: userRoleRef.current,
+      color: avatarColorRef.current,
+      hairStyle,
+      x: 0,
+      y: 0,
+      z: 2.2,
+      rotY: Math.PI,
+      emote: 'idle',
+      micOn: false,
+      micLevel: 0,
+      onStage: false,
+      lastActiveAt: Date.now(),
     });
     worldRef.current = world;
 
@@ -236,12 +309,14 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
     const startHttpFallback = () => {
       if (httpPollTimerRef.current !== null || disposed) return;
       setConnMode('http');
+      const localPos = worldRef.current?.getLocalAvatarState();
       void sendAction({
         type: 'join',
-        userName: currentUser.name,
-        role: currentUser.role,
+        userName: userNameRef.current,
+        role: userRoleRef.current,
         color: avatarColorRef.current,
         hairStyle,
+        ...(localPos ? { x: localPos.x, z: localPos.z, rotY: localPos.rotY } : {}),
       });
       const poll = async () => {
         if (disposed) return;
@@ -282,14 +357,16 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
         attempt = 0;
         stopHttpFallback();
         setConnMode('ws');
+        const localPos = worldRef.current?.getLocalAvatarState();
         ws.send(
           JSON.stringify({
             type: 'join',
             userId: currentUser.id,
-            userName: currentUser.name,
-            role: currentUser.role,
+            userName: userNameRef.current,
+            role: userRoleRef.current,
             color: avatarColorRef.current,
             hairStyle,
+            ...(localPos ? { x: localPos.x, z: localPos.z, rotY: localPos.rotY } : {}),
           })
         );
       });
@@ -309,9 +386,7 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
       ws.addEventListener('close', () => {
         if (disposed) return;
         if (wsRef.current === ws) wsRef.current = null;
-        if (!opened) {
-          startHttpFallback();
-        }
+        startHttpFallback();
         const delay = Math.min(5000, 1000 * Math.pow(1.6, attempt));
         attempt += 1;
         reconnectTimerRef.current = window.setTimeout(connectWs, delay);
@@ -326,9 +401,16 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
 
     connectWs();
 
+    // Heartbeat nhẹ mỗi 10 giây để giữ phiên ổn định khi đứng yên hoặc qua proxy
+    const heartbeatTimer = window.setInterval(() => {
+      if (disposed) return;
+      void sendAction({ type: 'heartbeat' });
+    }, 10_000);
+
     return () => {
       disposed = true;
       mountedRef.current = false;
+      window.clearInterval(heartbeatTimer);
       stopHttpFallback();
       if (reconnectTimerRef.current !== null) {
         window.clearTimeout(reconnectTimerRef.current);
@@ -365,7 +447,7 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
       world.dispose();
       worldRef.current = null;
     };
-  }, [applySnapshot, currentUser.id, currentUser.name, currentUser.role, hairStyle, sendAction]);
+  }, [applySnapshot, currentUser.id, hairStyle, sendAction]);
 
   // Auto-promote local singer onto stage & drive backing track playback
   useEffect(() => {

@@ -1018,6 +1018,39 @@ export class KaraokeWorld3D {
     rig.chatExpiresAt = this.elapsedTotal + 5.5;
   }
 
+  public ensureLocalAvatar(player: KaraokePlayer) {
+    let rig = this.avatars.get(this.localUserId);
+    if (!rig) {
+      rig = this.createAvatarRig(player);
+      this.avatars.set(this.localUserId, rig);
+    } else if (rig.currentColor !== player.color) {
+      rig.currentColor = player.color;
+      rig.shirtMat.color.set(player.color || '#38bdf8');
+    }
+    rig.group.visible = true;
+    this.updateAvatarNameSprite(rig, player, rig.isSinging);
+  }
+
+  public getLocalAvatarState(): {
+    x: number;
+    y: number;
+    z: number;
+    rotY: number;
+    emote: KaraokeEmote;
+    onStage: boolean;
+  } | null {
+    const rig = this.avatars.get(this.localUserId);
+    if (!rig) return null;
+    return {
+      x: rig.group.position.x,
+      y: rig.group.position.y,
+      z: rig.group.position.z,
+      rotY: rig.group.rotation.y,
+      emote: rig.emote,
+      onStage: rig.onStage,
+    };
+  }
+
   public syncState(
     players: KaraokePlayer[],
     currentSinger: KaraokeStageSinger | null,
@@ -1030,20 +1063,25 @@ export class KaraokeWorld3D {
 
     const activeIds = new Set<string>();
     players.forEach((p) => {
+      if (!p || !p.userId) return;
       activeIds.add(p.userId);
       const isSinging = Boolean(currentSinger && currentSinger.userId === p.userId);
+      const safeX = Number.isFinite(p.x) ? p.x : 0;
+      const safeZ = Number.isFinite(p.z) ? p.z : 2.2;
+      const safeRotY = Number.isFinite(p.rotY) ? p.rotY : 0;
       let rig = this.avatars.get(p.userId);
       if (!rig) {
-        rig = this.createAvatarRig(p);
+        rig = this.createAvatarRig({ ...p, x: safeX, y: getKaraokeGroundHeight(safeX, safeZ), z: safeZ, rotY: safeRotY });
         this.avatars.set(p.userId, rig);
       }
+      rig.group.visible = true;
       if (rig.currentColor !== p.color) {
         rig.currentColor = p.color;
         rig.shirtMat.color.set(p.color || '#38bdf8');
       }
       if (p.userId !== this.localUserId) {
-        rig.targetPos.set(p.x, getKaraokeGroundHeight(p.x, p.z), p.z);
-        rig.targetRotY = p.rotY;
+        rig.targetPos.set(safeX, getKaraokeGroundHeight(safeX, safeZ), safeZ);
+        rig.targetRotY = safeRotY;
         rig.emote = p.emote;
         rig.micLevel = p.micLevel || 0;
         rig.onStage = p.onStage;
@@ -1057,8 +1095,12 @@ export class KaraokeWorld3D {
       }
     });
 
-    // Remove left players cleanly
+    // KHÔNG BAO GIỜ xóa nhân vật của chính người dùng đang điều khiển khi gặp gói mạng trễ/mất kết nối tạm thời
     for (const [uid, rig] of this.avatars.entries()) {
+      if (uid === this.localUserId) {
+        rig.group.visible = true;
+        continue;
+      }
       if (!activeIds.has(uid)) {
         this.scene.remove(rig.group);
         rig.nameTex.dispose();
@@ -1452,7 +1494,7 @@ export class KaraokeWorld3D {
           Math.min(KARAOKE_ROOM_BOUNDS.maxX, localRig.group.position.x + worldDx * speed * dt)
         );
         const nextZ = Math.max(
-          KARAOKE_ROOM_BOUNDS.minZ,
+          Math.max(KARAOKE_ROOM_BOUNDS.minZ, -9.2),
           Math.min(KARAOKE_ROOM_BOUNDS.maxZ, localRig.group.position.z + worldDz * speed * dt)
         );
 
