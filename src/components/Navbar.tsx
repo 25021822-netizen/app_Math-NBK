@@ -39,6 +39,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Gamepad2,
+  Mic2,
 } from 'lucide-react';
 import { UserGuideModal } from './common/UserGuideModal';
 
@@ -249,6 +250,15 @@ export const Navbar: React.FC<NavbarProps> = ({
           iconBgClass: 'bg-amber-100 text-amber-600',
         },
         {
+          id: 'karaoke_room',
+          label: 'Phòng Hát 3D',
+          shortLabel: 'Karaoke 3D',
+          description: 'Sân khấu chung & nhân vật 3D',
+          icon: Mic2,
+          activeClass: 'bg-sky-600 text-white shadow-sm shadow-sky-600/20',
+          iconBgClass: 'bg-rose-100 text-rose-600',
+        },
+        {
           id: 'student_history',
           label: 'Bài Đã Làm',
           shortLabel: 'Bài Đã Làm',
@@ -344,6 +354,15 @@ export const Navbar: React.FC<NavbarProps> = ({
           icon: Gamepad2,
           activeClass: 'bg-blue-600 text-white shadow-sm shadow-blue-600/20',
           iconBgClass: 'bg-amber-100 text-amber-600',
+        },
+        {
+          id: 'karaoke_room',
+          label: 'Phòng Hát 3D',
+          shortLabel: 'Karaoke 3D',
+          description: 'Sân khấu chung & nhân vật 3D',
+          icon: Mic2,
+          activeClass: 'bg-sky-600 text-white shadow-sm shadow-sky-600/20',
+          iconBgClass: 'bg-rose-100 text-rose-600',
         },
         {
           id: 'exam_repository',
@@ -454,6 +473,15 @@ export const Navbar: React.FC<NavbarProps> = ({
         icon: Gamepad2,
         activeClass: 'bg-blue-600 text-white shadow-sm shadow-blue-600/20',
         iconBgClass: 'bg-amber-100 text-amber-600',
+      },
+      {
+        id: 'karaoke_room',
+        label: 'Phòng Hát 3D',
+        shortLabel: 'Karaoke 3D',
+        description: 'Sân khấu chung & nhân vật 3D',
+        icon: Mic2,
+        activeClass: 'bg-sky-600 text-white shadow-sm shadow-sky-600/20',
+        iconBgClass: 'bg-rose-100 text-rose-600',
       },
       {
         id: 'notes',

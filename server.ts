@@ -1,4 +1,6 @@
 import express from 'express';
+import http from 'http';
+import { WebSocketServer, WebSocket } from 'ws';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import dotenv from 'dotenv';
 import crypto from 'crypto';
@@ -8917,6 +8919,383 @@ app.get('/api/health', (_req, res) => {
   });
 });
 
+// ================= PHÒNG HÁT KARAOKE 3D TOÀN SERVER (REAL-TIME, 0 LƯỢT ĐỌC/GHI DB) =================
+interface ServerKaraokePlayer {
+  userId: string;
+  userName: string;
+  role: 'student' | 'teacher' | 'admin';
+  color: string;
+  hairStyle: number;
+  x: number;
+  y: number;
+  z: number;
+  rotY: number;
+  emote: 'idle' | 'walk' | 'dance' | 'clap' | 'cheer' | 'sing';
+  micOn: boolean;
+  micLevel: number;
+  onStage: boolean;
+  lastActiveAt: number;
+  chatText?: string;
+  chatAt?: number;
+}
+
+interface ServerKaraokeQueueItem {
+  id: string;
+  userId: string;
+  userName: string;
+  role: 'student' | 'teacher' | 'admin';
+  color: string;
+  songId: string;
+  songTitle: string;
+  customLyrics?: string[];
+  joinedAt: number;
+}
+
+interface ServerKaraokeStageSinger {
+  queueItemId: string;
+  userId: string;
+  userName: string;
+  role: 'student' | 'teacher' | 'admin';
+  color: string;
+  songId: string;
+  songTitle: string;
+  customLyrics?: string[];
+  startedAt: number;
+  durationSec: number;
+  likes: number;
+  isPlayingTrack: boolean;
+}
+
+interface ServerKaraokeChat {
+  id: string;
+  userId: string;
+  userName: string;
+  role: 'student' | 'teacher' | 'admin';
+  color: string;
+  text: string;
+  createdAt: number;
+}
+
+const karaokePlayers = new Map<string, ServerKaraokePlayer>();
+const karaokeSockets = new Map<string, WebSocket>();
+const karaokeQueue: ServerKaraokeQueueItem[] = [];
+const karaokeChat: ServerKaraokeChat[] = [];
+let karaokeCurrentSinger: ServerKaraokeStageSinger | null = null;
+let karaokeRoomVersion = 1;
+
+const KARAOKE_ALLOWED_EMOTES = new Set(['idle', 'walk', 'dance', 'clap', 'cheer', 'sing']);
+const KARAOKE_ALLOWED_REACTIONS = new Set(['heart', 'clap', 'star', 'note']);
+
+function karaokeGroundY(x: number, z: number): number {
+  if (x >= -5.4 && x <= 5.4 && z >= -9.1 && z <= -3.5) return 0.85;
+  if (x >= -1.75 && x <= 1.75 && z > -3.5 && z <= -1.85) {
+    const t = 1 - (z - -3.5) / (-1.85 - -3.5);
+    return Math.max(0, Math.min(0.85, t * 0.85));
+  }
+  return 0;
+}
+
+function clampNum(v: unknown, min: number, max: number, fallback: number): number {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, n));
+}
+
+function sanitizeKaraokeRole(r: unknown): 'student' | 'teacher' | 'admin' {
+  if (r === 'admin') return 'admin';
+  if (r === 'teacher') return 'teacher';
+  return 'student';
+}
+
+function sanitizeKaraokeColor(c: unknown): string {
+  const s = String(c || '').trim();
+  return /^#[0-9a-fA-F]{6}$/.test(s) ? s : '#38bdf8';
+}
+
+function buildKaraokeSnapshot() {
+  return {
+    roomVersion: karaokeRoomVersion,
+    players: Array.from(karaokePlayers.values()),
+    queue: karaokeQueue,
+    currentSinger: karaokeCurrentSinger,
+    chat: karaokeChat.slice(-40),
+    serverTime: Date.now(),
+  };
+}
+
+function broadcastKaraoke(payload: Record<string, unknown>) {
+  const raw = JSON.stringify(payload);
+  for (const ws of karaokeSockets.values()) {
+    if (ws.readyState === WebSocket.OPEN) {
+      try {
+        ws.send(raw);
+      } catch {
+        // ignore broken socket
+      }
+    }
+  }
+}
+
+function promoteNextKaraokeSinger() {
+  if (karaokeCurrentSinger) return;
+  const next = karaokeQueue.shift();
+  if (!next) return;
+  karaokeCurrentSinger = {
+    queueItemId: next.id,
+    userId: next.userId,
+    userName: next.userName,
+    role: next.role,
+    color: next.color,
+    songId: next.songId,
+    songTitle: next.songTitle,
+    customLyrics: next.customLyrics,
+    startedAt: Date.now(),
+    durationSec: next.songId === 'freestyle_tu_do' ? 120 : 80,
+    likes: 0,
+    isPlayingTrack: true,
+  };
+  const p = karaokePlayers.get(next.userId);
+  if (p) {
+    p.x = 0;
+    p.z = -5.1;
+    p.y = karaokeGroundY(p.x, p.z);
+    p.rotY = 0;
+    p.onStage = true;
+    p.emote = 'sing';
+  }
+  karaokeRoomVersion += 1;
+}
+
+function applyKaraokeAction(msg: any): { reaction?: any } {
+  const type = String(msg?.type || '');
+  const uid = String(msg?.userId || '').trim().slice(0, 128);
+  if (!uid) return {};
+  const now = Date.now();
+
+  if (type === 'join') {
+    const existing = karaokePlayers.get(uid);
+    const spawnIdx = karaokePlayers.size % 8;
+    const defaultX = existing ? existing.x : -4.2 + spawnIdx * 1.2;
+    const defaultZ = existing ? existing.z : 2.2 + (spawnIdx % 2) * 1.6;
+    const p: ServerKaraokePlayer = {
+      userId: uid,
+      userName: String(msg.userName || existing?.userName || 'Thành viên').trim().slice(0, 48),
+      role: sanitizeKaraokeRole(msg.role ?? existing?.role),
+      color: sanitizeKaraokeColor(msg.color ?? existing?.color),
+      hairStyle: Math.max(0, Math.min(2, Math.floor(Number(msg.hairStyle ?? existing?.hairStyle) || 0))),
+      x: defaultX,
+      y: karaokeGroundY(defaultX, defaultZ),
+      z: defaultZ,
+      rotY: existing?.rotY ?? Math.PI,
+      emote: existing?.emote ?? 'idle',
+      micOn: Boolean(existing?.micOn),
+      micLevel: existing?.micLevel ?? 0,
+      onStage: existing?.onStage ?? false,
+      lastActiveAt: now,
+      chatText: existing?.chatText,
+      chatAt: existing?.chatAt,
+    };
+    karaokePlayers.set(uid, p);
+    karaokeRoomVersion += 1;
+    return {};
+  }
+
+  const player = karaokePlayers.get(uid);
+  if (type === 'leave') {
+    karaokePlayers.delete(uid);
+    const qIdx = karaokeQueue.findIndex((q) => q.userId === uid);
+    if (qIdx >= 0) karaokeQueue.splice(qIdx, 1);
+    if (karaokeCurrentSinger?.userId === uid) {
+      karaokeCurrentSinger = null;
+      promoteNextKaraokeSinger();
+    }
+    karaokeRoomVersion += 1;
+    return {};
+  }
+
+  if (!player) return {};
+  player.lastActiveAt = now;
+
+  if (type === 'move') {
+    const nextX = clampNum(msg.x, -11.4, 11.4, player.x);
+    const nextZ = clampNum(msg.z, -9.8, 10.2, player.z);
+    player.x = nextX;
+    player.z = nextZ;
+    player.y = karaokeGroundY(nextX, nextZ);
+    player.rotY = clampNum(msg.rotY, -Math.PI * 2, Math.PI * 2, player.rotY);
+    player.onStage = player.y >= 0.8;
+    const em = String(msg.emote || 'idle');
+    player.emote = KARAOKE_ALLOWED_EMOTES.has(em) ? (em as ServerKaraokePlayer['emote']) : 'idle';
+    karaokeRoomVersion += 1;
+    return {};
+  }
+
+  if (type === 'color') {
+    player.color = sanitizeKaraokeColor(msg.color);
+    const qItem = karaokeQueue.find((q) => q.userId === uid);
+    if (qItem) qItem.color = player.color;
+    if (karaokeCurrentSinger?.userId === uid) karaokeCurrentSinger.color = player.color;
+    karaokeRoomVersion += 1;
+    return {};
+  }
+
+  if (type === 'mic') {
+    player.micOn = Boolean(msg.micOn);
+    player.micLevel = clampNum(msg.micLevel, 0, 1, 0);
+    return {};
+  }
+
+  if (type === 'queue_join') {
+    const alreadyQueued = karaokeQueue.some((q) => q.userId === uid);
+    const isSinging = karaokeCurrentSinger?.userId === uid;
+    if (!alreadyQueued && !isSinging && karaokeQueue.length < 30) {
+      const customLyrics = Array.isArray(msg.customLyrics)
+        ? msg.customLyrics
+            .map((line: unknown) => String(line || '').trim().slice(0, 120))
+            .filter(Boolean)
+            .slice(0, 24)
+        : undefined;
+      const item: ServerKaraokeQueueItem = {
+        id: `kq_${now}_${Math.random().toString(36).slice(2, 6)}`,
+        userId: uid,
+        userName: player.userName,
+        role: player.role,
+        color: player.color,
+        songId: String(msg.songId || 'dem_nhac_hoc_duong').slice(0, 64),
+        songTitle: String(msg.songTitle || 'Đêm Nhạc Học Đường').trim().slice(0, 80),
+        customLyrics: customLyrics && customLyrics.length > 0 ? customLyrics : undefined,
+        joinedAt: now,
+      };
+      karaokeQueue.push(item);
+      if (!karaokeCurrentSinger) {
+        promoteNextKaraokeSinger();
+      }
+      karaokeRoomVersion += 1;
+    }
+    return {};
+  }
+
+  if (type === 'queue_leave') {
+    const idx = karaokeQueue.findIndex((q) => q.userId === uid);
+    if (idx >= 0) {
+      karaokeQueue.splice(idx, 1);
+      karaokeRoomVersion += 1;
+    }
+    return {};
+  }
+
+  if (type === 'stage_finish') {
+    const isAdmin = player.role === 'admin';
+    if (karaokeCurrentSinger && (karaokeCurrentSinger.userId === uid || isAdmin)) {
+      const prevSingerId = karaokeCurrentSinger.userId;
+      karaokeCurrentSinger = null;
+      const prevP = karaokePlayers.get(prevSingerId);
+      if (prevP) {
+        prevP.x = 0;
+        prevP.z = -1.2;
+        prevP.y = karaokeGroundY(prevP.x, prevP.z);
+        prevP.onStage = false;
+        prevP.emote = 'idle';
+      }
+      promoteNextKaraokeSinger();
+      karaokeRoomVersion += 1;
+    }
+    return {};
+  }
+
+  if (type === 'reaction') {
+    const rType = String(msg.reactionType || 'heart');
+    if (!KARAOKE_ALLOWED_REACTIONS.has(rType)) return {};
+    if (rType === 'heart' && karaokeCurrentSinger) {
+      karaokeCurrentSinger.likes += 1;
+    }
+    karaokeRoomVersion += 1;
+    return {
+      reaction: {
+        id: `kr_${now}_${Math.random().toString(36).slice(2, 6)}`,
+        userId: uid,
+        type: rType,
+        x: player.x,
+        y: player.y,
+        z: player.z,
+        createdAt: now,
+      },
+    };
+  }
+
+  if (type === 'chat') {
+    const text = String(msg.text || '').trim().slice(0, 180);
+    if (!text) return {};
+    player.chatText = text;
+    player.chatAt = now;
+    karaokeChat.push({
+      id: `kc_${now}_${Math.random().toString(36).slice(2, 6)}`,
+      userId: uid,
+      userName: player.userName,
+      role: player.role,
+      color: player.color,
+      text,
+      createdAt: now,
+    });
+    if (karaokeChat.length > 50) karaokeChat.splice(0, karaokeChat.length - 50);
+    karaokeRoomVersion += 1;
+    return {};
+  }
+
+  return {};
+}
+
+// Dọn người chơi mất kết nối HTTP fallback & tự chuyển lượt hát khi hết giờ bài
+setInterval(() => {
+  const now = Date.now();
+  let changed = false;
+  for (const [uid, p] of karaokePlayers.entries()) {
+    const hasLiveWs = karaokeSockets.has(uid);
+    if (!hasLiveWs && now - p.lastActiveAt > 20_000) {
+      karaokePlayers.delete(uid);
+      const qIdx = karaokeQueue.findIndex((q) => q.userId === uid);
+      if (qIdx >= 0) karaokeQueue.splice(qIdx, 1);
+      if (karaokeCurrentSinger?.userId === uid) {
+        karaokeCurrentSinger = null;
+        promoteNextKaraokeSinger();
+      }
+      changed = true;
+    }
+  }
+  if (
+    karaokeCurrentSinger &&
+    now - karaokeCurrentSinger.startedAt > (karaokeCurrentSinger.durationSec + 8) * 1000
+  ) {
+    const prevId = karaokeCurrentSinger.userId;
+    karaokeCurrentSinger = null;
+    const prevP = karaokePlayers.get(prevId);
+    if (prevP) {
+      prevP.x = 0;
+      prevP.z = -1.2;
+      prevP.y = karaokeGroundY(prevP.x, prevP.z);
+      prevP.onStage = false;
+      prevP.emote = 'idle';
+    }
+    promoteNextKaraokeSinger();
+    changed = true;
+  }
+  if (changed) {
+    karaokeRoomVersion += 1;
+    broadcastKaraoke({ type: 'state', snapshot: buildKaraokeSnapshot() });
+  }
+}, 4000);
+
+app.get('/api/karaoke/state', (_req, res) => {
+  res.json({ success: true, snapshot: buildKaraokeSnapshot() });
+});
+
+app.post('/api/karaoke/action', (req, res) => {
+  const { reaction } = applyKaraokeAction(req.body || {});
+  const snapshot = buildKaraokeSnapshot();
+  broadcastKaraoke({ type: 'state', snapshot, ...(reaction ? { reaction } : {}) });
+  res.json({ success: true, snapshot, reaction });
+});
+
 // Đảm bảo mọi đường dẫn /api/* không khớp hoặc lỗi JSON middleware luôn trả về JSON chuẩn (không rơi vào SPA HTML)
 app.all('/api/*', (_req, res) => {
   res.status(404).json({ success: false, error: 'Đường dẫn API không tồn tại.' });
@@ -8936,6 +9315,44 @@ app.use((err: any, req: express.Request, res: express.Response, next: express.Ne
   return next(err);
 });
 
+function attachKaraokeWebSocket(httpServer: http.Server) {
+  const wss = new WebSocketServer({ server: httpServer, path: '/ws/karaoke' });
+  wss.on('connection', (ws) => {
+    let boundUserId = '';
+    ws.send(JSON.stringify({ type: 'state', snapshot: buildKaraokeSnapshot() }));
+
+    ws.on('message', (raw) => {
+      let msg: any = null;
+      try {
+        msg = JSON.parse(String(raw));
+      } catch {
+        return;
+      }
+      if (!msg || typeof msg !== 'object') return;
+      const uid = String(msg.userId || boundUserId || '').trim().slice(0, 128);
+      if (!uid) return;
+      if (msg.type === 'join') {
+        boundUserId = uid;
+        karaokeSockets.set(uid, ws);
+      }
+      const { reaction } = applyKaraokeAction({ ...msg, userId: uid });
+      broadcastKaraoke({
+        type: 'state',
+        snapshot: buildKaraokeSnapshot(),
+        ...(reaction ? { reaction } : {}),
+      });
+    });
+
+    ws.on('close', () => {
+      if (boundUserId && karaokeSockets.get(boundUserId) === ws) {
+        karaokeSockets.delete(boundUserId);
+        applyKaraokeAction({ type: 'leave', userId: boundUserId });
+        broadcastKaraoke({ type: 'state', snapshot: buildKaraokeSnapshot() });
+      }
+    });
+  });
+}
+
 // Khởi chạy Vite Server Middleware
 async function startServer() {
   if (process.env.NODE_ENV !== 'production' && !IS_VERCEL) {
@@ -8954,8 +9371,10 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Math&NBK server đang chạy tại http://localhost:${PORT}`);
+  const httpServer = http.createServer(app);
+  attachKaraokeWebSocket(httpServer);
+  httpServer.listen(PORT, '0.0.0.0', () => {
+    console.log(`Math&NBK server đang chạy tại http://localhost:${PORT} (WebSocket /ws/karaoke sẵn sàng)`);
   });
 }
 

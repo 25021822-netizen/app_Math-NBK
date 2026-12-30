@@ -149,6 +149,9 @@ const AuthLoginView = lazy(() =>
 const GameArenaView = lazy(() =>
   import('./components/game/GameArenaView').then((m) => ({ default: m.GameArenaView }))
 );
+const KaraokeRoomView = lazy(() =>
+  import('./components/karaoke/KaraokeRoomView').then((m) => ({ default: m.KaraokeRoomView }))
+);
 import {
   triggerPushNotification,
   requestNotificationPermission,
@@ -1526,13 +1529,14 @@ export default function App() {
         currentTab !== 'admin_dashboard' &&
         currentTab !== 'admin_broadcasts' &&
         currentTab !== 'game_arena' &&
+        currentTab !== 'karaoke_room' &&
         currentTab !== 'notes' &&
         currentTab !== 'profile'
       ) {
         setCurrentTab('admin_dashboard');
       }
     } else if (userRole === 'teacher') {
-      const baseTeacherTabs = ['classroom', 'teacher_gradebook', 'ranking', 'game_arena', 'teacher_portal', 'exam_repository', 'notes', 'profile', 'exam'];
+      const baseTeacherTabs = ['classroom', 'teacher_gradebook', 'ranking', 'game_arena', 'karaoke_room', 'teacher_portal', 'exam_repository', 'notes', 'profile', 'exam'];
       const isAllowedBase = baseTeacherTabs.includes(currentTab);
       const isAllowedSubject =
         ['geometry', 'physics_sim', 'chemistry_lab'].includes(currentTab) &&
@@ -1541,7 +1545,7 @@ export default function App() {
         setCurrentTab('classroom');
       }
     } else if (userRole === 'student') {
-      const allowedStudentTabs = ['classroom', 'game_arena', 'student_history', 'geometry', 'physics_sim', 'chemistry_lab', 'notes', 'profile', 'exam'];
+      const allowedStudentTabs = ['classroom', 'game_arena', 'karaoke_room', 'student_history', 'geometry', 'physics_sim', 'chemistry_lab', 'notes', 'profile', 'exam'];
       if (!allowedStudentTabs.includes(currentTab)) {
         setCurrentTab('classroom');
       }
@@ -2726,6 +2730,11 @@ export default function App() {
           gameLeaderboard={gameLeaderboard}
         />
       );
+    }
+
+    // 1c. Phòng Hát Karaoke 3D Toàn Server (Tất cả vai trò)
+    if (currentTab === 'karaoke_room') {
+      return <KaraokeRoomView currentUser={userProfile} />;
     }
 
     // 2. Vẽ Hình 2D & 3D (Học sinh hoặc Giáo viên Toán)
