@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { CSS3DObject, CSS3DRenderer } from 'three/addons/renderers/CSS3DRenderer.js';
 import {
   KARAOKE_ROOM_BOUNDS,
   KARAOKE_SONGS,
@@ -62,6 +63,7 @@ export interface KaraokeWorldCallbacks {
     onStage: boolean;
   }) => void;
   onNearMicChange?: (nearMic: boolean) => void;
+  onScreenVideoEnded?: (videoId: string) => void;
 }
 
 function detectSoftwareGl(): boolean {
@@ -195,6 +197,15 @@ export class KaraokeWorld3D {
   private localUserId: string;
   private isSoftwareGl: boolean;
   private renderer: THREE.WebGLRenderer;
+  private cssRenderer: CSS3DRenderer;
+  private cssScene: THREE.Scene;
+  private screenCssObject: CSS3DObject;
+  private screenIframeWrap: HTMLDivElement;
+  private screenIframe: HTMLIFrameElement | null = null;
+  private currentYoutubeVideoId: string | null = null;
+  private currentYoutubeStartSec = 0;
+  private youtubeMuted = true;
+  private youtubeInteractive = false;
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
   private pmremGenerator: THREE.PMREMGenerator;
@@ -211,6 +222,9 @@ export class KaraokeWorld3D {
   private stageScreenCanvas: HTMLCanvasElement;
   private stageScreenCtx: CanvasRenderingContext2D;
   private stageScreenTex: THREE.CanvasTexture;
+  private screenMesh!: THREE.Mesh;
+  private screenCanvasMat!: THREE.MeshBasicMaterial;
+  private screenPunchMat!: THREE.MeshBasicMaterial;
   private lastScreenDrawMs = 0;
   private spotlightGroups: Array<{ group: THREE.Group; light: THREE.SpotLight; beamMat: THREE.MeshBasicMaterial; phase: number }> = [];
   private discoBall!: THREE.Group;
@@ -250,16 +264,43 @@ export class KaraokeWorld3D {
     const height = Math.max(240, container.clientHeight || 540);
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color('#090d16');
+    this.scene.background = null;
     this.scene.fog = new THREE.FogExp2('#090d16', 0.022);
+
+    this.cssScene = new THREE.Scene();
 
     this.camera = new THREE.PerspectiveCamera(56, width / height, 0.1, 80);
     this.camera.position.set(0, 4.2, 10.5);
 
+    this.cssRenderer = new CSS3DRenderer();
+    this.cssRenderer.setSize(width, height);
+    this.cssRenderer.domElement.style.position = 'absolute';
+    this.cssRenderer.domElement.style.inset = '0';
+    this.cssRenderer.domElement.style.width = '100%';
+    this.cssRenderer.domElement.style.height = '100%';
+    this.cssRenderer.domElement.style.zIndex = '0';
+    this.cssRenderer.domElement.style.pointerEvents = 'none';
+    this.cssRenderer.domElement.style.overflow = 'hidden';
+
+    // Phần tử video YouTube khớp chính xác khung màn hình LED 8.35m × 3.95m (scale 0.01)
+    this.screenIframeWrap = document.createElement('div');
+    this.screenIframeWrap.style.width = '835px';
+    this.screenIframeWrap.style.height = '395px';
+    this.screenIframeWrap.style.backgroundColor = '#000000';
+    this.screenIframeWrap.style.overflow = 'hidden';
+    this.screenIframeWrap.style.backfaceVisibility = 'hidden';
+    this.screenCssObject = new CSS3DObject(this.screenIframeWrap);
+    this.screenCssObject.position.set(0, 3.65, -9.69);
+    this.screenCssObject.scale.set(0.01, 0.01, 0.01);
+    this.screenCssObject.visible = false;
+    this.cssScene.add(this.screenCssObject);
+
     this.renderer = new THREE.WebGLRenderer({
+      alpha: true,
       antialias: !this.isSoftwareGl,
       powerPreference: 'high-performance',
     });
+    this.renderer.setClearColor(0x090d16, 0);
     this.renderer.setSize(width, height);
     this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -267,7 +308,14 @@ export class KaraokeWorld3D {
     this.renderer.toneMappingExposure = 1.15;
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.domElement.style.position = 'relative';
+    this.renderer.domElement.style.zIndex = '1';
+    this.renderer.domElement.style.display = 'block';
+
     container.innerHTML = '';
+    container.style.position = 'relative';
+    container.style.backgroundColor = '#090d16';
+    container.appendChild(this.cssRenderer.domElement);
     container.appendChild(this.renderer.domElement);
 
     this.pmremGenerator = new THREE.PMREMGenerator(this.renderer);
@@ -509,12 +557,21 @@ export class KaraokeWorld3D {
     screenFrame.position.set(0, 3.65, -9.85);
     this.scene.add(screenFrame);
 
-    const screenMesh = new THREE.Mesh(
+    this.screenCanvasMat = new THREE.MeshBasicMaterial({ map: this.stageScreenTex });
+    this.screenPunchMat = new THREE.MeshBasicMaterial({
+      color: 0x000000,
+      opacity: 0,
+      transparent: false,
+      blending: THREE.NoBlending,
+      depthWrite: true,
+      fog: false,
+    });
+    this.screenMesh = new THREE.Mesh(
       new THREE.PlaneGeometry(8.35, 3.95),
-      new THREE.MeshBasicMaterial({ map: this.stageScreenTex })
+      this.screenCanvasMat
     );
-    screenMesh.position.set(0, 3.65, -9.69);
-    this.scene.add(screenMesh);
+    this.screenMesh.position.set(0, 3.65, -9.69);
+    this.scene.add(this.screenMesh);
 
     // Overhead Lighting Truss
     const trussMat = new THREE.MeshStandardMaterial({ color: '#334155', metalness: 0.85, roughness: 0.3 });
@@ -1287,12 +1344,36 @@ export class KaraokeWorld3D {
   private bindEvents() {
     window.addEventListener('keydown', this.handleKeyDown);
     window.addEventListener('keyup', this.handleKeyUp);
+    window.addEventListener('message', this.handleWindowMessage);
     const el = this.renderer.domElement;
     el.addEventListener('pointerdown', this.handlePointerDown);
     window.addEventListener('pointermove', this.handlePointerMove);
     window.addEventListener('pointerup', this.handlePointerUp);
     el.addEventListener('wheel', this.handleWheel, { passive: true });
   }
+
+  private handleWindowMessage = (e: MessageEvent) => {
+    if (!this.currentYoutubeVideoId) return;
+    if (typeof e.origin === 'string' && !/youtube(-nocookie)?\.com$/i.test(new URL(e.origin || 'https://invalid').hostname)) {
+      return;
+    }
+    try {
+      const data = typeof e.data === 'string' ? JSON.parse(e.data) : e.data;
+      if (!data || typeof data !== 'object') return;
+      // YouTube IFrame API: info === 0 hoặc info.playerState === 0 nghĩa là video đã chạy hết
+      const state =
+        data.event === 'onStateChange'
+          ? Number(data.info)
+          : data.event === 'infoDelivery' && data.info && typeof data.info.playerState === 'number'
+            ? Number(data.info.playerState)
+            : NaN;
+      if (state === 0) {
+        this.callbacks.onScreenVideoEnded?.(this.currentYoutubeVideoId);
+      }
+    } catch {
+      // ignore non-JSON messages
+    }
+  };
 
   private handleKeyDown = (e: KeyboardEvent) => {
     const tag = (e.target as HTMLElement | null)?.tagName;
@@ -1333,6 +1414,87 @@ export class KaraokeWorld3D {
     this.cameraDist = Math.max(4.0, Math.min(14.5, this.cameraDist + e.deltaY * 0.005));
   };
 
+  public setScreenVideo(videoId: string | null, startSec = 0) {
+    const cleanId = videoId && /^[a-zA-Z0-9_-]{11}$/.test(videoId) ? videoId : null;
+    if (cleanId === this.currentYoutubeVideoId) return;
+    this.currentYoutubeVideoId = cleanId;
+    this.currentYoutubeStartSec = Math.max(0, Math.floor(startSec));
+
+    if (!cleanId) {
+      if (this.screenIframe) {
+        this.screenIframe.src = 'about:blank';
+        this.screenIframe.remove();
+        this.screenIframe = null;
+      }
+      this.screenCssObject.visible = false;
+      this.screenMesh.material = this.screenCanvasMat;
+      this.screenMesh.renderOrder = 0;
+      this.setScreenVideoInteractive(false);
+      return;
+    }
+
+    const params = new URLSearchParams({
+      autoplay: '1',
+      mute: this.youtubeMuted ? '1' : '0',
+      rel: '0',
+      modestbranding: '1',
+      playsinline: '1',
+      enablejsapi: '1',
+      controls: '1',
+      start: String(this.currentYoutubeStartSec),
+    });
+    const iframe = document.createElement('iframe');
+    iframe.src = `https://www.youtube-nocookie.com/embed/${cleanId}?${params.toString()}`;
+    iframe.style.width = '100%';
+    iframe.style.height = '100%';
+    iframe.style.border = '0';
+    iframe.style.display = 'block';
+    iframe.allow = 'autoplay; encrypted-media; picture-in-picture; fullscreen';
+    iframe.allowFullscreen = true;
+    iframe.title = 'Video YouTube trên sân khấu 3D';
+    iframe.addEventListener('load', () => {
+      try {
+        iframe.contentWindow?.postMessage(JSON.stringify({ event: 'listening' }), '*');
+      } catch {
+        // ignore cross-origin postMessage error
+      }
+    });
+
+    this.screenIframeWrap.innerHTML = '';
+    this.screenIframeWrap.appendChild(iframe);
+    this.screenIframe = iframe;
+    this.screenCssObject.visible = true;
+    this.screenMesh.material = this.screenPunchMat;
+    this.screenMesh.renderOrder = -10;
+  }
+
+  public setScreenVideoMuted(muted: boolean) {
+    this.youtubeMuted = muted;
+    if (this.screenIframe?.contentWindow) {
+      try {
+        this.screenIframe.contentWindow.postMessage(
+          JSON.stringify({ event: 'command', func: muted ? 'mute' : 'unMute', args: [] }),
+          '*'
+        );
+      } catch {
+        // ignore cross-origin postMessage failure
+      }
+    }
+  }
+
+  public setScreenVideoInteractive(interactive: boolean) {
+    this.youtubeInteractive = interactive;
+    if (interactive && this.currentYoutubeVideoId) {
+      this.cssRenderer.domElement.style.zIndex = '5';
+      this.cssRenderer.domElement.style.pointerEvents = 'auto';
+      this.renderer.domElement.style.pointerEvents = 'none';
+    } else {
+      this.cssRenderer.domElement.style.zIndex = '0';
+      this.cssRenderer.domElement.style.pointerEvents = 'none';
+      this.renderer.domElement.style.pointerEvents = 'auto';
+    }
+  }
+
   private handleResize() {
     if (this.disposed) return;
     const w = Math.max(320, this.container.clientWidth || 960);
@@ -1340,6 +1502,7 @@ export class KaraokeWorld3D {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
+    this.cssRenderer.setSize(w, h);
   }
 
   private animateAvatarRig(rig: AvatarRig, dt: number, isMoving: boolean) {
@@ -1460,8 +1623,8 @@ export class KaraokeWorld3D {
       this.stageLedMat.emissiveIntensity = 1.2;
     }
 
-    // Update stage LED canvas ~6fps to keep CPU low
-    if (nowMs - this.lastScreenDrawMs > 160) {
+    // Update stage LED canvas ~6fps when no YouTube video is playing
+    if (!this.currentYoutubeVideoId && nowMs - this.lastScreenDrawMs > 160) {
       this.lastScreenDrawMs = nowMs;
       this.updateStageScreen(this.elapsedTotal);
     }
@@ -1616,6 +1779,13 @@ export class KaraokeWorld3D {
       }
     }
 
+    if (this.currentYoutubeVideoId) {
+      this.screenCssObject.visible = this.camera.position.z > -9.5 || this.youtubeInteractive;
+      this.cssRenderer.render(this.cssScene, this.camera);
+    } else if (this.screenCssObject.visible) {
+      this.screenCssObject.visible = false;
+    }
+
     this.renderer.render(this.scene, this.camera);
     if (this.isSoftwareGl) {
       this.afterDraw(this.tick);
@@ -1631,12 +1801,18 @@ export class KaraokeWorld3D {
     this.resizeObserver.disconnect();
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
+    window.removeEventListener('message', this.handleWindowMessage);
     window.removeEventListener('pointermove', this.handlePointerMove);
     window.removeEventListener('pointerup', this.handlePointerUp);
     const el = this.renderer.domElement;
     el.removeEventListener('pointerdown', this.handlePointerDown);
     el.removeEventListener('wheel', this.handleWheel);
 
+    if (this.screenIframe) {
+      this.screenIframe.src = 'about:blank';
+      this.screenIframe.remove();
+      this.screenIframe = null;
+    }
     this.avatars.forEach((rig) => {
       rig.nameTex.dispose();
       rig.chatTex.dispose();
@@ -1647,6 +1823,8 @@ export class KaraokeWorld3D {
     this.particles = [];
     Object.values(this.reactionTextures).forEach((t) => t.dispose());
     this.stageScreenTex.dispose();
+    this.screenPunchMat.dispose();
+    this.screenCanvasMat.dispose();
     this.pmremGenerator.dispose();
     this.scene.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh) {

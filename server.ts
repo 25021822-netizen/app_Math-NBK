@@ -8939,6 +8939,14 @@ interface ServerKaraokePlayer {
   chatAt?: number;
 }
 
+interface ServerKaraokeBackdropVideo {
+  videoId: string;
+  title: string;
+  startedAt: number;
+  setByUserId: string;
+  setByName: string;
+}
+
 interface ServerKaraokeQueueItem {
   id: string;
   userId: string;
@@ -8948,6 +8956,7 @@ interface ServerKaraokeQueueItem {
   songId: string;
   songTitle: string;
   customLyrics?: string[];
+  youtubeVideoId?: string;
   joinedAt: number;
 }
 
@@ -8960,6 +8969,7 @@ interface ServerKaraokeStageSinger {
   songId: string;
   songTitle: string;
   customLyrics?: string[];
+  youtubeVideoId?: string;
   startedAt: number;
   durationSec: number;
   likes: number;
@@ -8982,7 +8992,13 @@ const karaokeDisconnectTimers = new Map<string, NodeJS.Timeout>();
 const karaokeQueue: ServerKaraokeQueueItem[] = [];
 const karaokeChat: ServerKaraokeChat[] = [];
 let karaokeCurrentSinger: ServerKaraokeStageSinger | null = null;
+let karaokeBackdropVideo: ServerKaraokeBackdropVideo | null = null;
 let karaokeRoomVersion = 1;
+
+function sanitizeYouTubeVideoId(v: unknown): string | undefined {
+  const s = String(v || '').trim();
+  return /^[a-zA-Z0-9_-]{11}$/.test(s) ? s : undefined;
+}
 
 function cancelKaraokeDisconnect(uid: string) {
   const timer = karaokeDisconnectTimers.get(uid);
@@ -9027,6 +9043,7 @@ function buildKaraokeSnapshot() {
     players: Array.from(karaokePlayers.values()),
     queue: karaokeQueue,
     currentSinger: karaokeCurrentSinger,
+    backdropVideo: karaokeBackdropVideo,
     chat: karaokeChat.slice(-40),
     serverTime: Date.now(),
   };
@@ -9058,8 +9075,17 @@ function promoteNextKaraokeSinger() {
     songId: next.songId,
     songTitle: next.songTitle,
     customLyrics: next.customLyrics,
+    youtubeVideoId: next.youtubeVideoId,
     startedAt: Date.now(),
-    durationSec: next.songId === 'freestyle_tu_do' ? 120 : 80,
+    durationSec: next.youtubeVideoId
+      ? 0
+      : next.songId === 'dem_nhac_hoc_duong'
+        ? 72
+        : next.songId === 'gio_chieu_ben_cua_so'
+          ? 76
+          : next.songId === 'neon_thanh_pho_khuya'
+            ? 70
+            : 0,
     likes: 0,
     isPlayingTrack: true,
   };
@@ -9216,6 +9242,7 @@ function applyKaraokeAction(msg: any): { reaction?: any } {
             .filter(Boolean)
             .slice(0, 24)
         : undefined;
+      const ytId = sanitizeYouTubeVideoId(msg.youtubeVideoId);
       const item: ServerKaraokeQueueItem = {
         id: `kq_${now}_${Math.random().toString(36).slice(2, 6)}`,
         userId: uid,
@@ -9225,6 +9252,7 @@ function applyKaraokeAction(msg: any): { reaction?: any } {
         songId: String(msg.songId || 'dem_nhac_hoc_duong').slice(0, 64),
         songTitle: String(msg.songTitle || 'Đêm Nhạc Học Đường').trim().slice(0, 80),
         customLyrics: customLyrics && customLyrics.length > 0 ? customLyrics : undefined,
+        youtubeVideoId: ytId,
         joinedAt: now,
       };
       karaokeQueue.push(item);
@@ -9233,6 +9261,26 @@ function applyKaraokeAction(msg: any): { reaction?: any } {
       }
       karaokeRoomVersion += 1;
     }
+    return {};
+  }
+
+  if (type === 'set_backdrop_video') {
+    const rawId = msg.videoId;
+    if (!rawId) {
+      karaokeBackdropVideo = null;
+      karaokeRoomVersion += 1;
+      return {};
+    }
+    const ytId = sanitizeYouTubeVideoId(rawId);
+    if (!ytId) return {};
+    karaokeBackdropVideo = {
+      videoId: ytId,
+      title: String(msg.title || 'Video YouTube trên sân khấu').trim().slice(0, 80),
+      startedAt: now,
+      setByUserId: uid,
+      setByName: player.userName,
+    };
+    karaokeRoomVersion += 1;
     return {};
   }
 
@@ -9246,8 +9294,10 @@ function applyKaraokeAction(msg: any): { reaction?: any } {
   }
 
   if (type === 'stage_finish') {
-    const isAdmin = player.role === 'admin';
-    if (karaokeCurrentSinger && (karaokeCurrentSinger.userId === uid || isAdmin)) {
+    const reqQueueId = msg.queueItemId ? String(msg.queueItemId) : '';
+    const queueMatches = !reqQueueId || karaokeCurrentSinger?.queueItemId === reqQueueId;
+    // Chỉ chính người đang hát (khi ấn Dừng hoặc khi hết bài) mới được dừng lượt hát hiện tại
+    if (karaokeCurrentSinger && karaokeCurrentSinger.userId === uid && queueMatches) {
       const prevSingerId = karaokeCurrentSinger.userId;
       karaokeCurrentSinger = null;
       const prevP = karaokePlayers.get(prevSingerId);
@@ -9313,20 +9363,24 @@ setInterval(() => {
   for (const [uid, p] of karaokePlayers.entries()) {
     const hasLiveWs = karaokeSockets.has(uid);
     const hasGraceTimer = karaokeDisconnectTimers.has(uid);
-    if (!hasLiveWs && !hasGraceTimer && now - p.lastActiveAt > 45_000) {
+    const isActiveSinger = karaokeCurrentSinger?.userId === uid;
+    // Bảo vệ người đang hát lâu hơn (120s) để mất mạng thoáng qua không làm dừng bài đột ngột
+    const idleLimitMs = isActiveSinger ? 120_000 : 45_000;
+    if (!hasLiveWs && !hasGraceTimer && now - p.lastActiveAt > idleLimitMs) {
       karaokePlayers.delete(uid);
       const qIdx = karaokeQueue.findIndex((q) => q.userId === uid);
       if (qIdx >= 0) karaokeQueue.splice(qIdx, 1);
-      if (karaokeCurrentSinger?.userId === uid) {
+      if (isActiveSinger) {
         karaokeCurrentSinger = null;
         promoteNextKaraokeSinger();
       }
       changed = true;
     }
   }
+  // Không tự động cắt ngang bài hát khi đang hát (chỉ giữ giới hạn an toàn 30 phút phòng trường hợp trình duyệt treo hoàn toàn)
   if (
     karaokeCurrentSinger &&
-    now - karaokeCurrentSinger.startedAt > (karaokeCurrentSinger.durationSec + 8) * 1000
+    now - karaokeCurrentSinger.startedAt > 30 * 60 * 1000
   ) {
     const prevId = karaokeCurrentSinger.userId;
     karaokeCurrentSinger = null;
@@ -9427,16 +9481,17 @@ function attachKaraokeWebSocket(httpServer: http.Server) {
       if (boundUserId && karaokeSockets.get(boundUserId) === ws) {
         const uid = boundUserId;
         karaokeSockets.delete(uid);
-        // Chờ 12 giây trước khi xóa nhân vật để không bị mất người khi mạng chập chờn hoặc chuyển kết nối dự phòng
+        // Giữ lượt lâu hơn nếu đang hát (60s) để rớt mạng ngắn không bị dừng đột ngột
+        const graceMs = karaokeCurrentSinger?.userId === uid ? 60_000 : 12_000;
         cancelKaraokeDisconnect(uid);
         const timer = setTimeout(() => {
           karaokeDisconnectTimers.delete(uid);
           if (karaokeSockets.has(uid)) return;
           const p = karaokePlayers.get(uid);
-          if (p && Date.now() - p.lastActiveAt < 10_000) return;
+          if (p && Date.now() - p.lastActiveAt < Math.max(10_000, graceMs - 2_000)) return;
           applyKaraokeAction({ type: 'leave', userId: uid });
           broadcastKaraoke({ type: 'state', snapshot: buildKaraokeSnapshot() });
-        }, 12_000);
+        }, graceMs);
         karaokeDisconnectTimers.set(uid, timer);
       }
     });

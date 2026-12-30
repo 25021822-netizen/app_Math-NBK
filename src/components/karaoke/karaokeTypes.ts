@@ -21,6 +21,14 @@ export interface KaraokePlayer {
   chatAt?: number;
 }
 
+export interface KaraokeBackdropVideo {
+  videoId: string;
+  title: string;
+  startedAt: number;
+  setByUserId: string;
+  setByName: string;
+}
+
 export interface KaraokeQueueItem {
   id: string;
   userId: string;
@@ -30,6 +38,7 @@ export interface KaraokeQueueItem {
   songId: string;
   songTitle: string;
   customLyrics?: string[];
+  youtubeVideoId?: string;
   joinedAt: number;
 }
 
@@ -42,6 +51,7 @@ export interface KaraokeStageSinger {
   songId: string;
   songTitle: string;
   customLyrics?: string[];
+  youtubeVideoId?: string;
   startedAt: number;
   durationSec: number;
   likes: number;
@@ -73,8 +83,39 @@ export interface KaraokeRoomSnapshot {
   players: KaraokePlayer[];
   queue: KaraokeQueueItem[];
   currentSinger: KaraokeStageSinger | null;
+  backdropVideo?: KaraokeBackdropVideo | null;
   chat: KaraokeChatMessage[];
   serverTime: number;
+}
+
+/**
+ * Tách và kiểm tra hợp lệ mã video YouTube (11 ký tự) từ link watch/youtu.be/shorts/embed/live hoặc mã ID trực tiếp.
+ */
+export function extractYouTubeVideoId(input: string): string | null {
+  const raw = String(input || '').trim();
+  if (!raw) return null;
+  if (/^[a-zA-Z0-9_-]{11}$/.test(raw)) return raw;
+  try {
+    const withProto = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
+    const u = new URL(withProto);
+    const host = u.hostname.replace(/^www\./i, '').toLowerCase();
+    if (host === 'youtu.be') {
+      const seg = u.pathname.split('/').filter(Boolean)[0] || '';
+      return /^[a-zA-Z0-9_-]{11}$/.test(seg) ? seg : null;
+    }
+    if (host === 'youtube.com' || host === 'm.youtube.com' || host === 'music.youtube.com' || host === 'youtube-nocookie.com') {
+      const v = u.searchParams.get('v');
+      if (v && /^[a-zA-Z0-9_-]{11}$/.test(v)) return v;
+      const parts = u.pathname.split('/').filter(Boolean);
+      const markerIdx = parts.findIndex((p) => p === 'embed' || p === 'shorts' || p === 'live' || p === 'v');
+      if (markerIdx >= 0 && parts[markerIdx + 1] && /^[a-zA-Z0-9_-]{11}$/.test(parts[markerIdx + 1])) {
+        return parts[markerIdx + 1];
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
 }
 
 export interface KaraokeSongLyricLine {

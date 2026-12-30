@@ -8,15 +8,18 @@ import {
   ChevronUp,
   Hand,
   Heart,
+  Link2,
   ListMusic,
   MessageSquare,
   Mic,
   MicOff,
+  MousePointerClick,
   Music,
   Palette,
   Send,
   SkipForward,
   Sparkles,
+  Tv,
   Upload,
   Users,
   Volume2,
@@ -31,6 +34,7 @@ import {
   KaraokeReactionEvent,
   KaraokeReactionType,
   KaraokeRoomSnapshot,
+  extractYouTubeVideoId,
   getActiveLyricIndex,
   hashStringToColor,
   hashStringToHairStyle,
@@ -72,6 +76,8 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
   const lastRoomVersionRef = useRef<number>(0);
   const lastServerTimeRef = useRef<number>(0);
   const lastAutoRejoinMsRef = useRef<number>(0);
+  const currentSingerRef = useRef<KaraokeRoomSnapshot['currentSinger']>(null);
+  const finishedQueueIdsRef = useRef<Set<string>>(new Set());
   const mountedRef = useRef<boolean>(true);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const userNameRef = useRef<string>(currentUser.name);
@@ -124,6 +130,16 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
   const [selectedSongId, setSelectedSongId] = useState<string>(KARAOKE_SONGS[0].id);
   const [customSongTitle, setCustomSongTitle] = useState<string>('');
   const [customLyricsText, setCustomLyricsText] = useState<string>('');
+  const [queueYoutubeInput, setQueueYoutubeInput] = useState<string>('');
+  const [queueYoutubeError, setQueueYoutubeError] = useState<string | null>(null);
+
+  // Stage backdrop YouTube video state
+  const [showYoutubeModal, setShowYoutubeModal] = useState<boolean>(false);
+  const [youtubeUrlInput, setYoutubeUrlInput] = useState<string>('');
+  const [youtubeTitleInput, setYoutubeTitleInput] = useState<string>('');
+  const [youtubeError, setYoutubeError] = useState<string | null>(null);
+  const [youtubeMuted, setYoutubeMuted] = useState<boolean>(true);
+  const [youtubeInteractive, setYoutubeInteractive] = useState<boolean>(false);
 
   // Chat form
   const [chatInput, setChatInput] = useState<string>('');
@@ -274,6 +290,18 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
       },
       onNearMicChange: (near) => {
         if (mountedRef.current) setNearMic(near);
+      },
+      onScreenVideoEnded: (endedVideoId) => {
+        const singer = currentSingerRef.current;
+        if (
+          singer &&
+          singer.userId === currentUser.id &&
+          singer.youtubeVideoId === endedVideoId &&
+          !finishedQueueIdsRef.current.has(singer.queueItemId)
+        ) {
+          finishedQueueIdsRef.current.add(singer.queueItemId);
+          void sendAction({ type: 'stage_finish', queueItemId: singer.queueItemId });
+        }
       },
     });
     // Hiển thị nhân vật của mình ngay lập tức trong khi chờ server đồng bộ
@@ -449,35 +477,92 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
     };
   }, [applySnapshot, currentUser.id, hairStyle, sendAction]);
 
-  // Auto-promote local singer onto stage & drive backing track playback
+  // Luôn giữ ref ca sĩ hiện tại mới nhất cho các callback sự kiện video/audio
+  currentSingerRef.current = snapshot.currentSinger;
+
+  // Khóa phụ thuộc bằng chuỗi nguyên thủy để không bị giật/khởi động lại nhạc khi có người thả tim, chat hoặc di chuyển
+  const activeVideoId =
+    snapshot.currentSinger?.youtubeVideoId || snapshot.backdropVideo?.videoId || '';
+  const activeVideoTitle = snapshot.currentSinger?.youtubeVideoId
+    ? snapshot.currentSinger.songTitle
+    : snapshot.backdropVideo?.title || '';
+  const activeVideoStartedAt = snapshot.currentSinger?.youtubeVideoId
+    ? snapshot.currentSinger.startedAt
+    : snapshot.backdropVideo?.startedAt || 0;
+  const activeVideoSource: 'singer' | 'backdrop' | null = snapshot.currentSinger?.youtubeVideoId
+    ? 'singer'
+    : snapshot.backdropVideo?.videoId
+      ? 'backdrop'
+      : null;
+
+  const activeScreenVideo = activeVideoId
+    ? {
+        videoId: activeVideoId,
+        title: activeVideoTitle,
+        startedAt: activeVideoStartedAt,
+        source: activeVideoSource as 'singer' | 'backdrop',
+      }
+    : null;
+
+  const currentSingerQueueId = snapshot.currentSinger?.queueItemId || '';
+  const currentSingerUserId = snapshot.currentSinger?.userId || '';
+  const currentSingerSongId = snapshot.currentSinger?.songId || '';
+  const currentSingerStartedAt = snapshot.currentSinger?.startedAt || 0;
+  const currentSingerDurationSec = snapshot.currentSinger?.durationSec || 0;
+  const currentSingerHasYoutube = Boolean(snapshot.currentSinger?.youtubeVideoId);
+
+  // Đồng bộ video YouTube vào khung LED 3D & tự tắt synth nền nếu đang phát YouTube
   useEffect(() => {
-    const singer = snapshot.currentSinger;
-    const singerKey = singer ? `${singer.queueItemId}` : null;
+    if (!activeVideoId) {
+      worldRef.current?.setScreenVideo(null);
+      setYoutubeInteractive(false);
+      return;
+    }
+    const elapsedSec = Math.max(
+      0,
+      Math.floor((Date.now() + serverTimeOffsetRef.current - activeVideoStartedAt) / 1000)
+    );
+    worldRef.current?.setScreenVideo(activeVideoId, elapsedSec);
+    synthRef.current?.stop();
+  }, [activeVideoId, activeVideoStartedAt]);
+
+  useEffect(() => {
+    worldRef.current?.setScreenVideoMuted(youtubeMuted);
+  }, [youtubeMuted]);
+
+  useEffect(() => {
+    worldRef.current?.setScreenVideoInteractive(youtubeInteractive);
+  }, [youtubeInteractive]);
+
+  // Chuyển ca sĩ lên sân khấu & phát nhạc nền (chỉ kích hoạt khi ĐỔI lượt hát queueItemId)
+  useEffect(() => {
     const prevKey = lastSeenSingerIdRef.current;
+    const singerKey = currentSingerQueueId || null;
 
     if (singerKey !== prevKey) {
       lastSeenSingerIdRef.current = singerKey;
       synthRef.current?.stop();
 
-      if (singer) {
-        const isMe = singer.userId === currentUser.id;
+      if (singerKey) {
+        const isMe = currentSingerUserId === currentUser.id;
         if (isMe) {
           worldRef.current?.teleportLocalToStage();
           playKaraokeSfx('stage_up');
         }
         const elapsedSec = Math.max(
           0,
-          (Date.now() + serverTimeOffsetRef.current - singer.startedAt) / 1000
+          (Date.now() + serverTimeOffsetRef.current - currentSingerStartedAt) / 1000
         );
-        const song = KARAOKE_SONGS.find((s) => s.id === singer.songId) || KARAOKE_SONGS[0];
+        const song = KARAOKE_SONGS.find((s) => s.id === currentSingerSongId) || KARAOKE_SONGS[0];
         const usingLocalMp3 = isMe && Boolean(customAudioUrlRef.current && customAudioRef.current);
+        const hasStageYt = Boolean(currentSingerHasYoutube || activeVideoId);
 
         if (usingLocalMp3 && customAudioRef.current) {
           customAudioRef.current.currentTime = 0;
           customAudioRef.current.muted = musicMutedRef.current;
           customAudioRef.current.volume = musicVolumeRef.current;
           void customAudioRef.current.play().catch(() => {});
-        } else if (!musicMutedRef.current) {
+        } else if (!hasStageYt && !musicMutedRef.current) {
           synthRef.current?.setVolume(musicVolumeRef.current);
           synthRef.current?.start(song, elapsedSec);
         }
@@ -485,38 +570,83 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
         customAudioRef.current.pause();
       }
     }
-  }, [snapshot.currentSinger, currentUser.id]);
+  }, [
+    currentSingerQueueId,
+    currentSingerUserId,
+    currentSingerSongId,
+    currentSingerStartedAt,
+    currentSingerHasYoutube,
+    activeVideoId,
+    currentUser.id,
+  ]);
 
-  // Update music mute/volume live
+  // Cập nhật âm lượng / tắt tiếng nhạc nền (KHÔNG khởi động lại khi có lượt tim hoặc chat)
   useEffect(() => {
     synthRef.current?.setVolume(musicMuted ? 0 : musicVolume);
     if (customAudioRef.current) {
       customAudioRef.current.muted = musicMuted;
       customAudioRef.current.volume = musicVolume;
     }
-    if (snapshot.currentSinger) {
-      const song = KARAOKE_SONGS.find((s) => s.id === snapshot.currentSinger?.songId) || KARAOKE_SONGS[0];
+    if (currentSingerQueueId) {
+      const song = KARAOKE_SONGS.find((s) => s.id === currentSingerSongId) || KARAOKE_SONGS[0];
       const elapsedSec = Math.max(
         0,
-        (Date.now() + serverTimeOffsetRef.current - snapshot.currentSinger.startedAt) / 1000
+        (Date.now() + serverTimeOffsetRef.current - currentSingerStartedAt) / 1000
       );
-      const isMe = snapshot.currentSinger.userId === currentUser.id;
+      const isMe = currentSingerUserId === currentUser.id;
       const usingLocalMp3 = isMe && Boolean(customAudioUrlRef.current && customAudioRef.current);
-      if (musicMuted) {
+      if (musicMuted || activeVideoId) {
         synthRef.current?.stop();
       } else if (!usingLocalMp3) {
         synthRef.current?.start(song, elapsedSec);
       }
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [musicMuted, musicVolume]);
+  }, [
+    musicMuted,
+    musicVolume,
+    activeVideoId,
+    currentSingerQueueId,
+    currentSingerUserId,
+    currentSingerSongId,
+    currentSingerStartedAt,
+    currentUser.id,
+  ]);
+
+  // Tự động kết thúc lượt hát cho bài có sẵn ĐÚNG lúc hết nhạc (không bao giờ cắt ngang giữa bài)
+  useEffect(() => {
+    if (!currentSingerQueueId || currentSingerUserId !== currentUser.id) return undefined;
+    if (currentSingerDurationSec <= 0 || currentSingerHasYoutube) return undefined;
+    const usingLocalMp3 = Boolean(customAudioUrlRef.current && customAudioRef.current);
+    if (usingLocalMp3) return undefined;
+
+    const elapsedMs = Date.now() + serverTimeOffsetRef.current - currentSingerStartedAt;
+    const remainMs = Math.max(500, currentSingerDurationSec * 1000 - elapsedMs + 800);
+    const id = window.setTimeout(() => {
+      if (
+        currentSingerRef.current?.queueItemId === currentSingerQueueId &&
+        !finishedQueueIdsRef.current.has(currentSingerQueueId)
+      ) {
+        finishedQueueIdsRef.current.add(currentSingerQueueId);
+        void sendAction({ type: 'stage_finish', queueItemId: currentSingerQueueId });
+      }
+    }, remainMs);
+    return () => window.clearTimeout(id);
+  }, [
+    currentSingerQueueId,
+    currentSingerUserId,
+    currentSingerDurationSec,
+    currentSingerHasYoutube,
+    currentSingerStartedAt,
+    currentUser.id,
+    sendAction,
+  ]);
 
   // Keep synced lyric line fresh (~3x/sec)
   useEffect(() => {
-    if (!snapshot.currentSinger) return undefined;
+    if (!currentSingerQueueId) return undefined;
     const id = window.setInterval(() => setLyricTick((t) => t + 1), 320);
     return () => window.clearInterval(id);
-  }, [snapshot.currentSinger]);
+  }, [currentSingerQueueId]);
 
   // Poll real mic RMS level & throttle network sync (~250ms)
   useEffect(() => {
@@ -639,6 +769,17 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
 
   const handleSubmitQueue = (e: React.FormEvent) => {
     e.preventDefault();
+    const rawYt = queueYoutubeInput.trim();
+    let youtubeVideoId: string | undefined;
+    if (rawYt) {
+      const parsed = extractYouTubeVideoId(rawYt);
+      if (!parsed) {
+        setQueueYoutubeError('Link YouTube chưa đúng định dạng (ví dụ youtube.com/watch?v=... hoặc youtu.be/...).');
+        return;
+      }
+      youtubeVideoId = parsed;
+    }
+    setQueueYoutubeError(null);
     const song = KARAOKE_SONGS.find((s) => s.id === selectedSongId) || KARAOKE_SONGS[0];
     const cleanLyrics = customLyricsText
       .split(/\r?\n/)
@@ -650,9 +791,33 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
       songId: song.id,
       songTitle: customSongTitle.trim() || song.title,
       customLyrics: cleanLyrics.length > 0 ? cleanLyrics : undefined,
+      youtubeVideoId,
     });
     setShowRegisterModal(false);
     setCustomLyricsText('');
+    setQueueYoutubeInput('');
+  };
+
+  const handleSubmitBackdropYoutube = (e: React.FormEvent) => {
+    e.preventDefault();
+    const parsed = extractYouTubeVideoId(youtubeUrlInput);
+    if (!parsed) {
+      setYoutubeError('Link YouTube chưa hợp lệ. Hãy dán link watch?v=..., youtu.be/..., shorts/... hoặc mã video 11 ký tự.');
+      return;
+    }
+    setYoutubeError(null);
+    void sendAction({
+      type: 'set_backdrop_video',
+      videoId: parsed,
+      title: youtubeTitleInput.trim() || 'Video YouTube trên sân khấu',
+    });
+    setShowYoutubeModal(false);
+    setYoutubeUrlInput('');
+    setYoutubeTitleInput('');
+  };
+
+  const handleClearBackdropYoutube = () => {
+    void sendAction({ type: 'set_backdrop_video', videoId: '' });
   };
 
   const handleSendChat = (e: React.FormEvent) => {
@@ -704,7 +869,21 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
   return (
     <div className="relative w-full h-[calc(100vh-88px)] min-h-[540px] rounded-2xl overflow-hidden bg-[#090d16] border border-slate-800/80 shadow-2xl select-none">
       {/* Hidden audio element for optional personal local MP3 backing track */}
-      <audio ref={customAudioRef} className="hidden" />
+      <audio
+        ref={customAudioRef}
+        className="hidden"
+        onEnded={() => {
+          const singer = currentSingerRef.current;
+          if (
+            singer &&
+            singer.userId === currentUser.id &&
+            !finishedQueueIdsRef.current.has(singer.queueItemId)
+          ) {
+            finishedQueueIdsRef.current.add(singer.queueItemId);
+            void sendAction({ type: 'stage_finish', queueItemId: singer.queueItemId });
+          }
+        }}
+      />
 
       {/* 3D World Canvas */}
       <div ref={mountRef} className="w-full h-full cursor-grab active:cursor-grabbing" />
@@ -777,18 +956,22 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
                   {currentSinger.likes}
                 </span>
                 <span className="font-mono text-slate-400">
-                  {formatSec(activeSongInfo.elapsedSec)}/{formatSec(activeSongInfo.durationSec)}
+                  {activeSongInfo.durationSec > 0
+                    ? `${formatSec(activeSongInfo.elapsedSec)}/${formatSec(activeSongInfo.durationSec)}`
+                    : formatSec(activeSongInfo.elapsedSec)}
                 </span>
               </div>
             </div>
 
             {/* Progress & live lyric line */}
-            <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-slate-800">
-              <div
-                className="h-full bg-gradient-to-r from-sky-400 to-amber-400 transition-all duration-300"
-                style={{ width: `${activeSongInfo.pct}%` }}
-              />
-            </div>
+            {activeSongInfo.durationSec > 0 && (
+              <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-slate-800">
+                <div
+                  className="h-full bg-gradient-to-r from-sky-400 to-amber-400 transition-all duration-300"
+                  style={{ width: `${activeSongInfo.pct}%` }}
+                />
+              </div>
+            )}
             <div className="mt-1.5 flex items-center justify-between gap-3">
               <p className="truncate text-xs font-semibold text-white">
                 {activeSongInfo.currentLine}
@@ -807,8 +990,75 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
         </div>
       )}
 
-      {/* TOP-RIGHT: Camera, Outfit Color, Queue, Chat */}
+      {/* Active YouTube controls pill when a video is playing in the 3D back frame */}
+      {activeScreenVideo && (
+        <div
+          className={`pointer-events-auto absolute left-1/2 -translate-x-1/2 z-30 flex flex-wrap items-center justify-center gap-1.5 rounded-xl bg-slate-950/85 backdrop-blur-md border border-sky-400/35 px-2.5 py-1.5 shadow-xl ${
+            currentSinger ? 'top-[96px] md:top-[96px]' : 'top-16 md:top-3'
+          }`}
+        >
+          <span className="hidden sm:inline-flex items-center gap-1 max-w-[160px] truncate text-[11px] font-semibold text-sky-300 px-1">
+            <Tv size={12} className="shrink-0" />
+            <span className="truncate">{activeScreenVideo.title}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setYoutubeMuted((m) => !m)}
+            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-bold transition ${
+              youtubeMuted
+                ? 'bg-amber-500 text-slate-950 hover:bg-amber-400'
+                : 'bg-slate-800 text-emerald-300 hover:bg-slate-700'
+            }`}
+          >
+            {youtubeMuted ? <VolumeX size={12} /> : <Volume2 size={12} />}
+            {youtubeMuted ? 'Bật tiếng YT' : 'Đang bật tiếng'}
+          </button>
+          <button
+            type="button"
+            onClick={() => setYoutubeInteractive((v) => !v)}
+            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-bold transition ${
+              youtubeInteractive
+                ? 'bg-sky-500 text-slate-950 hover:bg-sky-400'
+                : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
+            }`}
+            title="Bật để bấm trực tiếp vào nút Play/Tua/Phóng to trên video YouTube"
+          >
+            <MousePointerClick size={12} />
+            {youtubeInteractive ? 'Xoay góc nhìn 3D' : 'Điều khiển YT'}
+          </button>
+          {activeScreenVideo.source === 'backdrop' && (
+            <button
+              type="button"
+              onClick={handleClearBackdropYoutube}
+              className="inline-flex items-center gap-1 rounded-lg bg-slate-800 hover:bg-rose-600 px-2 py-1 text-[11px] font-semibold text-slate-200 hover:text-white transition"
+              title="Gỡ video khỏi màn hình sau sân khấu"
+            >
+              <X size={12} />
+              Gỡ
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* TOP-RIGHT: YouTube Screen, Camera, Outfit Color, Queue, Chat */}
       <div className="absolute top-3 right-3 z-20 flex items-center gap-2">
+        <button
+          type="button"
+          onClick={() => {
+            setYoutubeError(null);
+            setShowYoutubeModal(true);
+          }}
+          className={`flex items-center gap-1.5 rounded-xl backdrop-blur-md border px-3 py-2 text-xs font-semibold transition ${
+            activeScreenVideo
+              ? 'bg-rose-600/90 text-white border-rose-400/60 hover:bg-rose-500'
+              : 'bg-slate-950/75 text-slate-200 border-slate-700/70 hover:bg-slate-800/90 hover:text-white'
+          }`}
+          title="Gắn link video YouTube lên màn hình LED sau sân khấu"
+        >
+          <Tv size={15} />
+          <span className="hidden sm:inline">Video YT</span>
+        </button>
+
         <button
           type="button"
           onClick={handleToggleCameraMode}
@@ -940,14 +1190,19 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
                       {currentSinger.likes}
                     </span>
                   </div>
-                  {(isLocalSinging || currentUser.role === 'admin') && (
+                  {isLocalSinging && (
                     <button
                       type="button"
-                      onClick={() => void sendAction({ type: 'stage_finish' })}
-                      className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-slate-800 hover:bg-rose-600 px-3 py-1.5 text-xs font-semibold text-slate-100 transition"
+                      onClick={() =>
+                        void sendAction({
+                          type: 'stage_finish',
+                          queueItemId: currentSinger.queueItemId,
+                        })
+                      }
+                      className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 px-3 py-1.5 text-xs font-semibold text-white transition"
                     >
                       <SkipForward size={13} />
-                      {isLocalSinging ? 'Kết thúc lượt hát' : 'Chuyển lượt tiếp (Admin)'}
+                      Dừng hát & chuyển lượt tiếp
                     </button>
                   )}
                 </div>
@@ -1000,10 +1255,15 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
             {isLocalSinging ? (
               <button
                 type="button"
-                onClick={() => void sendAction({ type: 'stage_finish' })}
+                onClick={() =>
+                  void sendAction({
+                    type: 'stage_finish',
+                    queueItemId: currentSinger?.queueItemId,
+                  })
+                }
                 className="w-full rounded-xl bg-rose-600 hover:bg-rose-500 px-4 py-2 text-xs font-bold text-white transition"
               >
-                Kết thúc lượt hát
+                Dừng hát
               </button>
             ) : isQueued ? (
               <button
@@ -1019,7 +1279,7 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
                 onClick={() => setShowRegisterModal(true)}
                 className="w-full rounded-xl bg-amber-500 hover:bg-amber-400 px-4 py-2 text-xs font-bold text-slate-950 transition"
               >
-                Đăng ký lên sân khấu
+                {currentSinger ? 'Xếp hàng hát (1 người/lượt)' : 'Đăng ký lên sân khấu'}
               </button>
             )}
           </div>
@@ -1168,11 +1428,16 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
         {isLocalSinging ? (
           <button
             type="button"
-            onClick={() => void sendAction({ type: 'stage_finish' })}
+            onClick={() =>
+              void sendAction({
+                type: 'stage_finish',
+                queueItemId: currentSinger?.queueItemId,
+              })
+            }
             className="flex items-center gap-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 px-3.5 py-2 text-xs font-bold text-white transition"
           >
             <SkipForward size={14} />
-            Kết thúc lượt hát
+            Dừng hát
           </button>
         ) : isQueued ? (
           <button
@@ -1190,7 +1455,7 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
             className="flex items-center gap-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 px-3.5 py-2 text-xs font-bold text-slate-950 transition"
           >
             <Mic size={14} />
-            Đăng ký hát
+            {currentSinger ? 'Xếp hàng hát' : 'Đăng ký hát'}
           </button>
         )}
 
@@ -1396,6 +1661,28 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
                 />
               </div>
 
+              <div>
+                <label className="mb-1.5 block text-xs font-semibold text-slate-300">
+                  Link YouTube Karaoke phát ở màn hình sau sân khấu (tùy chọn)
+                </label>
+                <div className="relative">
+                  <Link2 size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" />
+                  <input
+                    type="text"
+                    value={queueYoutubeInput}
+                    onChange={(e) => {
+                      setQueueYoutubeInput(e.target.value);
+                      if (queueYoutubeError) setQueueYoutubeError(null);
+                    }}
+                    placeholder="Dán link youtube.com/watch?v=... hoặc youtu.be/..."
+                    className="w-full rounded-xl bg-slate-950 border border-slate-700 pl-8 pr-3 py-2 text-xs text-white placeholder-slate-500 focus:border-amber-400 focus:outline-none"
+                  />
+                </div>
+                {queueYoutubeError && (
+                  <p className="mt-1 text-[11px] font-medium text-rose-400">{queueYoutubeError}</p>
+                )}
+              </div>
+
               <div className="rounded-xl bg-slate-950/70 border border-slate-800 p-3">
                 <div className="flex items-center justify-between gap-2">
                   <div className="min-w-0">
@@ -1445,6 +1732,109 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
                 className="rounded-xl bg-amber-500 hover:bg-amber-400 px-4 py-2 text-xs font-bold text-slate-950 transition"
               >
                 Vào hàng chờ hát
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* BACKDROP YOUTUBE MODAL */}
+      {showYoutubeModal && (
+        <div className="absolute inset-0 z-40 flex items-center justify-center bg-slate-950/70 backdrop-blur-sm p-4">
+          <form
+            onSubmit={handleSubmitBackdropYoutube}
+            className="w-full max-w-md rounded-2xl bg-slate-900 border border-slate-700 shadow-2xl overflow-hidden"
+          >
+            <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
+              <div className="flex items-center gap-2 text-sm font-bold text-white">
+                <Tv size={16} className="text-rose-400" />
+                Gắn video YouTube lên màn hình sân khấu
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowYoutubeModal(false)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              <p className="text-xs text-slate-300 leading-relaxed">
+                Video sẽ hiện ngay trong khung màn hình LED 3D phía sau sân khấu và đồng bộ cho toàn bộ mọi người trong phòng cùng xem.
+              </p>
+
+              <div>
+                <label className="mb-1.5 block text-xs font-semibold text-slate-300">
+                  Link video YouTube
+                </label>
+                <input
+                  type="text"
+                  value={youtubeUrlInput}
+                  onChange={(e) => {
+                    setYoutubeUrlInput(e.target.value);
+                    if (youtubeError) setYoutubeError(null);
+                  }}
+                  placeholder="https://www.youtube.com/watch?v=... hoặc https://youtu.be/..."
+                  className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white placeholder-slate-500 focus:border-rose-400 focus:outline-none"
+                  autoFocus
+                />
+                {youtubeError && (
+                  <p className="mt-1.5 text-[11px] font-medium text-rose-400">{youtubeError}</p>
+                )}
+              </div>
+
+              <div>
+                <label className="mb-1.5 block text-xs font-semibold text-slate-300">
+                  Tên hiển thị (tùy chọn)
+                </label>
+                <input
+                  type="text"
+                  value={youtubeTitleInput}
+                  onChange={(e) => setYoutubeTitleInput(e.target.value)}
+                  maxLength={80}
+                  placeholder="Ví dụ: Karaoke Acoustic Chill..."
+                  className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white placeholder-slate-500 focus:border-rose-400 focus:outline-none"
+                />
+              </div>
+
+              {snapshot.backdropVideo && (
+                <div className="flex items-center justify-between gap-2 rounded-xl bg-slate-950/75 border border-slate-800 px-3 py-2.5">
+                  <div className="min-w-0">
+                    <div className="truncate text-xs font-semibold text-white">
+                      Đang ghim: {snapshot.backdropVideo.title}
+                    </div>
+                    <div className="text-[11px] text-slate-400">
+                      Bởi {snapshot.backdropVideo.setByName}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleClearBackdropYoutube();
+                      setShowYoutubeModal(false);
+                    }}
+                    className="shrink-0 rounded-lg bg-slate-800 hover:bg-rose-600 px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 hover:text-white transition"
+                  >
+                    Gỡ video
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 border-t border-slate-800 px-5 py-3.5 bg-slate-950/60">
+              <button
+                type="button"
+                onClick={() => setShowYoutubeModal(false)}
+                className="rounded-xl bg-slate-800 hover:bg-slate-700 px-4 py-2 text-xs font-semibold text-slate-200 transition"
+              >
+                Hủy
+              </button>
+              <button
+                type="submit"
+                className="rounded-xl bg-rose-600 hover:bg-rose-500 px-4 py-2 text-xs font-bold text-white transition"
+              >
+                Phát lên màn hình 3D
               </button>
             </div>
           </form>
