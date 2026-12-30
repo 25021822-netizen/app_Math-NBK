@@ -8988,6 +8988,7 @@ interface ServerKaraokeChat {
 
 const karaokePlayers = new Map<string, ServerKaraokePlayer>();
 const karaokeSockets = new Map<string, WebSocket>();
+const karaokeVerifiedUsers = new Set<string>();
 const karaokeDisconnectTimers = new Map<string, NodeJS.Timeout>();
 const karaokeQueue: ServerKaraokeQueueItem[] = [];
 const karaokeChat: ServerKaraokeChat[] = [];
@@ -9101,11 +9102,47 @@ function promoteNextKaraokeSinger() {
   karaokeRoomVersion += 1;
 }
 
-function applyKaraokeAction(msg: any): { reaction?: any } {
+interface KaraokeActionResult {
+  reaction?: any;
+  error?: string;
+  moveDelta?: {
+    userId: string;
+    x: number;
+    y: number;
+    z: number;
+    rotY: number;
+    emote: ServerKaraokePlayer['emote'];
+    onStage: boolean;
+    micLevel: number;
+  };
+  forcePos?: {
+    userId: string;
+    x: number;
+    y: number;
+    z: number;
+    rotY: number;
+    onStage: boolean;
+  };
+}
+
+function applyKaraokeAction(
+  msg: any,
+  authCtx?: { uid: string; role: 'student' | 'teacher' | 'admin'; verified: boolean }
+): KaraokeActionResult {
   const type = String(msg?.type || '');
-  const uid = String(msg?.userId || '').trim().slice(0, 128);
+  const rawUid = String(msg?.userId || '').trim().slice(0, 128);
+  const uid = authCtx?.uid ? authCtx.uid : rawUid;
   if (!uid) return {};
+  const isVerified = Boolean(authCtx?.verified);
+  const effectiveRole: 'student' | 'teacher' | 'admin' = isVerified
+    ? authCtx!.role
+    : 'student';
   const now = Date.now();
+
+  // Chặn người chưa xác thực giả mạo tài khoản đang kết nối đã xác thực
+  if (!isVerified && karaokeVerifiedUsers.has(uid) && type !== 'heartbeat') {
+    return { error: 'Tài khoản này đang hoạt động trong một phiên đã xác thực.' };
+  }
 
   if (type === 'join') {
     cancelKaraokeDisconnect(uid);
@@ -9133,7 +9170,7 @@ function applyKaraokeAction(msg: any): { reaction?: any } {
     const p: ServerKaraokePlayer = {
       userId: uid,
       userName: String(msg.userName || existing?.userName || 'Thành viên').trim().slice(0, 48),
-      role: sanitizeKaraokeRole(msg.role ?? existing?.role),
+      role: isVerified ? effectiveRole : existing?.role ?? 'student',
       color: sanitizeKaraokeColor(msg.color ?? existing?.color),
       hairStyle: Math.max(0, Math.min(2, Math.floor(Number(msg.hairStyle ?? existing?.hairStyle) || 0))),
       x: defaultX,
@@ -9141,8 +9178,8 @@ function applyKaraokeAction(msg: any): { reaction?: any } {
       z: defaultZ,
       rotY: defaultRotY,
       emote: existing?.emote ?? 'idle',
-      micOn: Boolean(existing?.micOn),
-      micLevel: existing?.micLevel ?? 0,
+      micOn: Boolean(existing?.micOn && karaokeCurrentSinger?.userId === uid),
+      micLevel: karaokeCurrentSinger?.userId === uid ? (existing?.micLevel ?? 0) : 0,
       onStage: y >= 0.8,
       lastActiveAt: now,
       chatText: existing?.chatText,
@@ -9177,7 +9214,7 @@ function applyKaraokeAction(msg: any): { reaction?: any } {
     player = {
       userId: uid,
       userName: String(msg.userName || 'Thành viên').trim().slice(0, 48),
-      role: sanitizeKaraokeRole(msg.role),
+      role: effectiveRole,
       color: sanitizeKaraokeColor(msg.color),
       hairStyle: Math.max(0, Math.min(2, Math.floor(Number(msg.hairStyle) || 0))),
       x: rx,
@@ -9214,7 +9251,18 @@ function applyKaraokeAction(msg: any): { reaction?: any } {
     const em = String(msg.emote || 'idle');
     player.emote = KARAOKE_ALLOWED_EMOTES.has(em) ? (em as ServerKaraokePlayer['emote']) : 'idle';
     karaokeRoomVersion += 1;
-    return {};
+    return {
+      moveDelta: {
+        userId: player.userId,
+        x: player.x,
+        y: player.y,
+        z: player.z,
+        rotY: player.rotY,
+        emote: player.emote,
+        onStage: player.onStage,
+        micLevel: player.micLevel,
+      },
+    };
   }
 
   if (type === 'color') {
@@ -9227,8 +9275,14 @@ function applyKaraokeAction(msg: any): { reaction?: any } {
   }
 
   if (type === 'mic') {
+    const canUseMic = karaokeCurrentSinger?.userId === uid;
+    if (!canUseMic) {
+      player.micOn = false;
+      player.micLevel = 0;
+      return {};
+    }
     player.micOn = Boolean(msg.micOn);
-    player.micLevel = clampNum(msg.micLevel, 0, 1, 0);
+    player.micLevel = player.micOn ? clampNum(msg.micLevel, 0, 1, 0) : 0;
     return {};
   }
 
@@ -9265,6 +9319,14 @@ function applyKaraokeAction(msg: any): { reaction?: any } {
   }
 
   if (type === 'set_backdrop_video') {
+    const isStaff = isVerified && (effectiveRole === 'admin' || effectiveRole === 'teacher');
+    const isOwner = karaokeBackdropVideo?.setByUserId === uid;
+    const isActiveSinger = karaokeCurrentSinger?.userId === uid;
+    if (karaokeBackdropVideo && !isOwner && !isActiveSinger && !isStaff) {
+      return {
+        error: `Chỉ ${karaokeBackdropVideo.setByName}, ca sĩ đang hát, giáo viên hoặc Admin mới được thay đổi/gỡ video nền.`,
+      };
+    }
     const rawId = msg.videoId;
     if (!rawId) {
       karaokeBackdropVideo = null;
@@ -9272,7 +9334,7 @@ function applyKaraokeAction(msg: any): { reaction?: any } {
       return {};
     }
     const ytId = sanitizeYouTubeVideoId(rawId);
-    if (!ytId) return {};
+    if (!ytId) return { error: 'Mã video YouTube không hợp lệ.' };
     karaokeBackdropVideo = {
       videoId: ytId,
       title: String(msg.title || 'Video YouTube trên sân khấu').trim().slice(0, 80),
@@ -9300,16 +9362,29 @@ function applyKaraokeAction(msg: any): { reaction?: any } {
     if (karaokeCurrentSinger && karaokeCurrentSinger.userId === uid && queueMatches) {
       const prevSingerId = karaokeCurrentSinger.userId;
       karaokeCurrentSinger = null;
+      let forcePos: KaraokeActionResult['forcePos'];
       const prevP = karaokePlayers.get(prevSingerId);
       if (prevP) {
         prevP.x = 0;
         prevP.z = -1.2;
         prevP.y = karaokeGroundY(prevP.x, prevP.z);
+        prevP.rotY = Math.PI;
         prevP.onStage = false;
         prevP.emote = 'idle';
+        prevP.micOn = false;
+        prevP.micLevel = 0;
+        forcePos = {
+          userId: prevSingerId,
+          x: prevP.x,
+          y: prevP.y,
+          z: prevP.z,
+          rotY: prevP.rotY,
+          onStage: false,
+        };
       }
       promoteNextKaraokeSinger();
       karaokeRoomVersion += 1;
+      return { forcePos };
     }
     return {};
   }
@@ -9385,14 +9460,29 @@ setInterval(() => {
     const prevId = karaokeCurrentSinger.userId;
     karaokeCurrentSinger = null;
     const prevP = karaokePlayers.get(prevId);
+    let forcePos: KaraokeActionResult['forcePos'];
     if (prevP) {
       prevP.x = 0;
       prevP.z = -1.2;
       prevP.y = karaokeGroundY(prevP.x, prevP.z);
+      prevP.rotY = Math.PI;
       prevP.onStage = false;
       prevP.emote = 'idle';
+      prevP.micOn = false;
+      prevP.micLevel = 0;
+      forcePos = {
+        userId: prevId,
+        x: prevP.x,
+        y: prevP.y,
+        z: prevP.z,
+        rotY: prevP.rotY,
+        onStage: false,
+      };
     }
     promoteNextKaraokeSinger();
+    if (forcePos) {
+      broadcastKaraoke({ type: 'force_pos', ...forcePos });
+    }
     changed = true;
   }
   if (changed) {
@@ -9407,12 +9497,36 @@ app.get('/api/karaoke/state', (_req, res) => {
 
 app.post('/api/karaoke/action', (req, res) => {
   const body = req.body || {};
-  const { reaction } = applyKaraokeAction(body);
+  const token = extractServerAuthToken(req);
+  const claims = token ? verifyServerAuthToken(token) : null;
+  const authCtx = claims
+    ? {
+        uid: claims.uid,
+        role: sanitizeKaraokeRole(claims.role),
+        verified: true,
+      }
+    : undefined;
+  const { reaction, error, moveDelta, forcePos } = applyKaraokeAction(body, authCtx);
   const snapshot = buildKaraokeSnapshot();
-  if (body.type !== 'heartbeat') {
-    broadcastKaraoke({ type: 'state', snapshot, ...(reaction ? { reaction } : {}) });
+  if (error) {
+    return res.status(403).json({ success: false, error, snapshot });
   }
-  res.json({ success: true, snapshot, reaction });
+  if (body.type === 'move' && moveDelta) {
+    broadcastKaraoke({
+      type: 'player_move',
+      player: moveDelta,
+      roomVersion: karaokeRoomVersion,
+      serverTime: Date.now(),
+    });
+  } else if (body.type !== 'heartbeat') {
+    broadcastKaraoke({
+      type: 'state',
+      snapshot,
+      ...(reaction ? { reaction } : {}),
+      ...(forcePos ? { forcePos } : {}),
+    });
+  }
+  res.json({ success: true, snapshot, reaction, forcePos });
 });
 
 // Đảm bảo mọi đường dẫn /api/* không khớp hoặc lỗi JSON middleware luôn trả về JSON chuẩn (không rơi vào SPA HTML)
@@ -9436,8 +9550,19 @@ app.use((err: any, req: express.Request, res: express.Response, next: express.Ne
 
 function attachKaraokeWebSocket(httpServer: http.Server) {
   const wss = new WebSocketServer({ server: httpServer, path: '/ws/karaoke' });
+  const aliveSockets = new WeakMap<WebSocket, boolean>();
+
   const pingInterval = setInterval(() => {
     for (const ws of wss.clients) {
+      if (aliveSockets.get(ws) === false) {
+        try {
+          ws.terminate();
+        } catch {
+          // ignore
+        }
+        continue;
+      }
+      aliveSockets.set(ws, false);
       if (ws.readyState === WebSocket.OPEN) {
         try {
           ws.ping();
@@ -9449,8 +9574,19 @@ function attachKaraokeWebSocket(httpServer: http.Server) {
   }, 25_000);
   wss.on('close', () => clearInterval(pingInterval));
 
-  wss.on('connection', (ws) => {
-    let boundUserId = '';
+  wss.on('connection', (ws, req) => {
+    aliveSockets.set(ws, true);
+    ws.on('pong', () => aliveSockets.set(ws, true));
+
+    const cookies = parseCookieHeader(String(req.headers.cookie || ''));
+    const initialToken = (cookies[AUTH_COOKIE_NAME] || '').trim();
+    const initialClaims = initialToken ? verifyServerAuthToken(initialToken) : null;
+
+    let verifiedClaims: { uid: string; role: 'student' | 'teacher' | 'admin' } | null = initialClaims
+      ? { uid: initialClaims.uid, role: sanitizeKaraokeRole(initialClaims.role) }
+      : null;
+    let boundUserId = verifiedClaims?.uid || '';
+
     ws.send(JSON.stringify({ type: 'state', snapshot: buildKaraokeSnapshot() }));
 
     ws.on('message', (raw) => {
@@ -9461,19 +9597,116 @@ function attachKaraokeWebSocket(httpServer: http.Server) {
         return;
       }
       if (!msg || typeof msg !== 'object') return;
-      const uid = String(msg.userId || boundUserId || '').trim().slice(0, 128);
+
+      // Xác thực bổ sung token trong gói join đầu tiên (hữu ích khi iframe hạn chế cookie)
+      if (!verifiedClaims && msg.type === 'join' && typeof msg.token === 'string' && msg.token.trim()) {
+        const claims = verifyServerAuthToken(msg.token.trim());
+        if (claims) {
+          verifiedClaims = { uid: claims.uid, role: sanitizeKaraokeRole(claims.role) };
+          boundUserId = claims.uid;
+        }
+      }
+
+      const rawUid = String(msg.userId || '').trim().slice(0, 128);
+      if (!verifiedClaims) {
+        // Khi không có token máy chủ: khóa cố định boundUserId theo gói join đầu tiên, không cho đổi sang userId khác
+        if (!boundUserId) {
+          if (msg.type === 'join' && rawUid) {
+            if (karaokeVerifiedUsers.has(rawUid)) {
+              ws.send(JSON.stringify({ type: 'error', error: 'Tài khoản này đang hoạt động trong phiên đã xác thực.' }));
+              return;
+            }
+            boundUserId = rawUid;
+          } else {
+            return;
+          }
+        } else if (rawUid && rawUid !== boundUserId) {
+          return;
+        }
+      }
+
+      const uid = verifiedClaims ? verifiedClaims.uid : boundUserId;
       if (!uid) return;
+
+      if (msg.type === 'voice_chunk') {
+        const audio = typeof msg.audio === 'string' ? msg.audio : '';
+        if (!audio || audio.length > 16_000) return;
+        // Chỉ cho phép người đang đứng hát trên sân khấu mở mic và truyền giọng hát
+        if (!karaokeCurrentSinger || karaokeCurrentSinger.userId !== uid) return;
+        const p = karaokePlayers.get(uid);
+        if (p) {
+          p.lastActiveAt = Date.now();
+          p.micOn = true;
+        }
+        const sampleRate = clampNum(msg.sampleRate, 8000, 48000, 16000);
+        const packet = JSON.stringify({
+          type: 'voice_chunk',
+          userId: uid,
+          userName: p?.userName || 'Ca sĩ',
+          audio,
+          sampleRate,
+        });
+        for (const client of wss.clients) {
+          if (client !== ws && client.readyState === WebSocket.OPEN) {
+            try {
+              client.send(packet);
+            } catch {
+              // ignore broken client socket
+            }
+          }
+        }
+        return;
+      }
+
       if (msg.type === 'join' || msg.type === 'move' || msg.type === 'heartbeat') {
-        boundUserId = uid;
         karaokeSockets.set(uid, ws);
+        if (verifiedClaims) {
+          karaokeVerifiedUsers.add(uid);
+        }
         cancelKaraokeDisconnect(uid);
       }
-      const { reaction } = applyKaraokeAction({ ...msg, userId: uid });
+
+      const { reaction, error, moveDelta, forcePos } = applyKaraokeAction(
+        { ...msg, userId: uid },
+        {
+          uid,
+          role: verifiedClaims ? verifiedClaims.role : 'student',
+          verified: Boolean(verifiedClaims),
+        }
+      );
+
+      if (error) {
+        try {
+          ws.send(JSON.stringify({ type: 'error', error }));
+        } catch {
+          // ignore
+        }
+        return;
+      }
       if (msg.type === 'heartbeat') return;
+      if (msg.type === 'move' && moveDelta) {
+        const packet = JSON.stringify({
+          type: 'player_move',
+          player: moveDelta,
+          roomVersion: karaokeRoomVersion,
+          serverTime: Date.now(),
+        });
+        for (const client of wss.clients) {
+          if (client !== ws && client.readyState === WebSocket.OPEN) {
+            try {
+              client.send(packet);
+            } catch {
+              // ignore broken client socket
+            }
+          }
+        }
+        return;
+      }
       broadcastKaraoke({
         type: 'state',
         snapshot: buildKaraokeSnapshot(),
         ...(reaction ? { reaction } : {}),
+        ...(forcePos ? { forcePos } : {}),
       });
     });
 
@@ -9481,6 +9714,7 @@ function attachKaraokeWebSocket(httpServer: http.Server) {
       if (boundUserId && karaokeSockets.get(boundUserId) === ws) {
         const uid = boundUserId;
         karaokeSockets.delete(uid);
+        karaokeVerifiedUsers.delete(uid);
         // Giữ lượt lâu hơn nếu đang hát (60s) để rớt mạng ngắn không bị dừng đột ngột
         const graceMs = karaokeCurrentSinger?.userId === uid ? 60_000 : 12_000;
         cancelKaraokeDisconnect(uid);
@@ -9489,7 +9723,7 @@ function attachKaraokeWebSocket(httpServer: http.Server) {
           if (karaokeSockets.has(uid)) return;
           const p = karaokePlayers.get(uid);
           if (p && Date.now() - p.lastActiveAt < Math.max(10_000, graceMs - 2_000)) return;
-          applyKaraokeAction({ type: 'leave', userId: uid });
+          applyKaraokeAction({ type: 'leave', userId: uid }, { uid, role: 'student', verified: true });
           broadcastKaraoke({ type: 'state', snapshot: buildKaraokeSnapshot() });
         }, graceMs);
         karaokeDisconnectTimers.set(uid, timer);

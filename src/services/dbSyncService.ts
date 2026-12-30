@@ -735,6 +735,10 @@ async function lookupFirestoreUserDirect(identifier: string, fallbackId?: string
 // Token phiên xác thực giữ hoàn toàn trong bộ nhớ JS (tuyệt đối không lưu localStorage/sessionStorage)
 let inMemoryServerAuthToken: string | null = null;
 
+export function getServerAuthToken(): string | null {
+  return inMemoryServerAuthToken;
+}
+
 export function clearServerAuthToken(): void {
   inMemoryServerAuthToken = null;
   fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' }).catch(() => {});

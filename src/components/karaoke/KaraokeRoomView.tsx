@@ -7,9 +7,11 @@ import {
   ChevronRight,
   ChevronUp,
   Hand,
+  Headphones,
   Heart,
   Link2,
   ListMusic,
+  Lock,
   MessageSquare,
   Mic,
   MicOff,
@@ -39,8 +41,14 @@ import {
   hashStringToColor,
   hashStringToHairStyle,
 } from './karaokeTypes';
-import { KaraokeBackingSynth, KaraokeMicController, playKaraokeSfx } from './karaokeAudio';
+import {
+  KaraokeBackingSynth,
+  KaraokeMicController,
+  KaraokeVoicePlayer,
+  playKaraokeSfx,
+} from './karaokeAudio';
 import { KaraokeWorld3D } from './karaokeWorld3D';
+import { buildServerAuthHeaders, getServerAuthToken } from '../../services/dbSyncService';
 
 interface KaraokeRoomViewProps {
   currentUser: UserProfile;
@@ -63,6 +71,8 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
   const wsRef = useRef<WebSocket | null>(null);
   const synthRef = useRef<KaraokeBackingSynth | null>(null);
   const micRef = useRef<KaraokeMicController | null>(null);
+  const voicePlayerRef = useRef<KaraokeVoicePlayer | null>(null);
+  const remoteVoiceTimerRef = useRef<number | null>(null);
   const customAudioRef = useRef<HTMLAudioElement | null>(null);
   const customAudioUrlRef = useRef<string | null>(null);
   const reconnectTimerRef = useRef<number | null>(null);
@@ -72,6 +82,7 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
   const connModeRef = useRef<ConnectionMode>('connecting');
   const musicMutedRef = useRef<boolean>(false);
   const musicVolumeRef = useRef<number>(0.3);
+  const voiceMutedRef = useRef<boolean>(false);
   const serverTimeOffsetRef = useRef<number>(0);
   const lastRoomVersionRef = useRef<number>(0);
   const lastServerTimeRef = useRef<number>(0);
@@ -123,6 +134,11 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
   const [micNotice, setMicNotice] = useState<string | null>(null);
   const [musicMuted, setMusicMuted] = useState<boolean>(false);
   const [musicVolume, setMusicVolume] = useState<number>(0.3);
+  const [voiceMuted, setVoiceMuted] = useState<boolean>(false);
+  const [voiceVolume, setVoiceVolume] = useState<number>(0.95);
+  const [voiceBlocked, setVoiceBlocked] = useState<boolean>(false);
+  const [remoteVoiceName, setRemoteVoiceName] = useState<string | null>(null);
+  const [remoteVoiceLevel, setRemoteVoiceLevel] = useState<number>(0);
   const [customTrackName, setCustomTrackName] = useState<string | null>(null);
   const [lyricTick, setLyricTick] = useState<number>(0);
 
@@ -147,6 +163,7 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
   // Sync refs
   musicMutedRef.current = musicMuted;
   musicVolumeRef.current = musicVolume;
+  voiceMutedRef.current = voiceMuted;
   connModeRef.current = connMode;
 
   const showToast = useCallback((msg: string) => {
@@ -187,6 +204,7 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
         lastAutoRejoinMsRef.current = Date.now();
         const localPos = worldRef.current?.getLocalAvatarState();
         const ws = wsRef.current;
+        const authToken = getServerAuthToken();
         const rejoinPayload = {
           type: 'join',
           userId: currentUser.id,
@@ -194,6 +212,7 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
           role: userRoleRef.current,
           color: avatarColorRef.current,
           hairStyle,
+          ...(authToken ? { token: authToken } : {}),
           ...(localPos ? { x: localPos.x, z: localPos.z, rotY: localPos.rotY } : {}),
         };
         if (ws && ws.readyState === WebSocket.OPEN) {
@@ -205,7 +224,8 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
         } else {
           void fetch('/api/karaoke/action', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
+            headers: buildServerAuthHeaders({ 'Content-Type': 'application/json' }),
             body: JSON.stringify(rejoinPayload),
           }).catch(() => {});
         }
@@ -232,20 +252,32 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
       try {
         const res = await fetch('/api/karaoke/action', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          headers: buildServerAuthHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify(fullPayload),
         });
-        if (res.ok) {
-          const data = await res.json();
-          if (data?.snapshot) {
-            applySnapshot(data.snapshot, data.reaction);
-          }
+        const data = await res.json().catch(() => null);
+        if (!res.ok) {
+          if (data?.error) showToast(String(data.error));
+          if (data?.snapshot) applySnapshot(data.snapshot);
+          return;
+        }
+        if (data?.forcePos && data.forcePos.userId === currentUser.id) {
+          worldRef.current?.setLocalAvatarPosition(
+            data.forcePos.x,
+            data.forcePos.z,
+            data.forcePos.rotY,
+            data.forcePos.onStage
+          );
+        }
+        if (data?.snapshot) {
+          applySnapshot(data.snapshot, data.reaction);
         }
       } catch {
         // silent network retry handled by poll/reconnect
       }
     },
-    [applySnapshot, currentUser.id]
+    [applySnapshot, currentUser.id, showToast]
   );
 
   const sendJoin = useCallback(() => {
@@ -271,6 +303,20 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
     synthRef.current = new KaraokeBackingSynth();
     synthRef.current.setVolume(musicVolumeRef.current);
     micRef.current = new KaraokeMicController();
+    const voicePlayer = new KaraokeVoicePlayer();
+    voicePlayer.setMuted(voiceMutedRef.current);
+    voicePlayerRef.current = voicePlayer;
+
+    const unlockVoice = () => {
+      const vp = voicePlayerRef.current;
+      if (!vp) return;
+      const running = vp.unlock();
+      if (running && mountedRef.current) {
+        setVoiceBlocked(false);
+      }
+    };
+    window.addEventListener('pointerdown', unlockVoice, { passive: true });
+    window.addEventListener('keydown', unlockVoice, { passive: true });
 
     const world = new KaraokeWorld3D(container, currentUser.id, {
       onLocalMove: (st) => {
@@ -386,6 +432,7 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
         stopHttpFallback();
         setConnMode('ws');
         const localPos = worldRef.current?.getLocalAvatarState();
+        const authToken = getServerAuthToken();
         ws.send(
           JSON.stringify({
             type: 'join',
@@ -394,6 +441,7 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
             role: userRoleRef.current,
             color: avatarColorRef.current,
             hairStyle,
+            ...(authToken ? { token: authToken } : {}),
             ...(localPos ? { x: localPos.x, z: localPos.z, rotY: localPos.rotY } : {}),
           })
         );
@@ -403,6 +451,61 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
         if (disposed) return;
         try {
           const data = JSON.parse(String(evt.data));
+          if (data?.type === 'error' && typeof data.error === 'string') {
+            showToast(data.error);
+            return;
+          }
+          if (data?.type === 'player_move' && data.player?.userId) {
+            if (typeof data.roomVersion === 'number') {
+              lastRoomVersionRef.current = Math.max(lastRoomVersionRef.current, data.roomVersion);
+            }
+            if (typeof data.serverTime === 'number') {
+              lastServerTimeRef.current = Math.max(lastServerTimeRef.current, data.serverTime);
+            }
+            worldRef.current?.applyRemotePlayerMove(data.player);
+            return;
+          }
+          if (data?.type === 'force_pos' && data.userId === currentUser.id) {
+            worldRef.current?.setLocalAvatarPosition(data.x, data.z, data.rotY, data.onStage);
+            return;
+          }
+          if (data?.type === 'voice_chunk') {
+            if (
+              typeof data.audio === 'string' &&
+              data.userId !== currentUser.id &&
+              !voiceMutedRef.current
+            ) {
+              const res = voicePlayerRef.current?.playChunk(data.audio, Number(data.sampleRate) || 16000);
+              if (res) {
+                if (res.blocked) {
+                  setVoiceBlocked(true);
+                } else {
+                  setVoiceBlocked(false);
+                  setRemoteVoiceName(String(data.userName || 'Ca sĩ'));
+                  setRemoteVoiceLevel(res.rms);
+                  if (remoteVoiceTimerRef.current !== null) {
+                    window.clearTimeout(remoteVoiceTimerRef.current);
+                  }
+                  remoteVoiceTimerRef.current = window.setTimeout(() => {
+                    remoteVoiceTimerRef.current = null;
+                    if (mountedRef.current) {
+                      setRemoteVoiceName(null);
+                      setRemoteVoiceLevel(0);
+                    }
+                  }, 650);
+                }
+              }
+            }
+            return;
+          }
+          if (data?.forcePos && data.forcePos.userId === currentUser.id) {
+            worldRef.current?.setLocalAvatarPosition(
+              data.forcePos.x,
+              data.forcePos.z,
+              data.forcePos.rotY,
+              data.forcePos.onStage
+            );
+          }
           if (data?.snapshot) {
             applySnapshot(data.snapshot, data.reaction);
           }
@@ -458,12 +561,20 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
       } catch {
         // ignore cleanup errors
       }
+      window.removeEventListener('pointerdown', unlockVoice);
+      window.removeEventListener('keydown', unlockVoice);
+      if (remoteVoiceTimerRef.current !== null) {
+        window.clearTimeout(remoteVoiceTimerRef.current);
+        remoteVoiceTimerRef.current = null;
+      }
       wsRef.current?.close();
       wsRef.current = null;
       synthRef.current?.dispose();
       synthRef.current = null;
       micRef.current?.disable();
       micRef.current = null;
+      voicePlayerRef.current?.dispose();
+      voicePlayerRef.current = null;
       if (customAudioRef.current) {
         customAudioRef.current.pause();
         customAudioRef.current.src = '';
@@ -475,7 +586,7 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
       world.dispose();
       worldRef.current = null;
     };
-  }, [applySnapshot, currentUser.id, hairStyle, sendAction]);
+  }, [applySnapshot, currentUser.id, hairStyle, sendAction, showToast]);
 
   // Luôn giữ ref ca sĩ hiện tại mới nhất cho các callback sự kiện video/audio
   currentSingerRef.current = snapshot.currentSinger;
@@ -511,7 +622,7 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
   const currentSingerDurationSec = snapshot.currentSinger?.durationSec || 0;
   const currentSingerHasYoutube = Boolean(snapshot.currentSinger?.youtubeVideoId);
 
-  // Đồng bộ video YouTube vào khung LED 3D & tự tắt synth nền nếu đang phát YouTube
+  // Đồng bộ video YouTube vào khung LED 3D & tự tắt synth nền / MP3 nếu đang phát YouTube
   useEffect(() => {
     if (!activeVideoId) {
       worldRef.current?.setScreenVideo(null);
@@ -522,8 +633,11 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
       0,
       Math.floor((Date.now() + serverTimeOffsetRef.current - activeVideoStartedAt) / 1000)
     );
-    worldRef.current?.setScreenVideo(activeVideoId, elapsedSec);
+    worldRef.current?.setScreenVideo(activeVideoId, elapsedSec, String(activeVideoStartedAt));
     synthRef.current?.stop();
+    if (customAudioRef.current && !customAudioRef.current.paused) {
+      customAudioRef.current.pause();
+    }
   }, [activeVideoId, activeVideoStartedAt]);
 
   useEffect(() => {
@@ -534,14 +648,26 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
     worldRef.current?.setScreenVideoInteractive(youtubeInteractive);
   }, [youtubeInteractive]);
 
-  // Chuyển ca sĩ lên sân khấu & phát nhạc nền (chỉ kích hoạt khi ĐỔI lượt hát queueItemId)
+  useEffect(() => {
+    voicePlayerRef.current?.setMuted(voiceMuted);
+    if (voiceMuted) {
+      setRemoteVoiceName(null);
+      setRemoteVoiceLevel(0);
+      setVoiceBlocked(false);
+    }
+  }, [voiceMuted]);
+
+  useEffect(() => {
+    voicePlayerRef.current?.setVolume(voiceVolume);
+  }, [voiceVolume]);
+
+  // Chuyển ca sĩ lên sân khấu & phát file MP3 riêng nếu có (synth nền do effect riêng quản lý duy nhất)
   useEffect(() => {
     const prevKey = lastSeenSingerIdRef.current;
     const singerKey = currentSingerQueueId || null;
 
     if (singerKey !== prevKey) {
       lastSeenSingerIdRef.current = singerKey;
-      synthRef.current?.stop();
 
       if (singerKey) {
         const isMe = currentSingerUserId === currentUser.id;
@@ -549,22 +675,18 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
           worldRef.current?.teleportLocalToStage();
           playKaraokeSfx('stage_up');
         }
-        const elapsedSec = Math.max(
-          0,
-          (Date.now() + serverTimeOffsetRef.current - currentSingerStartedAt) / 1000
-        );
-        const song = KARAOKE_SONGS.find((s) => s.id === currentSingerSongId) || KARAOKE_SONGS[0];
         const usingLocalMp3 = isMe && Boolean(customAudioUrlRef.current && customAudioRef.current);
         const hasStageYt = Boolean(currentSingerHasYoutube || activeVideoId);
 
-        if (usingLocalMp3 && customAudioRef.current) {
+        if (hasStageYt) {
+          if (customAudioRef.current && !customAudioRef.current.paused) {
+            customAudioRef.current.pause();
+          }
+        } else if (usingLocalMp3 && customAudioRef.current) {
           customAudioRef.current.currentTime = 0;
           customAudioRef.current.muted = musicMutedRef.current;
           customAudioRef.current.volume = musicVolumeRef.current;
           void customAudioRef.current.play().catch(() => {});
-        } else if (!hasStageYt && !musicMutedRef.current) {
-          synthRef.current?.setVolume(musicVolumeRef.current);
-          synthRef.current?.start(song, elapsedSec);
         }
       } else if (customAudioRef.current) {
         customAudioRef.current.pause();
@@ -573,42 +695,47 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
   }, [
     currentSingerQueueId,
     currentSingerUserId,
-    currentSingerSongId,
-    currentSingerStartedAt,
     currentSingerHasYoutube,
     activeVideoId,
     currentUser.id,
   ]);
 
-  // Cập nhật âm lượng / tắt tiếng nhạc nền (KHÔNG khởi động lại khi có lượt tim hoặc chat)
+  // Chỉ cập nhật mức âm lượng / mute (TUYỆT ĐỐI không khởi động lại nhạc nền khi kéo thanh âm lượng)
   useEffect(() => {
     synthRef.current?.setVolume(musicMuted ? 0 : musicVolume);
     if (customAudioRef.current) {
       customAudioRef.current.muted = musicMuted;
       customAudioRef.current.volume = musicVolume;
     }
-    if (currentSingerQueueId) {
-      const song = KARAOKE_SONGS.find((s) => s.id === currentSingerSongId) || KARAOKE_SONGS[0];
-      const elapsedSec = Math.max(
-        0,
-        (Date.now() + serverTimeOffsetRef.current - currentSingerStartedAt) / 1000
-      );
-      const isMe = currentSingerUserId === currentUser.id;
-      const usingLocalMp3 = isMe && Boolean(customAudioUrlRef.current && customAudioRef.current);
-      if (musicMuted || activeVideoId) {
-        synthRef.current?.stop();
-      } else if (!usingLocalMp3) {
-        synthRef.current?.start(song, elapsedSec);
-      }
+  }, [musicMuted, musicVolume]);
+
+  // Bật/tắt synth nền khi trạng thái mute hoặc video YouTube thay đổi giữa bài
+  useEffect(() => {
+    if (!currentSingerQueueId) {
+      synthRef.current?.stop();
+      return;
     }
+    const isMe = currentSingerUserId === currentUser.id;
+    const usingLocalMp3 = isMe && Boolean(customAudioUrlRef.current && customAudioRef.current);
+    if (musicMuted || activeVideoId || usingLocalMp3) {
+      synthRef.current?.stop();
+      return;
+    }
+    const song = KARAOKE_SONGS.find((s) => s.id === currentSingerSongId) || KARAOKE_SONGS[0];
+    const elapsedSec = Math.max(
+      0,
+      (Date.now() + serverTimeOffsetRef.current - currentSingerStartedAt) / 1000
+    );
+    synthRef.current?.setVolume(musicVolumeRef.current);
+    synthRef.current?.start(song, elapsedSec);
   }, [
     musicMuted,
-    musicVolume,
     activeVideoId,
     currentSingerQueueId,
     currentSingerUserId,
     currentSingerSongId,
     currentSingerStartedAt,
+    customTrackName,
     currentUser.id,
   ]);
 
@@ -648,9 +775,22 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
     return () => window.clearInterval(id);
   }, [currentSingerQueueId]);
 
+  // Tự động tắt micro ngay lập tức nếu người dùng không còn là ca sĩ trên sân khấu
+  useEffect(() => {
+    const canUseMic = Boolean(currentSingerUserId && currentSingerUserId === currentUser.id);
+    if (micOn && !canUseMic) {
+      micRef.current?.disable();
+      setMicOn(false);
+      setMicLevel(0);
+      worldRef.current?.setLocalMicLevel(0);
+      void sendAction({ type: 'mic', micOn: false, micLevel: 0 });
+    }
+  }, [micOn, currentSingerUserId, currentUser.id, sendAction]);
+
   // Poll real mic RMS level & throttle network sync (~250ms)
   useEffect(() => {
-    if (!micOn) {
+    const canUseMic = Boolean(currentSingerUserId && currentSingerUserId === currentUser.id);
+    if (!micOn || !canUseMic) {
       setMicLevel(0);
       worldRef.current?.setLocalMicLevel(0);
       return undefined;
@@ -666,7 +806,7 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
       }
     }, 90);
     return () => window.clearInterval(id);
-  }, [micOn, sendAction]);
+  }, [micOn, currentSingerUserId, currentUser.id, sendAction]);
 
   // Keep chat scrolled to newest when drawer is open
   useEffect(() => {
@@ -678,6 +818,8 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
   const handleToggleMic = async () => {
     const mic = micRef.current;
     if (!mic) return;
+    voicePlayerRef.current?.unlock();
+    setVoiceBlocked(false);
     if (micOn) {
       mic.disable();
       setMicOn(false);
@@ -686,7 +828,33 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
       void sendAction({ type: 'mic', micOn: false, micLevel: 0 });
       return;
     }
-    const res = await mic.enable(micMonitor);
+    const activeSinger = currentSingerRef.current;
+    if (!activeSinger || activeSinger.userId !== currentUser.id) {
+      if (activeSinger) {
+        showToast(`Chỉ ${activeSinger.userName} (đang trên sân khấu) mới có quyền mở micro.`);
+      } else {
+        showToast('Chỉ người đang hát trên sân khấu mới được mở micro. Hãy bấm Đăng ký hát để lên sân khấu!');
+      }
+      return;
+    }
+    const res = await mic.enable(micMonitor, (chunk) => {
+      const ws = wsRef.current;
+      if (!ws || ws.readyState !== WebSocket.OPEN) return;
+      const singer = currentSingerRef.current;
+      if (!singer || singer.userId !== currentUser.id) return;
+      try {
+        ws.send(
+          JSON.stringify({
+            type: 'voice_chunk',
+            userId: currentUser.id,
+            audio: chunk.pcm16Base64,
+            sampleRate: chunk.sampleRate,
+          })
+        );
+      } catch {
+        // ignore transient send errors
+      }
+    });
     if (!res.ok) {
       showToast(res.error || 'Không thể mở micro.');
       return;
@@ -990,11 +1158,35 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
         </div>
       )}
 
+      {/* MOBILE TOP-CENTER: Now Singing compact strip (< md) */}
+      {currentSinger && activeSongInfo && (
+        <div className="pointer-events-none absolute top-16 left-3 right-3 z-20 flex md:hidden flex-col rounded-xl bg-slate-950/82 backdrop-blur-md border border-amber-400/35 px-3 py-2 shadow-xl">
+          <div className="flex items-center justify-between gap-2 text-[11px]">
+            <div className="min-w-0 flex items-center gap-1.5">
+              <span
+                className="h-2 w-2 shrink-0 rounded-full"
+                style={{ backgroundColor: currentSinger.color }}
+              />
+              <span className="truncate font-bold text-amber-300">{currentSinger.userName}</span>
+              <span className="text-slate-500">•</span>
+              <span className="truncate text-slate-200">{currentSinger.songTitle}</span>
+            </div>
+            <span className="shrink-0 inline-flex items-center gap-1 text-rose-400 font-semibold">
+              <Heart size={11} className="fill-rose-400" />
+              {currentSinger.likes}
+            </span>
+          </div>
+          <p className="mt-1 truncate text-[11px] font-semibold text-white">
+            {activeSongInfo.currentLine}
+          </p>
+        </div>
+      )}
+
       {/* Active YouTube controls pill when a video is playing in the 3D back frame */}
       {activeScreenVideo && (
         <div
           className={`pointer-events-auto absolute left-1/2 -translate-x-1/2 z-30 flex flex-wrap items-center justify-center gap-1.5 rounded-xl bg-slate-950/85 backdrop-blur-md border border-sky-400/35 px-2.5 py-1.5 shadow-xl ${
-            currentSinger ? 'top-[96px] md:top-[96px]' : 'top-16 md:top-3'
+            currentSinger ? 'top-[122px] md:top-[96px]' : 'top-16 md:top-3'
           }`}
         >
           <span className="hidden sm:inline-flex items-center gap-1 max-w-[160px] truncate text-[11px] font-semibold text-sky-300 px-1">
@@ -1026,17 +1218,21 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
             <MousePointerClick size={12} />
             {youtubeInteractive ? 'Xoay góc nhìn 3D' : 'Điều khiển YT'}
           </button>
-          {activeScreenVideo.source === 'backdrop' && (
-            <button
-              type="button"
-              onClick={handleClearBackdropYoutube}
-              className="inline-flex items-center gap-1 rounded-lg bg-slate-800 hover:bg-rose-600 px-2 py-1 text-[11px] font-semibold text-slate-200 hover:text-white transition"
-              title="Gỡ video khỏi màn hình sau sân khấu"
-            >
-              <X size={12} />
-              Gỡ
-            </button>
-          )}
+          {activeScreenVideo.source === 'backdrop' &&
+            (snapshot.backdropVideo?.setByUserId === currentUser.id ||
+              isLocalSinging ||
+              currentUser.role === 'admin' ||
+              currentUser.role === 'teacher') && (
+              <button
+                type="button"
+                onClick={handleClearBackdropYoutube}
+                className="inline-flex items-center gap-1 rounded-lg bg-slate-800 hover:bg-rose-600 px-2 py-1 text-[11px] font-semibold text-slate-200 hover:text-white transition"
+                title="Gỡ video khỏi màn hình sau sân khấu"
+              >
+                <X size={12} />
+                Gỡ
+              </button>
+            )}
         </div>
       )}
 
@@ -1146,8 +1342,50 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
 
       {/* Inline toast notice (mic denied etc.) */}
       {micNotice && (
-        <div className="pointer-events-none absolute top-20 left-1/2 -translate-x-1/2 z-30 rounded-xl bg-amber-500/95 px-4 py-2 text-xs font-semibold text-slate-950 shadow-xl">
+        <div
+          className={`pointer-events-none absolute left-1/2 -translate-x-1/2 z-40 max-w-[90vw] rounded-xl bg-amber-500/95 px-4 py-2 text-center text-xs font-semibold text-slate-950 shadow-xl ${
+            activeScreenVideo
+              ? currentSinger
+                ? 'top-[172px] md:top-[144px]'
+                : 'top-[116px] md:top-[58px]'
+              : currentSinger
+                ? 'top-[122px] md:top-[96px]'
+                : 'top-20'
+          }`}
+        >
           {micNotice}
+        </div>
+      )}
+
+      {/* Live voice unlock prompt or active speaker indicator */}
+      {(voiceBlocked || (remoteVoiceName && !voiceMuted)) && (
+        <div className="absolute bottom-20 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2">
+          {voiceBlocked ? (
+            <button
+              type="button"
+              onClick={() => {
+                voicePlayerRef.current?.unlock();
+                setVoiceBlocked(false);
+              }}
+              className="flex items-center gap-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 px-3.5 py-2 text-xs font-bold text-slate-950 shadow-xl transition"
+            >
+              <Headphones size={14} />
+              Bật nghe giọng hát
+            </button>
+          ) : (
+            remoteVoiceName && (
+              <div className="pointer-events-none flex items-center gap-2 rounded-xl bg-slate-950/85 backdrop-blur-md border border-emerald-400/40 px-3 py-1.5 text-xs font-semibold text-emerald-300 shadow-lg">
+                <Headphones size={13} className="shrink-0" />
+                <span className="max-w-[140px] truncate">Đang nghe: {remoteVoiceName}</span>
+                <div className="h-1.5 w-10 overflow-hidden rounded-full bg-slate-800">
+                  <div
+                    className="h-full bg-emerald-400 transition-all duration-75"
+                    style={{ width: `${Math.round(Math.min(1, remoteVoiceLevel) * 100)}%` }}
+                  />
+                </div>
+              </div>
+            )
+          )}
         </div>
       )}
 
@@ -1473,19 +1711,37 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
 
         <div className="h-6 w-px bg-slate-800 mx-0.5 hidden sm:block" />
 
-        {/* Real Mic Toggle + Volume bar + Self-monitor */}
+        {/* Real Mic Toggle + Volume bar + Self-monitor (chỉ mở cho người đang hát trên sân khấu) */}
         <div className="flex items-center gap-1">
           <button
             type="button"
             onClick={() => void handleToggleMic()}
+            aria-disabled={!isLocalSinging}
+            title={
+              isLocalSinging
+                ? micOn
+                  ? 'Tắt micro của bạn'
+                  : 'Bật micro để hát trên sân khấu'
+                : 'Chỉ người đang đứng hát trên sân khấu mới được mở micro'
+            }
             className={`flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold transition ${
-              micOn
-                ? 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
-                : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
+              !isLocalSinging
+                ? 'bg-slate-900/75 text-slate-500 border border-slate-800 cursor-not-allowed'
+                : micOn
+                  ? 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
+                  : 'bg-sky-500 text-slate-950 hover:bg-sky-400'
             }`}
           >
-            {micOn ? <Mic size={14} /> : <MicOff size={14} />}
-            <span className="hidden sm:inline">{micOn ? 'Micro Bật' : 'Micro'}</span>
+            {!isLocalSinging ? (
+              <Lock size={13} />
+            ) : micOn ? (
+              <Mic size={14} />
+            ) : (
+              <MicOff size={14} />
+            )}
+            <span className="hidden sm:inline">
+              {!isLocalSinging ? 'Micro khóa' : micOn ? 'Micro Bật' : 'Mở Micro'}
+            </span>
           </button>
           {micOn && (
             <>
@@ -1534,6 +1790,38 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
             }}
             className="hidden lg:block w-16 accent-sky-400"
             aria-label="Âm lượng nhạc nền"
+          />
+          <button
+            type="button"
+            onClick={() => {
+              voicePlayerRef.current?.unlock();
+              setVoiceMuted((m) => !m);
+            }}
+            className={`flex items-center gap-1 rounded-xl px-2.5 py-2 text-xs font-semibold transition ${
+              voiceMuted
+                ? 'bg-rose-500/20 text-rose-300 hover:bg-rose-500/30'
+                : 'bg-slate-800 text-emerald-300 hover:bg-slate-700'
+            }`}
+            title={voiceMuted ? 'Bật giọng ca sĩ' : 'Tắt giọng ca sĩ'}
+          >
+            <Headphones size={14} />
+            <span className="hidden xl:inline">{voiceMuted ? 'Đã tắt giọng' : 'Giọng ca sĩ'}</span>
+          </button>
+          <input
+            type="range"
+            min={0}
+            max={1.5}
+            step={0.05}
+            value={voiceMuted ? 0 : voiceVolume}
+            onChange={(e) => {
+              voicePlayerRef.current?.unlock();
+              const v = parseFloat(e.target.value);
+              setVoiceVolume(v);
+              if (v > 0 && voiceMuted) setVoiceMuted(false);
+            }}
+            className="hidden xl:block w-14 accent-emerald-400"
+            aria-label="Âm lượng giọng ca sĩ"
+            title="Âm lượng giọng ca sĩ"
           />
         </div>
 

@@ -203,6 +203,7 @@ export class KaraokeWorld3D {
   private screenIframeWrap: HTMLDivElement;
   private screenIframe: HTMLIFrameElement | null = null;
   private currentYoutubeVideoId: string | null = null;
+  private currentYoutubePlayKey = '';
   private currentYoutubeStartSec = 0;
   private youtubeMuted = true;
   private youtubeInteractive = false;
@@ -1145,7 +1146,7 @@ export class KaraokeWorld3D {
       }
       rig.isSinging = isSinging;
       rig.crownGroup.visible = isSinging;
-      rig.micProp.visible = isSinging || p.onStage;
+      rig.micProp.visible = isSinging;
       this.updateAvatarNameSprite(rig, p, isSinging);
       if (p.chatText && p.chatAt && Date.now() + this.serverTimeOffsetMs - p.chatAt < 6500) {
         this.updateAvatarChatSprite(rig, p.chatText, p.chatAt);
@@ -1159,13 +1160,73 @@ export class KaraokeWorld3D {
         continue;
       }
       if (!activeIds.has(uid)) {
-        this.scene.remove(rig.group);
-        rig.nameTex.dispose();
-        rig.chatTex.dispose();
-        rig.shirtMat.dispose();
+        this.disposeAvatarRig(rig);
         this.avatars.delete(uid);
       }
     }
+  }
+
+  private disposeAvatarRig(rig: AvatarRig) {
+    this.scene.remove(rig.group);
+    const disposedMats = new Set<THREE.Material>();
+    rig.group.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (mesh.isMesh) {
+        mesh.geometry?.dispose();
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        mats.forEach((m) => {
+          if (m && !disposedMats.has(m)) {
+            disposedMats.add(m);
+            m.dispose();
+          }
+        });
+      }
+      const sp = obj as THREE.Sprite;
+      if (sp.isSprite && sp.material && !disposedMats.has(sp.material)) {
+        disposedMats.add(sp.material);
+        sp.material.dispose();
+      }
+    });
+    rig.nameTex.dispose();
+    rig.chatTex.dispose();
+  }
+
+  public applyRemotePlayerMove(move: {
+    userId: string;
+    x: number;
+    y: number;
+    z: number;
+    rotY: number;
+    emote: KaraokeEmote;
+    onStage: boolean;
+    micLevel?: number;
+  }) {
+    if (!move || !move.userId || move.userId === this.localUserId) return;
+    const rig = this.avatars.get(move.userId);
+    if (!rig) return;
+    const safeX = Number.isFinite(move.x) ? move.x : rig.targetPos.x;
+    const safeZ = Number.isFinite(move.z) ? move.z : rig.targetPos.z;
+    rig.targetPos.set(safeX, getKaraokeGroundHeight(safeX, safeZ), safeZ);
+    rig.targetRotY = Number.isFinite(move.rotY) ? move.rotY : rig.targetRotY;
+    rig.emote = move.emote;
+    rig.onStage = Boolean(move.onStage);
+    if (typeof move.micLevel === 'number' && Number.isFinite(move.micLevel)) {
+      rig.micLevel = Math.max(0, Math.min(1, move.micLevel));
+    }
+  }
+
+  public setLocalAvatarPosition(x: number, z: number, rotY = Math.PI, onStage = false) {
+    const rig = this.avatars.get(this.localUserId);
+    if (!rig) return;
+    const safeX = Number.isFinite(x) ? x : 0;
+    const safeZ = Number.isFinite(z) ? z : -1.2;
+    const y = getKaraokeGroundHeight(safeX, safeZ);
+    rig.group.position.set(safeX, y, safeZ);
+    rig.targetPos.set(safeX, y, safeZ);
+    rig.group.rotation.y = Number.isFinite(rotY) ? rotY : Math.PI;
+    rig.targetRotY = rig.group.rotation.y;
+    rig.onStage = Boolean(onStage);
+    rig.emote = 'idle';
   }
 
   public setLocalMicLevel(level: number) {
@@ -1221,7 +1282,10 @@ export class KaraokeWorld3D {
     for (let i = 0; i < count; i += 1) {
       if (this.particles.length > 60) {
         const old = this.particles.shift();
-        if (old) this.scene.remove(old.sprite);
+        if (old) {
+          this.scene.remove(old.sprite);
+          (old.sprite.material as THREE.SpriteMaterial).dispose();
+        }
       }
       const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
       const sp = new THREE.Sprite(mat);
@@ -1316,12 +1380,14 @@ export class KaraokeWorld3D {
       ctx.font = 'bold 26px system-ui, sans-serif';
       ctx.fillText(`♪  ${singer.userName.toUpperCase()}  •  ${singer.songTitle}`, W / 2, 86);
 
-      // Progress bar
-      const pct = Math.min(1, elapsedSec / Math.max(1, singer.durationSec));
-      ctx.fillStyle = 'rgba(255,255,255,0.16)';
-      ctx.fillRect(160, 114, W - 320, 8);
-      ctx.fillStyle = '#38bdf8';
-      ctx.fillRect(160, 114, (W - 320) * pct, 8);
+      // Progress bar (chỉ hiện khi bài hát có thời lượng xác định)
+      if (singer.durationSec > 0) {
+        const pct = Math.min(1, elapsedSec / singer.durationSec);
+        ctx.fillStyle = 'rgba(255,255,255,0.16)';
+        ctx.fillRect(160, 114, W - 320, 8);
+        ctx.fillStyle = '#38bdf8';
+        ctx.fillRect(160, 114, (W - 320) * pct, 8);
+      }
 
       // Active & next lyric lines
       const curLine = activeIndex >= 0 ? lines[activeIndex] : 'Đang cất tiếng hát...';
@@ -1354,10 +1420,12 @@ export class KaraokeWorld3D {
 
   private handleWindowMessage = (e: MessageEvent) => {
     if (!this.currentYoutubeVideoId) return;
-    if (typeof e.origin === 'string' && !/youtube(-nocookie)?\.com$/i.test(new URL(e.origin || 'https://invalid').hostname)) {
-      return;
-    }
     try {
+      if (typeof e.origin !== 'string' || !e.origin || e.origin === 'null') return;
+      const host = new URL(e.origin).hostname;
+      if (!/youtube(-nocookie)?\.com$/i.test(host)) {
+        return;
+      }
       const data = typeof e.data === 'string' ? JSON.parse(e.data) : e.data;
       if (!data || typeof data !== 'object') return;
       // YouTube IFrame API: info === 0 hoặc info.playerState === 0 nghĩa là video đã chạy hết
@@ -1371,7 +1439,7 @@ export class KaraokeWorld3D {
         this.callbacks.onScreenVideoEnded?.(this.currentYoutubeVideoId);
       }
     } catch {
-      // ignore non-JSON messages
+      // ignore non-JSON or invalid origin messages
     }
   };
 
@@ -1414,11 +1482,35 @@ export class KaraokeWorld3D {
     this.cameraDist = Math.max(4.0, Math.min(14.5, this.cameraDist + e.deltaY * 0.005));
   };
 
-  public setScreenVideo(videoId: string | null, startSec = 0) {
+  public setScreenVideo(videoId: string | null, startSec = 0, playKey?: string) {
     const cleanId = videoId && /^[a-zA-Z0-9_-]{11}$/.test(videoId) ? videoId : null;
-    if (cleanId === this.currentYoutubeVideoId) return;
+    const nextKey = cleanId ? `${cleanId}|${playKey || ''}` : '';
+    if (cleanId === this.currentYoutubeVideoId && nextKey === this.currentYoutubePlayKey) return;
+    const safeStart = Math.max(0, Math.floor(startSec));
+
+    // Nếu cùng video ID nhưng đổi lượt phát/thời điểm bắt đầu thì tua về đúng mốc thay vì tạo lại iframe
+    if (cleanId && cleanId === this.currentYoutubeVideoId && this.screenIframe?.contentWindow) {
+      this.currentYoutubePlayKey = nextKey;
+      this.currentYoutubeStartSec = safeStart;
+      try {
+        this.screenIframe.contentWindow.postMessage(
+          JSON.stringify({ event: 'command', func: 'seekTo', args: [safeStart, true] }),
+          '*'
+        );
+        this.screenIframe.contentWindow.postMessage(
+          JSON.stringify({ event: 'command', func: 'playVideo', args: [] }),
+          '*'
+        );
+        this.setScreenVideoMuted(this.youtubeMuted);
+      } catch {
+        // ignore cross-origin postMessage failure
+      }
+      return;
+    }
+
     this.currentYoutubeVideoId = cleanId;
-    this.currentYoutubeStartSec = Math.max(0, Math.floor(startSec));
+    this.currentYoutubePlayKey = nextKey;
+    this.currentYoutubeStartSec = safeStart;
 
     if (!cleanId) {
       if (this.screenIframe) {
@@ -1455,6 +1547,15 @@ export class KaraokeWorld3D {
     iframe.addEventListener('load', () => {
       try {
         iframe.contentWindow?.postMessage(JSON.stringify({ event: 'listening' }), '*');
+        // Áp lại trạng thái tắt/bật tiếng hiện tại sau khi iframe tải xong để không bị mất lệnh bấm sớm
+        iframe.contentWindow?.postMessage(
+          JSON.stringify({
+            event: 'command',
+            func: this.youtubeMuted ? 'mute' : 'unMute',
+            args: [],
+          }),
+          '*'
+        );
       } catch {
         // ignore cross-origin postMessage error
       }
@@ -1814,12 +1915,13 @@ export class KaraokeWorld3D {
       this.screenIframe = null;
     }
     this.avatars.forEach((rig) => {
-      rig.nameTex.dispose();
-      rig.chatTex.dispose();
-      rig.shirtMat.dispose();
+      this.disposeAvatarRig(rig);
     });
     this.avatars.clear();
-    this.particles.forEach((p) => (p.sprite.material as THREE.SpriteMaterial).dispose());
+    this.particles.forEach((p) => {
+      this.scene.remove(p.sprite);
+      (p.sprite.material as THREE.SpriteMaterial).dispose();
+    });
     this.particles = [];
     Object.values(this.reactionTextures).forEach((t) => t.dispose());
     this.stageScreenTex.dispose();

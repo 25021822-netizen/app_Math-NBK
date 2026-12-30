@@ -143,15 +143,29 @@ export class KaraokeBackingSynth {
   }
 }
 
+let sharedSfxCtx: AudioContext | null = null;
+
+function getSharedSfxContext(): AudioContext | null {
+  if (typeof window === 'undefined') return null;
+  if (!sharedSfxCtx || sharedSfxCtx.state === 'closed') {
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return null;
+    sharedSfxCtx = new AudioCtx();
+  }
+  if (sharedSfxCtx.state === 'suspended') {
+    void sharedSfxCtx.resume().catch(() => {});
+  }
+  return sharedSfxCtx;
+}
+
 /**
- * Âm thanh cổ vũ nhẹ khi bấm Thả tim / Vỗ tay / Hò reo.
+ * Âm thanh cổ vũ nhẹ khi bấm Thả tim / Vỗ tay / Hò reo (dùng chung 1 AudioContext để tránh giới hạn trình duyệt).
  */
 export function playKaraokeSfx(kind: 'heart' | 'clap' | 'cheer' | 'stage_up') {
   if (typeof window === 'undefined') return;
   try {
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
+    const ctx = getSharedSfxContext();
+    if (!ctx) return;
     const now = ctx.currentTime;
     const gain = ctx.createGain();
     gain.gain.value = 0.07;
@@ -180,16 +194,82 @@ export function playKaraokeSfx(kind: 'heart' | 'clap' | 'cheer' | 'stage_up') {
     osc.connect(gain);
     osc.start(now);
     osc.stop(now + 0.28);
-    window.setTimeout(() => {
-      void ctx.close().catch(() => {});
-    }, 380);
+    osc.onended = () => {
+      try {
+        osc.disconnect();
+        gain.disconnect();
+      } catch {
+        // ignore
+      }
+    };
   } catch {
     // ignore audio autoplay restriction
   }
 }
 
+export interface KaraokeVoiceChunkPayload {
+  pcm16Base64: string;
+  sampleRate: number;
+}
+
+function int16ToBase64(samples: Int16Array): string {
+  const bytes = new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength);
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+function base64ToFloat32(b64: string): Float32Array<ArrayBuffer> {
+  const binary = atob(b64);
+  const byteLen = binary.length & ~1;
+  const bytes = new Uint8Array(new ArrayBuffer(byteLen));
+  for (let i = 0; i < byteLen; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  const int16 = new Int16Array(bytes.buffer);
+  const out = new Float32Array(new ArrayBuffer(int16.length * 4));
+  for (let i = 0; i < int16.length; i += 1) {
+    out[i] = int16[i] / 32768;
+  }
+  return out;
+}
+
+function downsampleToInt16(input: Float32Array, inRate: number, outRate: number): Int16Array {
+  if (inRate <= outRate) {
+    const out = new Int16Array(input.length);
+    for (let i = 0; i < input.length; i += 1) {
+      const s = Math.max(-1, Math.min(1, input[i]));
+      out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+    }
+    return out;
+  }
+  const ratio = inRate / outRate;
+  const outLen = Math.floor(input.length / ratio);
+  const out = new Int16Array(outLen);
+  let offsetResult = 0;
+  let offsetBuffer = 0;
+  while (offsetResult < outLen) {
+    const nextOffsetBuffer = Math.round((offsetResult + 1) * ratio);
+    let accum = 0;
+    let count = 0;
+    for (let i = offsetBuffer; i < nextOffsetBuffer && i < input.length; i += 1) {
+      accum += input[i];
+      count += 1;
+    }
+    const sample = count > 0 ? Math.max(-1, Math.min(1, accum / count)) : 0;
+    out[offsetResult] = sample < 0 ? sample * 0x8000 : sample * 0x7fff;
+    offsetResult += 1;
+    offsetBuffer = nextOffsetBuffer;
+  }
+  return out;
+}
+
 /**
- * Bộ thu âm micro thật với Web Audio Analyser để đo cường độ giọng hát (0..1) + tùy chọn nghe lại tiếng mình (mặc định tắt để tránh hú).
+ * Bộ thu âm micro thật với Web Audio Analyser để đo cường độ giọng hát (0..1),
+ * phát trực tiếp luồng PCM 16kHz tới cả phòng qua WebSocket, và tùy chọn nghe lại tiếng mình (mặc định tắt để tránh hú).
  */
 export class KaraokeMicController {
   private stream: MediaStream | null = null;
@@ -197,14 +277,21 @@ export class KaraokeMicController {
   private analyser: AnalyserNode | null = null;
   private source: MediaStreamAudioSourceNode | null = null;
   private monitorGain: GainNode | null = null;
+  private processor: ScriptProcessorNode | null = null;
+  private silentGain: GainNode | null = null;
   private dataArr: Uint8Array<ArrayBuffer> | null = null;
   private active = false;
+  private enableSeq = 0;
 
-  public async enable(monitorSelf = false): Promise<{ ok: boolean; error?: string }> {
+  public async enable(
+    monitorSelf = false,
+    onAudioChunk?: (chunk: KaraokeVoiceChunkPayload) => void
+  ): Promise<{ ok: boolean; error?: string }> {
     if (this.active) return { ok: true };
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
       return { ok: false, error: 'Trình duyệt không hỗ trợ micro.' };
     }
+    const mySeq = ++this.enableSeq;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
@@ -213,8 +300,16 @@ export class KaraokeMicController {
           autoGainControl: true,
         },
       });
+      // Nếu người dùng đã rời sân khấu/tắt mic trong lúc đang chờ cấp quyền thì dừng ngay track để không rò rỉ mic
+      if (mySeq !== this.enableSeq) {
+        stream.getTracks().forEach((t) => t.stop());
+        return { ok: false, error: 'Đã hủy mở micro.' };
+      }
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       const ctx = new AudioCtx();
+      if (ctx.state === 'suspended') {
+        void ctx.resume().catch(() => {});
+      }
       const source = ctx.createMediaStreamSource(stream);
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 256;
@@ -225,11 +320,45 @@ export class KaraokeMicController {
       source.connect(monitorGain);
       monitorGain.connect(ctx.destination);
 
+      let processor: ScriptProcessorNode | null = null;
+      let silentGain: GainNode | null = null;
+      if (onAudioChunk && typeof ctx.createScriptProcessor === 'function') {
+        const targetRate = 16000;
+        processor = ctx.createScriptProcessor(2048, 1, 1);
+        silentGain = ctx.createGain();
+        silentGain.gain.value = 0;
+
+        processor.onaudioprocess = (ev) => {
+          if (!this.active) return;
+          const input = ev.inputBuffer.getChannelData(0);
+          // Bỏ qua các khung hoàn toàn im lặng để tiết kiệm băng thông
+          let peak = 0;
+          for (let i = 0; i < input.length; i += 8) {
+            const v = Math.abs(input[i]);
+            if (v > peak) peak = v;
+          }
+          if (peak < 0.008) return;
+          const pcm = downsampleToInt16(input, ctx.sampleRate, targetRate);
+          if (pcm.length > 0) {
+            onAudioChunk({
+              pcm16Base64: int16ToBase64(pcm),
+              sampleRate: Math.min(targetRate, ctx.sampleRate),
+            });
+          }
+        };
+
+        source.connect(processor);
+        processor.connect(silentGain);
+        silentGain.connect(ctx.destination);
+      }
+
       this.stream = stream;
       this.ctx = ctx;
       this.analyser = analyser;
       this.source = source;
       this.monitorGain = monitorGain;
+      this.processor = processor;
+      this.silentGain = silentGain;
       this.dataArr = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
       this.active = true;
       return { ok: true };
@@ -264,7 +393,25 @@ export class KaraokeMicController {
   }
 
   public disable() {
+    this.enableSeq += 1;
     this.active = false;
+    if (this.processor) {
+      try {
+        this.processor.onaudioprocess = null;
+        this.processor.disconnect();
+      } catch {
+        // ignore
+      }
+      this.processor = null;
+    }
+    if (this.silentGain) {
+      try {
+        this.silentGain.disconnect();
+      } catch {
+        // ignore
+      }
+      this.silentGain = null;
+    }
     if (this.stream) {
       this.stream.getTracks().forEach((t) => t.stop());
       this.stream = null;
@@ -284,5 +431,105 @@ export class KaraokeMicController {
     this.analyser = null;
     this.monitorGain = null;
     this.dataArr = null;
+  }
+}
+
+/**
+ * Bộ phát giọng hát trực tiếp từ người đang hát trên sân khấu bằng Web Audio API + jitter buffer mượt.
+ */
+export class KaraokeVoicePlayer {
+  private ctx: AudioContext | null = null;
+  private gainNode: GainNode | null = null;
+  private nextPlayTime = 0;
+  private muted = false;
+  private volume = 0.95;
+
+  private ensureContext(): AudioContext | null {
+    if (typeof window === 'undefined') return null;
+    if (!this.ctx) {
+      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return null;
+      this.ctx = new AudioCtx();
+      this.gainNode = this.ctx.createGain();
+      this.gainNode.gain.value = this.muted ? 0 : this.volume;
+      this.gainNode.connect(this.ctx.destination);
+    }
+    return this.ctx;
+  }
+
+  public unlock(): boolean {
+    const ctx = this.ensureContext();
+    if (!ctx) return false;
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => {});
+    }
+    return ctx.state === 'running';
+  }
+
+  public isSuspended(): boolean {
+    return Boolean(this.ctx && this.ctx.state === 'suspended');
+  }
+
+  public setMuted(muted: boolean) {
+    this.muted = muted;
+    if (this.gainNode && this.ctx) {
+      this.gainNode.gain.setTargetAtTime(muted ? 0 : this.volume, this.ctx.currentTime, 0.03);
+    }
+  }
+
+  public setVolume(vol: number) {
+    this.volume = Math.max(0, Math.min(1.5, vol));
+    if (this.gainNode && this.ctx) {
+      this.gainNode.gain.setTargetAtTime(this.muted ? 0 : this.volume, this.ctx.currentTime, 0.03);
+    }
+  }
+
+  public playChunk(pcm16Base64: string, sampleRate = 16000): { blocked: boolean; rms: number } {
+    if (this.muted || !pcm16Base64) return { blocked: false, rms: 0 };
+    const ctx = this.ensureContext();
+    if (!ctx || !this.gainNode) return { blocked: false, rms: 0 };
+
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => {});
+      return { blocked: true, rms: 0 };
+    }
+
+    try {
+      const floats = base64ToFloat32(pcm16Base64);
+      if (floats.length === 0) return { blocked: false, rms: 0 };
+      let sum = 0;
+      for (let i = 0; i < floats.length; i += 4) {
+        sum += floats[i] * floats[i];
+      }
+      const rms = Math.min(1, Math.sqrt(sum / Math.max(1, floats.length / 4)) * 3.8);
+
+      const safeRate = Math.max(8000, Math.min(48000, Math.floor(sampleRate) || 16000));
+      const buffer = ctx.createBuffer(1, floats.length, safeRate);
+      buffer.copyToChannel(floats, 0);
+
+      const src = ctx.createBufferSource();
+      src.buffer = buffer;
+      src.connect(this.gainNode);
+
+      const now = ctx.currentTime;
+      // Giữ bộ đệm trễ nhỏ (~80ms) để nối liền các đoạn giọng không bị giật/rè
+      if (this.nextPlayTime < now || this.nextPlayTime - now > 0.65) {
+        this.nextPlayTime = now + 0.08;
+      }
+      src.start(this.nextPlayTime);
+      this.nextPlayTime += buffer.duration;
+      return { blocked: false, rms };
+    } catch {
+      return { blocked: false, rms: 0 };
+    }
+  }
+
+  public dispose() {
+    this.nextPlayTime = 0;
+    if (this.ctx) {
+      void this.ctx.close().catch(() => {});
+      this.ctx = null;
+      this.gainNode = null;
+    }
   }
 }

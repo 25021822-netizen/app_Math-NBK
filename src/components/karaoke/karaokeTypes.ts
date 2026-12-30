@@ -255,7 +255,7 @@ export const KARAOKE_SONGS: KaraokeSong[] = [
     title: 'Hát Tự Do (Beat Pop)',
     genre: 'Beat Nền Tự Do',
     bpm: 100,
-    durationSec: 120,
+    durationSec: 0,
     accentColor: '#10b981',
     chords: [
       [48, 55, 60, 64],
@@ -346,7 +346,10 @@ export function getActiveLyricIndex(
   durationSec: number
 ): { lines: string[]; activeIndex: number } {
   if (Array.isArray(customLyrics) && customLyrics.length > 0) {
-    const perLine = Math.max(2.5, durationSec / Math.max(1, customLyrics.length));
+    const perLine =
+      durationSec > 0
+        ? Math.max(2.5, durationSec / Math.max(1, customLyrics.length))
+        : 5.0;
     const idx = Math.min(customLyrics.length - 1, Math.max(0, Math.floor(elapsedSec / perLine)));
     return { lines: customLyrics, activeIndex: idx };
   }
