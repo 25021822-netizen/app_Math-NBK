@@ -49,6 +49,9 @@ export class KaraokeBackingSynth {
 
     const triggerStep = () => {
       if (!this.isPlaying || !this.ctx || !this.masterGain) return;
+      if (this.ctx.state === 'suspended') {
+        void this.ctx.resume().catch(() => {});
+      }
       const now = this.ctx.currentTime;
       const chordIdx = Math.floor(this.step / 8) % song.chords.length;
       const beatInBar = this.step % 8;
@@ -290,30 +293,61 @@ export class KaraokeMicController {
 
   public async enable(
     monitorSelf = false,
-    onAudioChunk?: (chunk: KaraokeVoiceChunkPayload) => void
+    onAudioChunk?: (chunk: KaraokeVoiceChunkPayload) => void,
+    onTrackEnded?: () => void
   ): Promise<{ ok: boolean; error?: string }> {
     if (this.active) return { ok: true };
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
       return { ok: false, error: 'Trình duyệt không hỗ trợ micro.' };
     }
     const mySeq = ++this.enableSeq;
+
+    // Tạo và mở khóa AudioContext NGAY TRONG lượt bấm của người dùng (trước khi await popup quyền mic)
+    // để tránh bị Chrome/Safari tạo AudioContext ở trạng thái suspended gây mất tiếng hoàn toàn
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) {
+      return { ok: false, error: 'Trình duyệt không hỗ trợ Web Audio API.' };
+    }
+    const ctx = new AudioCtx();
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => {});
+    }
+
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-        },
-      });
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+        });
+      } catch (firstErr) {
+        const name = (firstErr as { name?: string })?.name || '';
+        if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+          throw firstErr;
+        }
+        // Fallback tối giản cho micro/trình duyệt không hỗ trợ đầy đủ ràng buộc lọc nhiễu
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      }
       // Nếu người dùng đã rời sân khấu/tắt mic trong lúc đang chờ cấp quyền thì dừng ngay track để không rò rỉ mic
       if (mySeq !== this.enableSeq) {
         stream.getTracks().forEach((t) => t.stop());
+        void ctx.close().catch(() => {});
         return { ok: false, error: 'Đã hủy mở micro.' };
       }
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      const ctx = new AudioCtx();
+      const audioTrack = stream.getAudioTracks()[0];
+      if (audioTrack) {
+        audioTrack.addEventListener('ended', () => {
+          if (this.stream === stream && this.active) {
+            this.disable();
+            onTrackEnded?.();
+          }
+        });
+      }
       if (ctx.state === 'suspended') {
-        void ctx.resume().catch(() => {});
+        await ctx.resume().catch(() => {});
       }
       const source = ctx.createMediaStreamSource(stream);
       const analyser = ctx.createAnalyser();
@@ -335,14 +369,17 @@ export class KaraokeMicController {
 
         processor.onaudioprocess = (ev) => {
           if (!this.active) return;
+          if (ctx.state === 'suspended') {
+            void ctx.resume().catch(() => {});
+          }
           const input = ev.inputBuffer.getChannelData(0);
-          // Bỏ qua các khung hoàn toàn im lặng để tiết kiệm băng thông
+          // Ngưỡng im lặng thấp (0.0015) để bắt nhạy cả giọng hát nhỏ trên micro laptop
           let peak = 0;
-          for (let i = 0; i < input.length; i += 8) {
+          for (let i = 0; i < input.length; i += 4) {
             const v = Math.abs(input[i]);
             if (v > peak) peak = v;
           }
-          if (peak < 0.008) return;
+          if (peak < 0.0015) return;
           const pcm = downsampleToInt16(input, ctx.sampleRate, targetRate);
           if (pcm.length > 0) {
             onAudioChunk({
@@ -367,11 +404,16 @@ export class KaraokeMicController {
       this.dataArr = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
       this.active = true;
       return { ok: true };
-    } catch {
-      return {
-        ok: false,
-        error: 'Chưa cấp quyền micro. Bạn vẫn có thể lên sân khấu hát cùng nhạc nền và lời bài hát!',
-      };
+    } catch (err) {
+      void ctx.close().catch(() => {});
+      const errName = (err as { name?: string })?.name || '';
+      const msg =
+        errName === 'NotFoundError' || errName === 'DevicesNotFoundError'
+          ? 'Không tìm thấy thiết bị micro trên máy. Hãy cắm micro và thử lại.'
+          : errName === 'NotReadableError' || errName === 'TrackStartError'
+            ? 'Micro đang được ứng dụng khác sử dụng. Hãy đóng ứng dụng đó và thử lại.'
+            : 'Chưa cấp quyền micro. Hãy cho phép quyền micro trong trình duyệt để cả phòng nghe thấy bạn hát!';
+      return { ok: false, error: msg };
     }
   }
 
@@ -383,6 +425,9 @@ export class KaraokeMicController {
 
   public getLevel(): number {
     if (!this.active || !this.analyser || !this.dataArr) return 0;
+    if (this.ctx && this.ctx.state === 'suspended') {
+      void this.ctx.resume().catch(() => {});
+    }
     this.analyser.getByteTimeDomainData(this.dataArr);
     let sum = 0;
     for (let i = 0; i < this.dataArr.length; i += 1) {
@@ -390,7 +435,7 @@ export class KaraokeMicController {
       sum += v * v;
     }
     const rms = Math.sqrt(sum / this.dataArr.length);
-    return Math.min(1, rms * 3.8);
+    return Math.min(1, rms * 6.0);
   }
 
   public isActive(): boolean {
@@ -462,13 +507,22 @@ export class KaraokeVoicePlayer {
     return this.ctx;
   }
 
-  public unlock(): boolean {
+  public unlock(onRunning?: () => void): boolean {
     const ctx = this.ensureContext();
     if (!ctx) return false;
-    if (ctx.state === 'suspended') {
-      void ctx.resume().catch(() => {});
+    if (ctx.state === 'running') {
+      onRunning?.();
+      return true;
     }
-    return ctx.state === 'running';
+    if (ctx.state === 'suspended') {
+      void ctx
+        .resume()
+        .then(() => {
+          if (ctx.state === 'running') onRunning?.();
+        })
+        .catch(() => {});
+    }
+    return false;
   }
 
   public isSuspended(): boolean {
@@ -515,6 +569,13 @@ export class KaraokeVoicePlayer {
       const src = ctx.createBufferSource();
       src.buffer = buffer;
       src.connect(this.gainNode);
+      src.onended = () => {
+        try {
+          src.disconnect();
+        } catch {
+          // ignore
+        }
+      };
 
       const now = ctx.currentTime;
       // Giữ bộ đệm trễ nhỏ (~80ms) để nối liền các đoạn giọng không bị giật/rè

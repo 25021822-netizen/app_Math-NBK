@@ -9543,6 +9543,16 @@ app.post('/api/karaoke/action', (req, res) => {
       roomVersion: karaokeRoomVersion,
       serverTime: Date.now(),
     });
+  } else if (body.type === 'mic') {
+    const p = authCtx?.uid ? karaokePlayers.get(authCtx.uid) : karaokePlayers.get(String(body.userId || ''));
+    if (p) {
+      broadcastKaraoke({
+        type: 'mic_level',
+        userId: p.userId,
+        micOn: p.micOn,
+        micLevel: p.micLevel,
+      });
+    }
   } else if (body.type !== 'heartbeat') {
     broadcastKaraoke({
       type: 'state',
@@ -9552,6 +9562,37 @@ app.post('/api/karaoke/action', (req, res) => {
     });
   }
   res.json({ success: true, snapshot, reaction, forcePos });
+});
+
+app.post('/api/karaoke/voice', (req, res) => {
+  const body = req.body || {};
+  const token = extractServerAuthToken(req);
+  const claims = token ? verifyServerAuthToken(token) : null;
+  const uid = claims?.uid ? claims.uid : String(body.userId || '').trim().slice(0, 128);
+  const audio = typeof body.audio === 'string' ? body.audio : '';
+  if (!uid || !audio || audio.length > 24_000) {
+    return res.status(400).json({ success: false });
+  }
+  if (!karaokeCurrentSinger || karaokeCurrentSinger.userId !== uid) {
+    return res.status(403).json({ success: false });
+  }
+  if (!claims && karaokeVerifiedUsers.has(uid)) {
+    return res.status(403).json({ success: false });
+  }
+  const p = karaokePlayers.get(uid);
+  if (p) {
+    p.lastActiveAt = Date.now();
+    p.micOn = true;
+  }
+  const sampleRate = clampNum(body.sampleRate, 8000, 48000, 16000);
+  broadcastKaraoke({
+    type: 'voice_chunk',
+    userId: uid,
+    userName: p?.userName || 'Ca sĩ',
+    audio,
+    sampleRate,
+  });
+  return res.json({ success: true });
 });
 
 // Đảm bảo mọi đường dẫn /api/* không khớp hoặc lỗi JSON middleware luôn trả về JSON chuẩn (không rơi vào SPA HTML)
@@ -9575,11 +9616,12 @@ app.use((err: any, req: express.Request, res: express.Response, next: express.Ne
 
 function attachKaraokeWebSocket(httpServer: http.Server) {
   const wss = new WebSocketServer({ server: httpServer, path: '/ws/karaoke' });
-  const aliveSockets = new WeakMap<WebSocket, boolean>();
+  const missedPings = new WeakMap<WebSocket, number>();
 
   const pingInterval = setInterval(() => {
     for (const ws of wss.clients) {
-      if (aliveSockets.get(ws) === false) {
+      const missed = missedPings.get(ws) || 0;
+      if (missed >= 4) {
         try {
           ws.terminate();
         } catch {
@@ -9587,7 +9629,7 @@ function attachKaraokeWebSocket(httpServer: http.Server) {
         }
         continue;
       }
-      aliveSockets.set(ws, false);
+      missedPings.set(ws, missed + 1);
       if (ws.readyState === WebSocket.OPEN) {
         try {
           ws.ping();
@@ -9600,8 +9642,8 @@ function attachKaraokeWebSocket(httpServer: http.Server) {
   wss.on('close', () => clearInterval(pingInterval));
 
   wss.on('connection', (ws, req) => {
-    aliveSockets.set(ws, true);
-    ws.on('pong', () => aliveSockets.set(ws, true));
+    missedPings.set(ws, 0);
+    ws.on('pong', () => missedPings.set(ws, 0));
 
     const cookies = parseCookieHeader(String(req.headers.cookie || ''));
     const initialToken = (cookies[AUTH_COOKIE_NAME] || '').trim();
@@ -9615,6 +9657,7 @@ function attachKaraokeWebSocket(httpServer: http.Server) {
     ws.send(JSON.stringify({ type: 'state', snapshot: buildKaraokeSnapshot() }));
 
     ws.on('message', (raw) => {
+      missedPings.set(ws, 0);
       let msg: any = null;
       try {
         msg = JSON.parse(String(raw));
@@ -9655,7 +9698,7 @@ function attachKaraokeWebSocket(httpServer: http.Server) {
 
       if (msg.type === 'voice_chunk') {
         const audio = typeof msg.audio === 'string' ? msg.audio : '';
-        if (!audio || audio.length > 16_000) return;
+        if (!audio || audio.length > 24_000) return;
         // Chỉ cho phép người đang đứng hát trên sân khấu mở mic và truyền giọng hát
         if (!karaokeCurrentSinger || karaokeCurrentSinger.userId !== uid) return;
         const p = karaokePlayers.get(uid);
@@ -9719,6 +9762,18 @@ function attachKaraokeWebSocket(httpServer: http.Server) {
         return;
       }
       if (msg.type === 'heartbeat') return;
+      if (msg.type === 'mic') {
+        const p = karaokePlayers.get(uid);
+        if (p) {
+          broadcastKaraoke({
+            type: 'mic_level',
+            userId: uid,
+            micOn: p.micOn,
+            micLevel: p.micLevel,
+          });
+        }
+        return;
+      }
       if (msg.type === 'move' && moveDelta) {
         const packet = JSON.stringify({
           type: 'player_move',

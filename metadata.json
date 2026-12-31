@@ -1,7 +1,7 @@
 {
   "name": "Remix Math\u0026NBK",
   "description": "Toán Học LIKI - Hệ thống học tập, luyện thi chuẩn BGD GDPT 2018, mô phỏng hình học 3D Oxyz, thí nghiệm Vật Lý và Hóa Học THPT.",
-  "requestFramePermissions": [],
+  "requestFramePermissions": ["microphone"],
   "majorCapabilities": [
     "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
   ]

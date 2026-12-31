@@ -1292,6 +1292,13 @@ export class KaraokeWorld3D {
     this.localMicLevel = Math.max(0, Math.min(1, level));
   }
 
+  public setRemoteMicLevel(userId: string, level: number) {
+    if (!userId || userId === this.localUserId) return;
+    const rig = this.avatars.get(userId);
+    if (!rig) return;
+    rig.micLevel = Math.max(0, Math.min(1, level));
+  }
+
   public teleportLocalToStage() {
     const rig = this.avatars.get(this.localUserId);
     if (!rig) return;

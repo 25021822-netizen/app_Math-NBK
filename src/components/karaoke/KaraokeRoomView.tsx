@@ -134,6 +134,7 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
   const [micOn, setMicOn] = useState<boolean>(false);
   const [micMonitor, setMicMonitor] = useState<boolean>(false);
   const [micLevel, setMicLevel] = useState<number>(0);
+  const [remoteMicLevel, setRemoteMicLevel] = useState<number>(0);
   const [micNotice, setMicNotice] = useState<string | null>(null);
   const [musicMuted, setMusicMuted] = useState<boolean>(false);
   const [musicVolume, setMusicVolume] = useState<number>(0.3);
@@ -368,10 +369,9 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
     const unlockVoice = () => {
       const vp = voicePlayerRef.current;
       if (!vp) return;
-      const running = vp.unlock();
-      if (running && mountedRef.current) {
-        setVoiceBlocked(false);
-      }
+      vp.unlock(() => {
+        if (mountedRef.current) setVoiceBlocked(false);
+      });
     };
     window.addEventListener('pointerdown', unlockVoice, { passive: true });
     window.addEventListener('keydown', unlockVoice, { passive: true });
@@ -545,6 +545,16 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
             }
             return;
           }
+          if (data?.type === 'mic_level' && data.userId) {
+            const lvl = typeof data.micLevel === 'number' && Number.isFinite(data.micLevel)
+              ? Math.max(0, Math.min(1, data.micLevel))
+              : 0;
+            worldRef.current?.setRemoteMicLevel(String(data.userId), lvl);
+            if (currentSingerRef.current?.userId === data.userId) {
+              setRemoteMicLevel(lvl);
+            }
+            return;
+          }
           if (data?.type === 'force_pos' && data.userId === currentUser.id) {
             worldRef.current?.setLocalAvatarPosition(data.x, data.z, data.rotY, data.onStage);
             return;
@@ -654,11 +664,20 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
       }
     };
 
-    const handlePageExit = () => {
+    const handlePageExit = (ev?: PageTransitionEvent | BeforeUnloadEvent) => {
+      // Không gửi leave khi trình duyệt chỉ tạm lưu BFCache (đổi app/tab tạm thời trên di động)
+      if (ev && 'persisted' in ev && ev.persisted) return;
       sendExitLeave();
+    };
+    const handlePageShow = (ev: PageTransitionEvent) => {
+      if (ev.persisted && !disposed) {
+        leftSentRef.current = false;
+        sendJoin();
+      }
     };
     window.addEventListener('pagehide', handlePageExit);
     window.addEventListener('beforeunload', handlePageExit);
+    window.addEventListener('pageshow', handlePageShow);
 
     leftSentRef.current = false;
 
@@ -669,6 +688,7 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('pagehide', handlePageExit);
       window.removeEventListener('beforeunload', handlePageExit);
+      window.removeEventListener('pageshow', handlePageShow);
       reactionTimersRef.current.forEach((tid) => window.clearTimeout(tid));
       reactionTimersRef.current.clear();
       stopHttpFallback();
@@ -702,7 +722,7 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
       world.dispose();
       worldRef.current = null;
     };
-  }, [applySnapshot, currentUser.id, hairStyle, handleIncomingReaction, sendAction, showToast]);
+  }, [applySnapshot, currentUser.id, hairStyle, handleIncomingReaction, sendAction, sendJoin, showToast]);
 
   // Luôn giữ ref ca sĩ hiện tại mới nhất cho các callback sự kiện video/audio
   currentSingerRef.current = snapshot.currentSinger;
@@ -794,6 +814,7 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
 
     if (singerKey !== prevKey) {
       lastSeenSingerIdRef.current = singerKey;
+      setRemoteMicLevel(0);
 
       if (singerKey) {
         const isMe = currentSingerUserId === currentUser.id;
@@ -936,24 +957,49 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
       }
       return;
     }
-    const res = await mic.enable(micMonitor, (chunk) => {
-      const ws = wsRef.current;
-      if (!ws || ws.readyState !== WebSocket.OPEN) return;
-      const singer = currentSingerRef.current;
-      if (!singer || singer.userId !== currentUser.id) return;
-      try {
-        ws.send(
-          JSON.stringify({
-            type: 'voice_chunk',
+    const res = await mic.enable(
+      micMonitor,
+      (chunk) => {
+        const singer = currentSingerRef.current;
+        if (!singer || singer.userId !== currentUser.id) return;
+        const ws = wsRef.current;
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          try {
+            ws.send(
+              JSON.stringify({
+                type: 'voice_chunk',
+                userId: currentUser.id,
+                audio: chunk.pcm16Base64,
+                sampleRate: chunk.sampleRate,
+              })
+            );
+            return;
+          } catch {
+            // fall through to HTTP relay
+          }
+        }
+        // Fallback khi WebSocket đang kết nối lại để không bị mất câu hát
+        void fetch('/api/karaoke/voice', {
+          method: 'POST',
+          credentials: 'include',
+          headers: buildServerAuthHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({
             userId: currentUser.id,
             audio: chunk.pcm16Base64,
             sampleRate: chunk.sampleRate,
-          })
-        );
-      } catch {
-        // ignore transient send errors
+          }),
+        }).catch(() => {});
+      },
+      () => {
+        if (mountedRef.current) {
+          setMicOn(false);
+          setMicLevel(0);
+          worldRef.current?.setLocalMicLevel(0);
+          void sendAction({ type: 'mic', micOn: false, micLevel: 0 });
+          showToast('Micro vừa bị ngắt kết nối. Bấm Mở Micro để bật lại.');
+        }
       }
-    });
+    );
     if (!res.ok) {
       showToast(res.error || 'Không thể mở micro.');
       return;
@@ -1115,7 +1161,7 @@ export const KaraokeRoomView: React.FC<KaraokeRoomViewProps> = ({ currentUser })
   const singerPlayer = currentSinger
     ? snapshot.players.find((p) => p.userId === currentSinger.userId)
     : undefined;
-  const displayMicLevel = isLocalSinging ? micLevel : singerPlayer?.micLevel || 0;
+  const displayMicLevel = isLocalSinging ? micLevel : remoteMicLevel;
 
   const activeSongInfo = useMemo(() => {
     void lyricTick;
